@@ -200,6 +200,7 @@ function renderStreamItemWithTurnFooter(input: {
       items={footerHost.items}
       timing={footerHost.timing}
       startIndex={footerHost.startIndex}
+      turnMetrics={footerHost.turnMetrics}
       supportsTimelineCursor={input.supportsTimelineCursor}
       supportsNativeFork={input.supportsNativeFork}
       onForkAssistantTurn={input.onForkAssistantTurn}
@@ -867,6 +868,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <AssistantFileLinkResolverProvider
             client={client}
             serverId={resolvedServerId}
+            workspaceId={context.workspaceId}
             workspaceRoot={workspaceRoot}
             onOpenWorkspaceFile={handleInlinePathPress}
             toast={toast}
@@ -897,6 +899,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         agentId,
         cardsInteractive,
         client,
+        context.workspaceId,
         handleInlinePathPress,
         handleToolCallOpenFile,
         resolvedServerId,
@@ -969,7 +972,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               cwd={context.cwd}
               serverId={resolvedServerId}
               metadata={data.metadata}
-              agentMessage={data.agentMessage}
               isLastInSequence={isLastInSequence}
               onOpenFilePath={handleToolCallOpenFile}
               standalone={options.standalone}

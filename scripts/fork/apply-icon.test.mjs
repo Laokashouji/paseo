@@ -75,6 +75,16 @@ describe("apply-icon.sh", () => {
       ]) {
         fs.writeFileSync(path.join(assetsDir, name), "old");
       }
+      const iconComposerDir = path.join(assetsDir, "icon.icon");
+      fs.mkdirSync(iconComposerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(iconComposerDir, "icon.json"),
+        JSON.stringify(
+          { fill: { solid: "srgb:0.00000,0.00000,0.00000,1.00000" }, groups: [] },
+          null,
+          2,
+        ),
+      );
 
       const result = spawnSync(APPLY_ICON_SCRIPT, ["--assets-dir", assetsDir], {
         env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
@@ -82,12 +92,34 @@ describe("apply-icon.sh", () => {
       });
 
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(fs.readFileSync(path.join(assetsDir, "icon.icns")).subarray(0, 4).toString("ascii"), "icns");
-      assert.equal(fs.readFileSync(path.join(assetsDir, "icon.png"), "utf8").trim(), "PNG-512x512-from-icon-dev.png");
-      assert.equal(fs.readFileSync(path.join(assetsDir, "32x32.png"), "utf8").trim(), "PNG-32x32-from-icon-dev.png");
-      assert.equal(fs.readFileSync(path.join(assetsDir, "64x64.png"), "utf8").trim(), "PNG-64x64-from-icon-dev.png");
-      assert.equal(fs.readFileSync(path.join(assetsDir, "128x128.png"), "utf8").trim(), "PNG-128x128-from-icon-dev.png");
-      assert.equal(fs.readFileSync(path.join(assetsDir, "128x128@2x.png"), "utf8").trim(), "PNG-256x256-from-icon-dev.png");
+      assert.equal(
+        fs.readFileSync(path.join(assetsDir, "icon.icns")).subarray(0, 4).toString("ascii"),
+        "icns",
+      );
+      assert.equal(
+        fs.readFileSync(path.join(assetsDir, "icon.png"), "utf8").trim(),
+        "PNG-512x512-from-icon-dev.png",
+      );
+      assert.equal(
+        fs.readFileSync(path.join(assetsDir, "32x32.png"), "utf8").trim(),
+        "PNG-32x32-from-icon-dev.png",
+      );
+      assert.equal(
+        fs.readFileSync(path.join(assetsDir, "64x64.png"), "utf8").trim(),
+        "PNG-64x64-from-icon-dev.png",
+      );
+      assert.equal(
+        fs.readFileSync(path.join(assetsDir, "128x128.png"), "utf8").trim(),
+        "PNG-128x128-from-icon-dev.png",
+      );
+      assert.equal(
+        fs.readFileSync(path.join(assetsDir, "128x128@2x.png"), "utf8").trim(),
+        "PNG-256x256-from-icon-dev.png",
+      );
+      const updatedIconJson = JSON.parse(
+        fs.readFileSync(path.join(iconComposerDir, "icon.json"), "utf8"),
+      );
+      assert.equal(updatedIconJson.fill.solid, "srgb:0.00392,0.56863,0.99216,1.00000");
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }

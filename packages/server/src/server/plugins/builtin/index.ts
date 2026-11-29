@@ -5,12 +5,14 @@ import { fileURLToPath } from "node:url";
 export const builtinPlugins = [
   "antigravity-provider",
   "claude-usage-source",
+  "cloudflared-tunnel",
   "codex-usage-source",
   "copilot-usage-source",
   "cursor-usage-source",
   "fx-provider",
   "goose-provider",
   "grok-usage-source",
+  "hermes-provider",
   "hoplite-provider",
   "kimi-usage-source",
   "minimax-usage-source",
@@ -18,6 +20,7 @@ export const builtinPlugins = [
   "opencode-go-usage-source",
   "openrouter-host-usage-source",
   "session-archive",
+  "tailscale-funnel",
   "worktree-include",
   "zai-usage-source",
 ] as const;

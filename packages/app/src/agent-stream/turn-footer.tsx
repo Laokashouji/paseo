@@ -1,9 +1,10 @@
+import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SPACING, type Theme } from "@/styles/theme";
 import type { TurnTiming } from "@/timeline/turn-time";
-import type { StreamItem } from "@/types/stream";
+import { getAssistantReply, type StreamItem } from "@/types/stream";
 import {
   collectAssistantResponseContentForStreamRenderStrategy,
   type StreamStrategy,
@@ -90,6 +91,7 @@ export const TurnFooter = memo(function TurnFooter({
       items={host.items}
       timing={host.timing}
       startIndex={host.startIndex}
+      turnMetrics={host.turnMetrics}
       supportsTimelineCursor={supportsTimelineCursor}
       supportsNativeFork={supportsNativeFork}
       onForkAssistantTurn={onForkAssistantTurn}
@@ -103,6 +105,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   items,
   timing,
   startIndex,
+  turnMetrics,
   supportsTimelineCursor,
   supportsNativeFork = false,
   onForkAssistantTurn,
@@ -112,6 +115,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   items: StreamItem[];
   timing?: TurnTiming;
   startIndex: number;
+  turnMetrics?: AgentMetric[];
   supportsTimelineCursor: boolean;
   supportsNativeFork?: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
@@ -124,6 +128,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
         items={items}
         timing={timing}
         startIndex={startIndex}
+        turnMetrics={turnMetrics}
         supportsTimelineCursor={supportsTimelineCursor}
         supportsNativeFork={supportsNativeFork}
         onForkAssistantTurn={onForkAssistantTurn}
@@ -182,6 +187,7 @@ function CompletedTurnFooter({
   items,
   timing,
   startIndex,
+  turnMetrics,
   supportsTimelineCursor,
   supportsNativeFork = false,
   onForkAssistantTurn,
@@ -191,6 +197,7 @@ function CompletedTurnFooter({
   items: StreamItem[];
   timing?: TurnTiming;
   startIndex: number;
+  turnMetrics?: AgentMetric[];
   supportsTimelineCursor: boolean;
   supportsNativeFork?: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
@@ -219,7 +226,7 @@ function CompletedTurnFooter({
     },
     [boundary, onForkAssistantTurn],
   );
-  const isAssistantMessageStart = items[startIndex]?.kind === "assistant_message";
+  const hasAssistantReply = Boolean(getAssistantReply(items[startIndex]));
   const sourceItemId = items[startIndex]?.id;
   const completedAtMs = timing?.completedAt?.getTime() ?? items[startIndex]?.timestamp.getTime();
   const handleQuote = useCallback(() => {
@@ -236,12 +243,13 @@ function CompletedTurnFooter({
   return (
     <View style={stylesheet.turnFooterSlot}>
       <AssistantTurnFooter
-        getContent={isAssistantMessageStart ? getContent : undefined}
+        getContent={hasAssistantReply ? getContent : undefined}
         completedAt={timing?.completedAt}
         durationMs={timing?.durationMs}
         onFork={boundary && onForkAssistantTurn ? handleFork : undefined}
         supportsNativeFork={supportsNativeFork}
-        onQuote={isAssistantMessageStart && onQuoteAssistantTurn ? handleQuote : undefined}
+        onQuote={hasAssistantReply && onQuoteAssistantTurn ? handleQuote : undefined}
+        metrics={turnMetrics}
       />
     </View>
   );
