@@ -1,0 +1,274 @@
+name: Fork Upstream Minor Merge
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "Optional explicit upstream tag (e.g. v0.19.0) or 'main' (empty = auto-detect newer upstream minor release)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Only check and print the merge plan without pushing a branch or opening a PR"
+        required: false
+        default: false
+        type: boolean
+      allow_tag_fallback:
+        description: "Allow merging the release tag commit directly if upstream main has not merged the reconcile commit yet"
+        required: false
+        default: false
+        type: boolean
+      force:
+        description: "Force merge even if the latest upstream stable tag is in the same minor series"
+        required: false
+        default: false
+        type: boolean
+  repository_dispatch:
+    types:
+      - upstream-minor-release
+
+concurrency:
+  group: fork-upstream-minor-merge
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  packages: read
+
+env:
+  TARGET_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.target_tag || github.event.client_payload.target_tag || '' }}
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || github.event.client_payload.dry_run || 'false' }}
+  ALLOW_TAG_FALLBACK: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_tag_fallback || github.event.client_payload.allow_tag_fallback || 'false' }}
+  FORCE_MERGE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || github.event.client_payload.force || 'false' }}
+
+jobs:
+  sync-upstream-minor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork branch
+        uses: actions/checkout@v4
+        with:
+          ref: fork
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@boudra"
+
+      - name: Check upstream minor release status
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(check --base-branch fork --json)
+          if [[ -n "$TARGET_TAG" ]]; then
+            args+=(--target "$TARGET_TAG")
+          fi
+          if [[ "$ALLOW_TAG_FALLBACK" == "true" ]]; then
+            args+=(--allow-tag-fallback)
+          fi
+          if [[ "$FORCE_MERGE" == "true" ]]; then
+            args+=(--force)
+          fi
+
+          node scripts/fork/upstream-minor-merge.mjs "${args[@]}" > /tmp/upstream-minor-plan.json
+          cat /tmp/upstream-minor-plan.json
+
+          node -e '
+            const fs = require("node:fs");
+            const plan = JSON.parse(fs.readFileSync("/tmp/upstream-minor-plan.json", "utf8"));
+            const lines = [
+              `needed=${plan.needed ? "true" : "false"}`,
+              `reason=${plan.reason ?? ""}`,
+              `branch_name=${plan.branchName ?? ""}`,
+              `target_tag=${plan.targetTag ?? ""}`,
+              `merge_sha=${plan.mergeSha ?? ""}`,
+            ];
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
+            const targetLabel = plan.targetKind === "main" ? "upstream/main" : (plan.targetTag ?? "(none)");
+            const summary = [
+              "### Upstream Minor Merge Check",
+              "",
+              `- **Current fork base version**: \`${plan.currentVersion}\``,
+              `- **Latest upstream stable tag**: \`${plan.latestStableTag ?? "(none)"}\``,
+              `- **Merge needed**: \`${plan.needed}\` (\`${plan.reason}\`)`,
+              `- **Target**: \`${targetLabel}\` (${plan.mergeSha ? `\`${plan.mergeSha.slice(0, 9)}\`` : "n/a"}, resolution: \`${plan.resolution ?? "n/a"}\`)`,
+              "",
+            ].join("\n");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+          '
+
+      - name: Execute regular merge on sync branch
+        id: merge
+        if: steps.plan.outputs.needed == 'true' && env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          args=(run --base-branch fork --no-fetch --reset-branch --abort-on-conflict --json)
+          if [[ -n "$TARGET_TAG" ]]; then
+            args+=(--target "$TARGET_TAG")
+          fi
+          if [[ "$ALLOW_TAG_FALLBACK" == "true" ]]; then
+            args+=(--allow-tag-fallback)
+          fi
+          if [[ "$FORCE_MERGE" == "true" ]]; then
+            args+=(--force)
+          fi
+
+          set +e
+          node scripts/fork/upstream-minor-merge.mjs "${args[@]}" > /tmp/upstream-minor-result.json
+          exit_code=$?
+          set -e
+
+          cat /tmp/upstream-minor-result.json
+
+          if [[ "$exit_code" -eq 0 ]]; then
+            echo "merge_status=merged" >> "$GITHUB_OUTPUT"
+          elif [[ "$exit_code" -eq 3 ]]; then
+            echo "merge_status=conflicts" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::upstream-minor-merge.mjs failed with unexpected exit code ${exit_code}"
+            exit "$exit_code"
+          fi
+
+      - name: Verify clean merge (install, build, typecheck, lint)
+        id: verify
+        if: steps.merge.outputs.merge_status == 'merged'
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          verify_ok=true
+          summary_lines=()
+
+          if node scripts/npm-retry.mjs ci; then
+            summary_lines+=("- [x] \`npm ci\` 通过")
+          else
+            summary_lines+=("- [ ] \`npm ci\` 失败")
+            verify_ok=false
+          fi
+
+          if [[ "$verify_ok" == "true" ]]; then
+            if npm run build:server; then
+              summary_lines+=("- [x] \`npm run build:server\` 通过")
+            else
+              summary_lines+=("- [ ] \`npm run build:server\` 失败")
+              verify_ok=false
+            fi
+
+            if npm run typecheck; then
+              summary_lines+=("- [x] \`npm run typecheck\` 通过")
+            else
+              summary_lines+=("- [ ] \`npm run typecheck\` 失败")
+              verify_ok=false
+            fi
+
+            if npm run lint; then
+              summary_lines+=("- [x] \`npm run lint\` 通过")
+            else
+              summary_lines+=("- [ ] \`npm run lint\` 失败")
+              verify_ok=false
+            fi
+          fi
+
+          printf '%s\n' "${summary_lines[@]}" > /tmp/verify-summary.txt
+          echo "verify_ok=${verify_ok}" >> "$GITHUB_OUTPUT"
+
+      - name: Push sync branch and open or update PR
+        if: steps.merge.outputs.merge_status == 'merged'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH_NAME: ${{ steps.plan.outputs.branch_name }}
+          VERIFY_OK: ${{ steps.verify.outputs.verify_ok }}
+        run: |
+          set -euo pipefail
+          git push --force-with-lease origin "$BRANCH_NAME"
+
+          verify_summary="$(cat /tmp/verify-summary.txt)"
+          node scripts/fork/upstream-minor-merge.mjs render-summary \
+            --input /tmp/upstream-minor-result.json \
+            --verify-summary "$verify_summary" > /tmp/upstream-minor-summary.json
+
+          pr_title="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("/tmp/upstream-minor-summary.json","utf8")).title)')"
+          node -e 'require("node:fs").writeFileSync("/tmp/pr-body.md", JSON.parse(require("node:fs").readFileSync("/tmp/upstream-minor-summary.json","utf8")).body)'
+
+          existing_pr="$(gh pr list --base fork --head "$BRANCH_NAME" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing_pr" ]]; then
+            gh pr edit "$existing_pr" --title "$pr_title" --body-file /tmp/pr-body.md
+            pr_url="$(gh pr view "$existing_pr" --json url --jq '.url')"
+            echo "Updated existing PR: ${pr_url}"
+          else
+            create_args=(pr create --base fork --head "$BRANCH_NAME" --title "$pr_title" --body-file /tmp/pr-body.md)
+            if [[ "$VERIFY_OK" != "true" ]]; then
+              create_args+=(--draft)
+            fi
+            pr_url="$(gh "${create_args[@]}")"
+            echo "Created PR: ${pr_url}"
+          fi
+
+          {
+            echo "### Merge Result"
+            echo ""
+            echo "- **Branch**: \`${BRANCH_NAME}\`"
+            echo "- **Pull Request**: ${pr_url}"
+            echo "- **Checks passed**: \`${VERIFY_OK}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$VERIFY_OK" != "true" ]]; then
+            echo "::error::Clean git merge succeeded and Draft PR was opened, but post-merge build/typecheck/lint checks failed."
+            exit 1
+          fi
+
+      - name: Report merge conflicts via tracking issue
+        if: steps.merge.outputs.merge_status == 'conflicts'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/fork/upstream-minor-merge.mjs render-summary \
+            --input /tmp/upstream-minor-result.json > /tmp/upstream-minor-summary.json
+
+          issue_title="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("/tmp/upstream-minor-summary.json","utf8")).issueTitle)')"
+          node -e 'require("node:fs").writeFileSync("/tmp/issue-body.md", JSON.parse(require("node:fs").readFileSync("/tmp/upstream-minor-summary.json","utf8")).issueBody)'
+
+          gh label create upstream-sync --color 1d76db --description "Upstream minor release merge tracking" 2>/dev/null || true
+
+          existing_issue="$(
+            gh issue list --state open --label upstream-sync --json number,title \
+              | ISSUE_TITLE="$issue_title" node -e '
+                  const items = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+                  const found = items.find((item) => item.title === process.env.ISSUE_TITLE);
+                  if (found) process.stdout.write(String(found.number));
+                '
+          )"
+
+          if [[ -n "$existing_issue" ]]; then
+            gh issue edit "$existing_issue" --body-file /tmp/issue-body.md
+            issue_url="$(gh issue view "$existing_issue" --json url --jq '.url')"
+            echo "Updated existing conflict tracking issue: ${issue_url}"
+          else
+            issue_url="$(gh issue create --label upstream-sync --title "$issue_title" --body-file /tmp/issue-body.md)"
+            echo "Created conflict tracking issue: ${issue_url}"
+          fi
+
+          {
+            echo "### Merge Conflicts Detected"
+            echo ""
+            echo "Conflict details recorded at: ${issue_url}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "::error::Upstream merge hit conflicts. See tracking issue: ${issue_url}"
+          exit 1

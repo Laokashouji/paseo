@@ -1,30 +1,28 @@
 # Paseo 个人 Fork 维护与发布指南
 
-本仓库 (`Laokashouji/paseo`) 通过 **Jujutsu (`jj`) + Mergiraf + 独立 GitHub Actions 发布流水线** 在跟随上游 `getpaseo/paseo` 演进的同时，独立维护个人增强能力，并支持 macOS Apple Silicon 正式签名、公证与应用内自动更新。
+本仓库 (`Laokashouji/paseo`) 通过 **上游 minor 版本常规合并流 + 独立 GitHub Actions 发布流水线** 在跟随上游 `getpaseo/paseo` 演进的同时，独立维护个人增强能力，并支持 macOS Apple Silicon 正式签名、公证、Linux Daemon 托管自更新与 iOS 私有 TestFlight 自动分发。
 
 ## 1. 设计原则与分支拓扑
 
-- **零侵入上游文件**：所有 fork 基础设施文件全部放在新增路径（`.github/workflows/fork-release.yml`、`scripts/fork/*`、`FORK.md`），不修改任何上游已有文件，确保 `fork-infra` 永远零冲突 rebase。
-- **双工具减冲突**：
-  - `jj`（Jujutsu）采用 colocated 模式管理 patch stack / Mega-Merge，支持冲突一等公民存储、`jj undo` 一键回滚、自动维护 `trunk()`（固定指向 `main@upstream`）。
-  - `mergiraf` 作为语法感知三方合并驱动，已配置在本地 `.git/info/attributes`（不污染 tracked `.gitattributes`）且被 `jj resolve --tool mergiraf` 原生调用，大幅减少 import/JSON/TS 结构性冲突。
-- **推荐分支 / Bookmark 结构（Mega-Merge 模式）**：
+- **低侵入上游文件**：所有 fork 基础设施文件全部放在新增路径（`.github/workflows/fork-release.yml`、`.github/workflows/upstream-minor-merge.yml`、`scripts/fork/*`、`FORK.md`、`FORK_CHANGELOG.md`），业务增强尽量隔离到独立目录与明确扩展点，减小每次同步上游时的合并冲突面。
+- **常规合并优先（每逢上游 minor 版本对齐）**：长期演进的 `fork` 分支采用标准 `git merge --no-ff` 通过同步 PR 分支（`chore/sync-upstream-vX.Y.Z`）合入上游，不强推改写 `fork` 历史；自动优先对齐上游 `upstream/main` 上对应的 `chore(release): reconcile vX.Y.Z` 提交，避免直接合并上游短命发布分支导致后续版本反复冲突 `CHANGELOG.md` 与 `package-lock.json`。
+- **推荐分支结构**：
 
 ```text
-main@upstream (trunk)
-  ├── fork-infra     # fork 发布与同步脚手架（纯新增文件，永不冲突）
-  ├── feat/feature-a # 个人功能 A（直接基于 upstream，随时可单独向上游提 PR）
-  └── feat/feature-b # 个人功能 B
-        \  |  /
-         fork        # 合并分支（实际发布与日常使用的集成点）
+upstream/main (getpaseo/paseo)
+  └── chore(release): reconcile v0.18.1 ──┐
+                                          ▼ (regular --no-ff merge PR)
+fork ─────────────────────────────────> chore/sync-upstream-v0.19.0 ──> fork
+  ├── feat/feature-a                    # 个人功能分支，经 PR 合入 fork
+  └── archive/fork-with-persona-and-main-chat  # 历史归档分支（保留已摘除能力快照）
 ```
 
 - `origin/main` 保持为干净的上游镜像，不提交个人改动；所有 fork 发布均通过 `fork` 分支与 `fork-v*` 标签触发。
-- **版本号编码**：采用 `X.Y.(501..999)`（每个上游 `X.Y` 小版本内从 `501` 起单调递增，例如上游 `0.17.0-beta.1` 第 1 次发布为 `0.17.501`，第 2 次为 `0.17.502`）：
+- **版本号编码**：采用 `X.Y.(501..999)`（每个上游 `X.Y` 小版本内从 `501` 起单调递增，例如上游 `0.18.1` 下第 1 次发布为 `0.18.501`，第 2 次为 `0.18.502`）：
   - 满足上游 `packages/app/native-release-version.js` 对 `minor <= 999 && patch <= 999` 的限制，确保 monorepo 所有包（含 Expo web bundle、Desktop、内置 Daemon）使用完全一致的版本号；
   - 属于合法的稳定 SemVer（无 prerelease 后缀），直接兼容 Paseo Desktop 默认 `stable` (`latest`) 自动更新通道与插件版本校验；
   - 跨 fork 重建与跨上游小/中/大版本更新严格单调递增；
-  - Git 标签使用 `fork-v0.17.501`（不以 `v` 开头），避免误触发上游 `v*` 工作流，且已验证兼容 `electron-updater@6.8.3` 的 `GitHubProvider`。
+  - Git 标签使用 `fork-v0.18.501`（不以 `v` 开头），避免误触发上游 `v*` 工作流，且已验证兼容 `electron-updater@6.8.3` 的 `GitHubProvider`。
 
 ## 2. 一次性初始化（Apple Developer 签名与公证）
 
@@ -73,48 +71,66 @@ main@upstream (trunk)
 ./scripts/fork/setup-apple-secrets.sh --disable-upstream-workflows
 ```
 
-## 3. 日常开发与同步流程
+## 3. 日常开发与上游 minor 版本常规合并
 
 ### 新增个人功能分支并合入 `fork`
 
 ```bash
-# 1. 直接基于上游主干开发新特性（干净独立，随时可向上游提 PR）
-jj new trunk() -m "feat(fork): 你的功能描述"
-jj bookmark create feat/my-feature -r @
-# ... 编写代码并测试 ...
-
-# 2. 把新特性合入 fork（首次添加功能时创建 Mega-Merge，之后用 jj rebase 追加父提交）
-jj new fork-infra feat/my-feature -m "merge(fork): 集成个人增强特性"
-jj bookmark set fork -r @
+# 基于最新 fork 创建语义化特性分支开发并提 PR 合入 fork
+git checkout -b feat/my-feature fork
+# ... 编写代码并运行对应验证 ...
+git push -u origin feat/my-feature
+gh pr create --base fork --head feat/my-feature
 ```
 
-当上游已合入某个特性、你想从 fork 移除它时：
+### 每逢上游 minor 版本常规合并（本地 CLI）
+
+`scripts/fork/merge-upstream-minor.sh`（核心实现位于 `scripts/fork/upstream-minor-merge.mjs`）会自动对比 `fork` 分支 `package.json` 的上游基线版本与 `upstream` 的最新稳定 `vX.Y.Z` 标签：
+
+- **仅在出现更高 `major.minor` 时触发**：例如当前在 `0.18.x`，上游发布 `v0.18.2` 时跳过，发布 `v0.19.0`（或 `v0.19.x`）时触发常规合并；如需手动对齐 patch 版本或最新主干，可显式传 `--target v0.18.2` 或 `--target main`。
+- **优先对齐 `upstream/main` 上的 reconcile 提交**：上游通常在短命发布分支上打 `vX.Y.Z` 标签，随后把 `chore(release): reconcile vX.Y.Z` 合入 `main`。工具默认定位并合并 `upstream/main` 上对应的 reconcile 提交，保持合并基点始终在线性主干上（如 reconcile 尚未合入主干则默认等待，显式传 `--allow-tag-fallback` 可直接合并标签）。
+- **绝不直接改写 `fork` 分支**：始终从 `fork` 切出 `chore/sync-upstream-vX.Y.Z` 执行 `git merge --no-ff`，经校验与 PR 评审后再合入 `fork`。
 
 ```bash
-jj rebase -s fork -d fork-infra -d feat/other-feature
-jj bookmark delete feat/my-feature
+# 1. 只读检查当前是否需要合并新的上游 minor 版本
+./scripts/fork/merge-upstream-minor.sh check
+
+# 2. 执行常规合并（在 chore/sync-upstream-vX.Y.Z 上完成 --no-ff merge）
+./scripts/fork/merge-upstream-minor.sh run
+
+# 3. 合并无冲突时一步推送并创建/更新指向 fork 的 PR
+./scripts/fork/merge-upstream-minor.sh run --push --open-pr
+
+# 4. 显式对齐指定上游版本或 upstream/main
+./scripts/fork/merge-upstream-minor.sh run --target v0.19.0
+./scripts/fork/merge-upstream-minor.sh run --target main --dry-run
 ```
 
-### 同步上游最新代码
+如遇冲突，脚本会在 `chore/sync-upstream-vX.Y.Z` 上保留冲突现场并打印冲突文件列表（退出码 `3`）；按常规 Git 流程解决冲突后：
 
 ```bash
-# 同步到最新 upstream/main，并用 mergiraf 自动尝试解决语法冲突
-./scripts/fork/sync.sh --auto-resolve
-
-# 或固定对齐某个上游稳定 tag（例如 v0.16.2）
-./scripts/fork/sync.sh --base v0.16.2 --auto-resolve
-
-# 若对结果不满意，随时一键撤销整个 rebase
-jj undo
+git add -A && git commit
+npm run build:server && npm run typecheck && npm run lint
+git push -u origin chore/sync-upstream-vX.Y.Z
+gh pr create --base fork --head chore/sync-upstream-vX.Y.Z
 ```
 
-如果存在无法自动合并的语义冲突：
+### 事件驱动 / 手动触发 GitHub Actions 常规合并
 
-```bash
-jj edit <change_id>
-jj resolve --tool mergiraf   # 或手工编辑冲突文件
-jj st                        # 确认冲突清空后继续
-```
+`.github/workflows/upstream-minor-merge.yml` 支持两种无轮询触发方式：
+
+1. **手动触发（`workflow_dispatch`）**：在 GitHub Actions 页面选择 `Fork Upstream Minor Merge` 或通过 `gh workflow run upstream-minor-merge.yml --repo Laokashouji/paseo --ref fork` 运行（可选传 `target_tag`、`dry_run`、`allow_tag_fallback`、`force`）。
+2. **事件驱动触发（`repository_dispatch`）**：向本仓库派发 `event_type: "upstream-minor-release"`（可选 `client_payload` 字段 `target_tag` / `dry_run` / `allow_tag_fallback` / `force`），可由外部 Release 事件转发器在检测到上游新 minor Release 时自动触发。
+
+工作流执行逻辑：
+
+- 检测到更高 minor 版本后，在 `chore/sync-upstream-vX.Y.Z` 上执行 `git merge --no-ff`；
+- **无冲突**：运行 `npm ci`、`npm run build:server`、`npm run typecheck`、`npm run lint`，推送同步分支并自动创建或更新指向 `fork` 的 PR（若文本无冲突但编译/检查未过，则自动建为 Draft PR 并附上失败清单）；
+- **存在冲突**：安全中止合并，不改动 `fork` 分支，自动创建或更新带 `upstream-sync` 标签的冲突追踪 Issue（列出完整冲突文件清单与本地复现命令）。
+
+> 首次在 GitHub 启用该工作流前，请在仓库 `Settings -> Actions -> General -> Workflow permissions` 确认已勾选 **Allow GitHub Actions to create and approve pull requests**。
+
+> 原 `scripts/fork/sync.sh`（`jj` + `mergiraf` rebase 脚本）保留供本地实验使用，日常上游同步统一以 `merge-upstream-minor.sh` 为准。
 
 ## 4. 发布 macOS Desktop 与自动更新
 
@@ -130,7 +146,7 @@ gh run watch --repo Laokashouji/paseo
 ```
 
 - **首次切换安装（仅需一次）**：因为你的 Apple Developer Team ID 与官方不同，官方签名包无法直接热更新到你的 fork。首次请从 `https://github.com/Laokashouji/paseo/releases/latest` 下载 `Paseo-<version>-arm64.dmg`，直接覆盖安装为 `/Applications/Paseo.app`（`~/.paseo/` 与 `~/Library/Application Support/Paseo/` 下的会话和配置全部保留）。**请勿在 `/Applications/` 下通过改名（如 `Paseo Fork.app`）与官方版双存**：两者共用同一个 `CFBundleIdentifier`（`sh.paseo.desktop`）与单实例锁，并存时 macOS 通知中心会按版本号高者拉起另一份应用并触发 `second-instance` 莫名弹新窗口；如需临时切回官方版，直接下载官方 DMG 覆盖回来即可。
-- **应用图标区分**：构建流水线会在打包前通过 `scripts/fork/apply-icon.sh` 临时将 `packages/desktop/assets/icon.icns` 与 `icon.png` 替换为仓库内置的蓝图蓝版 `icon-dev.png`（不改动上游跟踪文件），每次自动更新都会保持蓝色图标，便于与官方黑色图标直观区分。
+- **应用图标区分**：构建流水线会在打包前通过 `scripts/fork/apply-icon.sh` 临时将 `packages/desktop/assets/icon.icns`、`icon.png` 以及 macOS 26+ Icon Composer 资源 `packages/desktop/assets/icon.icon/icon.json` 替换为蓝图蓝配色（不改动上游跟踪文件），每次自动更新都会保持蓝色图标，便于与官方黑色图标直观区分。
 - **更新公告与 Release 联动**：仓库根目录的 `FORK_CHANGELOG.md` 独立记录 Fork 变更（不修改上游 `CHANGELOG.md`，零合并冲突）。桌面端在打包时自动注入 `EXPO_PUBLIC_FORK_CHANGELOG_URL` 与 `EXPO_PUBLIC_CHANGELOG_WEB_URL`，应用内「新功能 / 更新内容」弹窗会并发拉取 `FORK_CHANGELOG.md` 与上游 `CHANGELOG.md` 按发布日期倒序混排展示（同天 Fork 置顶并带 `Fork` 徽章）；`release.sh` 会在发版前校验并预览对应版本条目，CI 也会将同一份内容同步写入 GitHub Release 说明。
 - **后续所有更新**：`Paseo.app` 内的 `app-update.yml` 已自动指向 `Laokashouji/paseo`，且 `rolloutHours` 为 `0`（即时生效）。每次发版完成后，MacBook / Mac mini 上的 Paseo Desktop 都会直接检测到新版本并在应用内一键自动更新（原地替换 `/Applications/Paseo.app`）。
 
@@ -257,9 +273,9 @@ gh workflow run fork-release.yml \
 | 能力 A5  | [【能力】一键对话归档（Session Archive）](https://bytedance.larkoffice.com/wiki/MGm8wtnd5is5SqkAt7bcci5Jntd)               | `feat/session-archive`                                                                 | `MGm8wtnd5is5SqkAt7bcci5Jntd` | `LQd3dhXgvoqdQIxGEVZcc40tnxh` |
 | 能力 A6  | [【能力】输入框 Markdown 实时语法样式与用户消息渲染](https://bytedance.larkoffice.com/wiki/XTqSwA5vXiswJ3kMTwTcsq3qnIe)    | `feat/composer-markdown`                                                               | `XTqSwA5vXiswJ3kMTwTcsq3qnIe` | `D7NvdEldbolDPCxn3h2cZ15anPf` |
 | 能力 A7  | [【能力】双源更新公告（Fork + 上游混排）与发版联动](https://bytedance.larkoffice.com/wiki/EpHzwpv9EiI29tkVjmOcTYiAn4g)     | `feat/fork-changelog`、`FORK_CHANGELOG.md`                                             | `EpHzwpv9EiI29tkVjmOcTYiAn4g` | `XAm3dHuHhoDJKZx3HMGcTW29n3b` |
-| 能力 A8  | [【能力】原生主对话（Main Chat）](https://bytedance.larkoffice.com/wiki/CKnOwMZ4Ai9cGOkAFH0cOoIXnnh)                       | `feat/main-chat`                                                                       | `CKnOwMZ4Ai9cGOkAFH0cOoIXnnh` | `OSZTdPGEDo8bLBx1xS3cUjZNnsf` |
+| 能力 A8  | [【能力】原生主对话（Main Chat）](https://bytedance.larkoffice.com/wiki/CKnOwMZ4Ai9cGOkAFH0cOoIXnnh)                       | 已摘除并归档于 `origin/archive/fork-with-persona-and-main-chat`                        | `CKnOwMZ4Ai9cGOkAFH0cOoIXnnh` | `OSZTdPGEDo8bLBx1xS3cUjZNnsf` |
 | 能力 A9  | [【能力】侧边栏导航区高度调节与溢出二级菜单](https://bytedance.larkoffice.com/wiki/VD1Nw6iMoiehUUkC316cZzyDnYc)            | `feat/sidebar-nav-overflow`                                                            | `VD1Nw6iMoiehUUkC316cZzyDnYc` | `XtTRdcdoXoY4JPxw8xIcYlN0nyb` |
-| 能力 A10 | [【能力】对话交互式声明式卡片（正文围栏与 MCP 活卡片）](https://bytedance.larkoffice.com/wiki/Vxs2wdqfiixsw3k8sJdcjn0jncc) | `feat/interactive-cards`、`feat/main-chat`                                             | `Vxs2wdqfiixsw3k8sJdcjn0jncc` | `O298dsqI1oYo5jxjKgLcy8ngn9g` |
+| 能力 A10 | [【能力】对话交互式声明式卡片（正文围栏与 MCP 活卡片）](https://bytedance.larkoffice.com/wiki/Vxs2wdqfiixsw3k8sJdcjn0jncc) | `feat/interactive-cards`                                                               | `Vxs2wdqfiixsw3k8sJdcjn0jncc` | `O298dsqI1oYo5jxjKgLcy8ngn9g` |
 | 工程 B1  | [【工程】Fork 架构与上游同步机制](https://bytedance.larkoffice.com/wiki/DlKSwCe61iiBtGkI2ygcdpg9nJg)                       | `fork-infra`、`FORK.md`                                                                | `DlKSwCe61iiBtGkI2ygcdpg9nJg` | `O6IIdIOBEoDCwzxE1cvceaXZnuy` |
 | 指南 B2  | [【指南】多端安装、使用与自动更新](https://bytedance.larkoffice.com/wiki/PCvMwImbPiyni9k5cWkc1I1Lnre)                      | `scripts/fork/*`、`.github/workflows/fork-release.yml`、`feat/fork-daemon-self-update` | `PCvMwImbPiyni9k5cWkc1I1Lnre` | `GBnAduH1lonWvVxZYDhcBdUknTg` |
 | 演进 B3  | [【演进】版本记录、路线图与文档维护规范](https://bytedance.larkoffice.com/wiki/SnOUwoR0miYuYVkt5ENcPU3Ynnd)                | `fork-v*` 标签、`FORK_CHANGELOG.md`、路线图                                            | `SnOUwoR0miYuYVkt5ENcPU3Ynnd` | `VL42dzHpAor2OyxY4rdcd2cInwx` |
