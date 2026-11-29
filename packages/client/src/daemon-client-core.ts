@@ -850,6 +850,33 @@ export interface AgentForkContextOptions {
   requestId?: string;
 }
 
+export interface AgentCardRequestOptions {
+  requestId?: string;
+  timeout?: number;
+}
+
+export interface SubmitAgentCardInput {
+  agentId: string;
+  cardKey: string;
+  actionId: string;
+  page?: string;
+  values?: Record<string, string>;
+  expectedVersion: number;
+  clientMessageId: string;
+  confirmed?: boolean;
+}
+
+export interface AgentForkResult {
+  agent: AgentSnapshotPayload;
+  forkMode: "native";
+}
+
+export interface AgentSideQuestionResult {
+  response: string;
+  synthetic?: boolean;
+  model?: string | null;
+}
+
 export interface AgentForkOptions {
   workspaceId?: string;
   cwd?: string;
@@ -4238,13 +4265,13 @@ export class DaemonClientCore {
   }
 
   supportsInteractiveCards(): boolean {
-    // COMPAT(interactiveCards): added in fork interactive-cards, gate UI against older daemons.
+    // COMPAT(interactiveCards): added in fork v0.17.515, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
     return this.lastServerInfoMessage?.features?.interactiveCards === true;
   }
 
   async listAgentCards(
     agentId: string,
-    options: { requestId?: string; timeout?: number } = {},
+    options: AgentCardRequestOptions = {},
   ): Promise<AgentCardsListPayload> {
     this.assertInteractiveCardsSupported();
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.cards.list.response">({
@@ -4257,17 +4284,8 @@ export class DaemonClientCore {
   }
 
   async submitAgentCard(
-    input: {
-      agentId: string;
-      cardKey: string;
-      actionId: string;
-      page?: string;
-      values?: Record<string, string>;
-      expectedVersion: number;
-      clientMessageId: string;
-      confirmed?: boolean;
-    },
-    options: { requestId?: string; timeout?: number } = {},
+    input: SubmitAgentCardInput,
+    options: AgentCardRequestOptions = {},
   ): Promise<AgentCardsSubmitPayload> {
     this.assertInteractiveCardsSupported();
     return this.sendNamespacedCorrelatedSessionRequest<"agent.cards.submit.response">({
@@ -4295,7 +4313,7 @@ export class DaemonClientCore {
   }
 
   private assertInteractiveCardsSupported(): void {
-    // COMPAT(interactiveCards): added in fork interactive-cards, gate UI against older daemons.
+    // COMPAT(interactiveCards): added in fork v0.17.515, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
     if (this.lastServerInfoMessage?.features?.interactiveCards !== true) {
       throw new Error("Update the host to use interactive cards.");
     }
@@ -4405,36 +4423,19 @@ export class DaemonClientCore {
     return payload;
   }
 
-  async forkAgent(
-    sourceAgentId: string,
-    options: AgentForkOptions = {},
-  ): Promise<{ agent: AgentSnapshotPayload; forkMode: "native" }> {
-    const resolvedRequestId = this.createRequestId(options.requestId);
-    const message = this.codec.parseInbound({
-      type: "agent.fork.request",
-      sourceAgentId,
-      requestId: resolvedRequestId,
-      ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
-      ...(options.cwd ? { cwd: options.cwd } : {}),
-      ...(options.boundaryCursor ? { boundaryCursor: options.boundaryCursor } : {}),
-      ...(options.boundaryMessageId ? { boundaryMessageId: options.boundaryMessageId } : {}),
-      ...(options.title ? { title: options.title } : {}),
-      ...(options.labels ? { labels: options.labels } : {}),
-    });
-
-    const payload = await this.sendRequest({
-      requestId: resolvedRequestId,
-      message,
+  async forkAgent(sourceAgentId: string, options: AgentForkOptions = {}): Promise<AgentForkResult> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.fork.response">({
+      requestId: options.requestId,
       timeout: options.timeout ?? 30000,
-      options: { skipQueue: true },
-      select: (msg) => {
-        if (msg.type !== "agent.fork.response") {
-          return null;
-        }
-        if (msg.payload.requestId !== resolvedRequestId) {
-          return null;
-        }
-        return msg.payload;
+      message: {
+        type: "agent.fork.request",
+        sourceAgentId,
+        ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.boundaryCursor ? { boundaryCursor: options.boundaryCursor } : {}),
+        ...(options.boundaryMessageId ? { boundaryMessageId: options.boundaryMessageId } : {}),
+        ...(options.title ? { title: options.title } : {}),
+        ...(options.labels ? { labels: options.labels } : {}),
       },
     });
 
@@ -4452,31 +4453,18 @@ export class DaemonClientCore {
     agentId: string,
     question: string,
     options: AgentSideQuestionOptions = {},
-  ): Promise<{ response: string; synthetic?: boolean; model?: string | null }> {
-    const resolvedRequestId = this.createRequestId(options.requestId);
-    const message = this.codec.parseInbound({
-      type: "agent.side_question.request",
-      agentId,
-      question,
-      ...(options.history?.length ? { history: [...options.history] } : {}),
-      requestId: resolvedRequestId,
-    });
-
-    const payload = await this.sendRequest({
-      requestId: resolvedRequestId,
-      message,
-      timeout: options.timeout ?? 120000,
-      options: { skipQueue: true },
-      select: (msg) => {
-        if (msg.type !== "agent.side_question.response") {
-          return null;
-        }
-        if (msg.payload.requestId !== resolvedRequestId) {
-          return null;
-        }
-        return msg.payload;
-      },
-    });
+  ): Promise<AgentSideQuestionResult> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.side_question.response">({
+        requestId: options.requestId,
+        timeout: options.timeout ?? 120000,
+        message: {
+          type: "agent.side_question.request",
+          agentId,
+          question,
+          ...(options.history?.length ? { history: [...options.history] } : {}),
+        },
+      });
 
     if (payload.error || payload.response === null) {
       throw new Error(payload.error ?? "Side question failed");

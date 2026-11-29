@@ -2296,7 +2296,9 @@ export class VoiceAssistantWebSocketServer {
         agentForkContext: true,
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
         agentForkContextCursor: true,
+        // COMPAT(agentNativeFork): added in fork v0.17.501, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
         agentNativeFork: true,
+        // COMPAT(agentSideQuestion): added in fork v0.17.501, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
         agentSideQuestion: true,
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: true,
@@ -2364,7 +2366,7 @@ export class VoiceAssistantWebSocketServer {
         fsEntryOps: true,
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
         fsEntryDuplicate: true,
-        // COMPAT(interactiveCards): added in fork interactive-cards, gate UI against older daemons.
+        // COMPAT(interactiveCards): added in fork v0.17.515, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
         ...(this.interactiveCardsService ? { interactiveCards: true } : {}),
         // COMPAT(checkoutDiscardChanges): added in v0.3.0, remove gate after 2027-02-08.
         checkoutDiscardChanges: true,

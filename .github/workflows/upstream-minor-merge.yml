@@ -105,9 +105,56 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
           '
 
+      - name: Guard against waiting-for-reconcile event window
+        if: steps.plan.outputs.reason == 'waiting-for-reconcile' && env.DRY_RUN != 'true'
+        shell: bash
+        env:
+          TARGET_RESOLVED: ${{ steps.plan.outputs.target_tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Waiting for Upstream Reconcile Commit"
+            echo ""
+            echo "Upstream tag \`${TARGET_RESOLVED}\` exists on a release branch, but its \`chore(release): reconcile ${TARGET_RESOLVED}\` commit has not landed on \`upstream/main\` yet."
+            echo "Re-trigger once the reconcile PR merges into \`upstream/main\`, or re-run with \`allow_tag_fallback=true\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Upstream tag ${TARGET_RESOLVED} is waiting for its reconcile commit on upstream/main. Re-dispatch once reconcile lands, or pass allow_tag_fallback=true."
+          exit 1
+
+      - name: Inspect existing remote sync branch (never overwrite human commits)
+        id: remote_branch
+        if: steps.plan.outputs.needed == 'true' && env.DRY_RUN != 'true'
+        shell: bash
+        env:
+          BRANCH_NAME: ${{ steps.plan.outputs.branch_name }}
+          MERGE_SHA: ${{ steps.plan.outputs.merge_sha }}
+        run: |
+          set -euo pipefail
+          if git fetch origin "refs/heads/${BRANCH_NAME}:refs/remotes/origin/${BRANCH_NAME}" 2>/dev/null; then
+            if git merge-base --is-ancestor "$MERGE_SHA" "refs/remotes/origin/${BRANCH_NAME}"; then
+              echo "skip_merge=true" >> "$GITHUB_OUTPUT"
+              echo "remote_exists=true" >> "$GITHUB_OUTPUT"
+              {
+                echo "### Existing Sync Branch Preserved"
+                echo ""
+                echo "Remote branch \`origin/${BRANCH_NAME}\` already contains \`${MERGE_SHA}\`; skipping merge and push to avoid overwriting existing PR commits."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "skip_merge=false" >> "$GITHUB_OUTPUT"
+            echo "remote_exists=true" >> "$GITHUB_OUTPUT"
+            if [[ "$FORCE_MERGE" != "true" ]]; then
+              echo "::error::Remote branch origin/${BRANCH_NAME} already exists without ${MERGE_SHA}. Inspect or delete that branch manually, or re-run with force=true."
+              exit 1
+            fi
+          else
+            echo "skip_merge=false" >> "$GITHUB_OUTPUT"
+            echo "remote_exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Execute regular merge on sync branch
         id: merge
-        if: steps.plan.outputs.needed == 'true' && env.DRY_RUN != 'true'
+        if: steps.plan.outputs.needed == 'true' && env.DRY_RUN != 'true' && steps.remote_branch.outputs.skip_merge != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -191,10 +238,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH_NAME: ${{ steps.plan.outputs.branch_name }}
+          REMOTE_EXISTS: ${{ steps.remote_branch.outputs.remote_exists }}
           VERIFY_OK: ${{ steps.verify.outputs.verify_ok }}
         run: |
           set -euo pipefail
-          git push --force-with-lease origin "$BRANCH_NAME"
+          if [[ "$REMOTE_EXISTS" == "true" && "$FORCE_MERGE" == "true" ]]; then
+            git push --force-with-lease="refs/heads/${BRANCH_NAME}:$(git rev-parse "refs/remotes/origin/${BRANCH_NAME}")" origin "$BRANCH_NAME"
+          else
+            git push -u origin "$BRANCH_NAME"
+          fi
 
           verify_summary="$(cat /tmp/verify-summary.txt)"
           node scripts/fork/upstream-minor-merge.mjs render-summary \
@@ -207,6 +259,9 @@ jobs:
           existing_pr="$(gh pr list --base fork --head "$BRANCH_NAME" --state open --json number --jq '.[0].number // empty')"
           if [[ -n "$existing_pr" ]]; then
             gh pr edit "$existing_pr" --title "$pr_title" --body-file /tmp/pr-body.md
+            if [[ "$VERIFY_OK" != "true" ]]; then
+              gh pr ready "$existing_pr" --undo || true
+            fi
             pr_url="$(gh pr view "$existing_pr" --json url --jq '.url')"
             echo "Updated existing PR: ${pr_url}"
           else

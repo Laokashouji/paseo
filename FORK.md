@@ -120,12 +120,12 @@ gh pr create --base fork --head chore/sync-upstream-vX.Y.Z
 `.github/workflows/upstream-minor-merge.yml` 支持两种无轮询触发方式：
 
 1. **手动触发（`workflow_dispatch`）**：在 GitHub Actions 页面选择 `Fork Upstream Minor Merge` 或通过 `gh workflow run upstream-minor-merge.yml --repo Laokashouji/paseo --ref fork` 运行（可选传 `target_tag`、`dry_run`、`allow_tag_fallback`、`force`）。
-2. **事件驱动触发（`repository_dispatch`）**：向本仓库派发 `event_type: "upstream-minor-release"`（可选 `client_payload` 字段 `target_tag` / `dry_run` / `allow_tag_fallback` / `force`），可由外部 Release 事件转发器在检测到上游新 minor Release 时自动触发。
+2. **事件驱动触发（`repository_dispatch`）**：向本仓库派发 `event_type: "upstream-minor-release"`（可选 `client_payload` 字段 `target_tag` / `dry_run` / `allow_tag_fallback` / `force`），可由外部事件转发器在上游 `main` 合入 `chore(release): reconcile vX.Y.Z` 提交时自动触发（若转发器监听的是 tag 创建早于 reconcile 合入，工作流会显式报错提醒而非静默丢事件，可待 reconcile 合入后重派发或在 payload 中传入 `allow_tag_fallback: true`）。
 
 工作流执行逻辑：
 
-- 检测到更高 minor 版本后，在 `chore/sync-upstream-vX.Y.Z` 上执行 `git merge --no-ff`；
-- **无冲突**：运行 `npm ci`、`npm run build:server`、`npm run typecheck`、`npm run lint`，推送同步分支并自动创建或更新指向 `fork` 的 PR（若文本无冲突但编译/检查未过，则自动建为 Draft PR 并附上失败清单）；
+- 检测到更高 minor 版本后，先检查远端是否已存在同名同步分支 `origin/chore/sync-upstream-vX.Y.Z`：若已包含目标上游提交则直接跳过，绝不强推覆盖人工修补提交；
+- **无冲突**：在 `chore/sync-upstream-vX.Y.Z` 上执行 `git merge --no-ff`，运行 `npm ci`、`npm run build:server`、`npm run typecheck`、`npm run lint`，推送同步分支并自动创建或更新指向 `fork` 的 PR（若文本无冲突但编译/检查未过，则自动建为或转回 Draft PR 并附上失败清单）；
 - **存在冲突**：安全中止合并，不改动 `fork` 分支，自动创建或更新带 `upstream-sync` 标签的冲突追踪 Issue（列出完整冲突文件清单与本地复现命令）。
 
 > 首次在 GitHub 启用该工作流前，请在仓库 `Settings -> Actions -> General -> Workflow permissions` 确认已勾选 **Allow GitHub Actions to create and approve pull requests**。
@@ -229,16 +229,16 @@ systemctl --user restart paseo-daemon.service
 ./scripts/fork/setup-apple-secrets.sh --check
 ```
 
-| 类别             | Secret / Variable 名称                                                      | 说明                                                                                                                                                                                          |
-| ---------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 必填             | `IOS_DIST_CERTIFICATE`                                                      | Apple Distribution `.p12` 单行 base64                                                                                                                                                         |
-| 必填             | `IOS_DIST_CERTIFICATE_PASSWORD`                                             | `.p12` 导出密码                                                                                                                                                                               |
-| 必填             | `IOS_BUNDLE_ID`                                                             | 个人 iOS Bundle ID（如 `com.laokashouji.paseo`，支持 Secret 或 Repository Variable）                                                                                                          |
-| 复用已有         | `APPLE_TEAM_ID` / `APPLE_API_KEY` / `APPLE_API_KEY_ID` / `APPLE_API_ISSUER` | 复用第 2 节已配好的 Team ID 与 App Store Connect API Key                                                                                                                                      |
-| 可选             | `IOS_APP_NAME` / `IOS_URL_SCHEME`                                           | 桌面显示名（默认 `Paseo Fork`）与 URL Scheme（默认 `paseo-fork`，不与官方版 `paseo://` 冲突）                                                                                                 |
-| 可选             | `IOS_PROVISIONING_PROFILE`                                                  | 手动 `.mobileprovision` base64 兜底；留空则自动通过 ASC API 同步                                                                                                                              |
-| 可选（原生推送） | `IOS_EXPO_PROJECT_ID` / `IOS_EXPO_OWNER`                                    | 填写个人免费 Expo 账号的 EAS Project ID（并在 Expo 后台上传 APNs `.p8` Push Key）即可启用原生 APNs 推送；留空时自动剥离上游 `getpaseo` 项目 ID，不影响 App 正常使用（可由飞书机器人通知兜底） |
-| 可选             | `IOS_TESTFLIGHT_GROUPS`                                                     | 逗号分隔的 TestFlight 组名（已在 ASC 开启内部自动分发时可留空）                                                                                                                               |
+| 类别             | Secret / Variable 名称                                                      | 说明                                                                                                                                                                |
+| ---------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 必填             | `IOS_DIST_CERTIFICATE`                                                      | Apple Distribution `.p12` 单行 base64                                                                                                                               |
+| 必填             | `IOS_DIST_CERTIFICATE_PASSWORD`                                             | `.p12` 导出密码                                                                                                                                                     |
+| 必填             | `IOS_BUNDLE_ID`                                                             | 个人 iOS Bundle ID（如 `com.laokashouji.paseo`，支持 Secret 或 Repository Variable）                                                                                |
+| 复用已有         | `APPLE_TEAM_ID` / `APPLE_API_KEY` / `APPLE_API_KEY_ID` / `APPLE_API_ISSUER` | 复用第 2 节已配好的 Team ID 与 App Store Connect API Key                                                                                                            |
+| 可选             | `IOS_APP_NAME` / `IOS_URL_SCHEME`                                           | 桌面显示名（默认 `Paseo Fork`）与 URL Scheme（默认 `paseo-fork`，不与官方版 `paseo://` 冲突）                                                                       |
+| 可选             | `IOS_PROVISIONING_PROFILE`                                                  | 手动 `.mobileprovision` base64 兜底；留空则自动通过 ASC API 同步                                                                                                    |
+| 可选（原生推送） | `IOS_EXPO_PROJECT_ID` / `IOS_EXPO_OWNER`                                    | 填写个人免费 Expo 账号的 EAS Project ID（并在 Expo 后台上传 APNs `.p8` Push Key）即可启用原生 APNs 推送；留空时自动剥离上游 `getpaseo` 项目 ID，不影响 App 正常使用 |
+| 可选             | `IOS_TESTFLIGHT_GROUPS`                                                     | 逗号分隔的 TestFlight 组名（已在 ASC 开启内部自动分发时可留空）                                                                                                     |
 
 ### 步骤 C：首次补发与后续自动三端齐发
 

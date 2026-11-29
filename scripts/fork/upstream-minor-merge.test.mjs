@@ -333,3 +333,44 @@ test("skips merge when target commit is already merged into fork", (t) => {
   assert.equal(second.needed, false);
   assert.equal(second.reason, "already-merged");
 });
+
+test("restores existing sync branch SHA on --reset-branch --abort-on-conflict and handles re-tagged upstream v* tags", (t) => {
+  const { upstreamDir, forkDir } = createFixtureRepos(t);
+
+  // Diverge shared.txt in fork and upstream v0.19.0-beta.1 -> re-tagged v0.19.0-beta.1 + v0.19.0
+  fs.writeFileSync(path.join(forkDir, "shared.txt"), "fork-line\n");
+  git(forkDir, ["add", "shared.txt"]);
+  git(forkDir, ["commit", "-m", "feat(fork): edit shared"]);
+
+  // Pre-existing local sync branch with an unpushed local commit that must not be lost on conflict abort
+  git(forkDir, ["checkout", "-b", "chore/sync-upstream-v0.19.0"]);
+  fs.writeFileSync(path.join(forkDir, "wip-resolution.txt"), "precious work\n");
+  git(forkDir, ["add", "wip-resolution.txt"]);
+  git(forkDir, ["commit", "-m", "wip: manual conflict resolution"]);
+  const preservedSha = git(forkDir, ["rev-parse", "HEAD"]);
+  git(forkDir, ["checkout", "fork"]);
+
+  // Upstream creates a beta tag, fork fetches it, then upstream re-tags that beta tag on a newer commit
+  git(upstreamDir, ["tag", "v0.19.0-beta.1"]);
+  planUpstreamMinorMerge({ repoRoot: forkDir, baseBranch: "fork", upstreamRemote: "upstream" });
+
+  writeJson(path.join(upstreamDir, "package.json"), { name: "paseo", version: "0.19.0" });
+  fs.writeFileSync(path.join(upstreamDir, "shared.txt"), "upstream-line\n");
+  git(upstreamDir, ["add", "."]);
+  git(upstreamDir, ["commit", "-m", "chore(release): reconcile v0.19.0"]);
+  git(upstreamDir, ["tag", "-f", "v0.19.0-beta.1"]);
+  git(upstreamDir, ["tag", "v0.19.0"]);
+
+  const result = executeUpstreamMinorMerge({
+    repoRoot: forkDir,
+    baseBranch: "fork",
+    upstreamRemote: "upstream",
+    resetBranch: true,
+    abortOnConflict: true,
+  });
+
+  assert.equal(result.status, "conflicts");
+  assert.deepEqual(result.conflictedFiles, ["shared.txt"]);
+  assert.equal(git(forkDir, ["symbolic-ref", "--short", "HEAD"]), "fork");
+  assert.equal(git(forkDir, ["rev-parse", "refs/heads/chore/sync-upstream-v0.19.0"]), preservedSha);
+});

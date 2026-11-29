@@ -453,20 +453,44 @@ jobs:
             icon_file="${icon_file}.icns"
           fi
           bundled_icns="$app_path/Contents/Resources/${icon_file}"
+          bundled_car="$app_path/Contents/Resources/Assets.car"
           bundled_png="$app_path/Contents/Resources/icon.png"
+          icon_composer_json="${DESKTOP_PACKAGE_PATH}/assets/icon.icon/icon.json"
 
           verify_dir="$(mktemp -d)"
           trap 'rm -rf "$verify_dir"' EXIT
           git show "HEAD:${DESKTOP_PACKAGE_PATH}/assets/icon.icns" > "${verify_dir}/upstream.icns"
           git show "HEAD:${DESKTOP_PACKAGE_PATH}/assets/icon.png" > "${verify_dir}/upstream.png"
 
-          if [[ ! -f "$bundled_icns" ]] || ! cmp -s "$bundled_icns" "${DESKTOP_PACKAGE_PATH}/assets/icon.icns"; then
-            echo "::error::Packaged $bundled_icns does not match generated fork icon.icns"
-            exit 1
-          fi
-          if cmp -s "$bundled_icns" "${verify_dir}/upstream.icns"; then
-            echo "::error::Packaged $bundled_icns still matches upstream black icon.icns"
-            exit 1
+          if [[ -f "$icon_composer_json" && -s "$bundled_car" ]]; then
+            # macOS Xcode 26+ Icon Composer path: actool compiles assets/icon.icon into Assets.car
+            # and derives a 256px fallback .icns (bytes intentionally differ from assets/icon.icns).
+            git show "HEAD:${icon_composer_json}" > "${verify_dir}/upstream-icon.json"
+            if cmp -s "$icon_composer_json" "${verify_dir}/upstream-icon.json"; then
+              echo "::error::${icon_composer_json} still matches upstream black fill"
+              exit 1
+            fi
+            if ! grep -Fq 'srgb:0.00392,0.56863,0.99216,1.00000' "$icon_composer_json"; then
+              echo "::error::${icon_composer_json} is missing fork blueprint blue fill"
+              exit 1
+            fi
+            if [[ ! -s "$bundled_icns" ]]; then
+              echo "::error::Packaged fallback icon $bundled_icns is missing or empty"
+              exit 1
+            fi
+            if cmp -s "$bundled_icns" "${verify_dir}/upstream.icns"; then
+              echo "::error::Packaged $bundled_icns still matches upstream black icon.icns"
+              exit 1
+            fi
+          else
+            if [[ ! -f "$bundled_icns" ]] || ! cmp -s "$bundled_icns" "${DESKTOP_PACKAGE_PATH}/assets/icon.icns"; then
+              echo "::error::Packaged $bundled_icns does not match generated fork icon.icns"
+              exit 1
+            fi
+            if cmp -s "$bundled_icns" "${verify_dir}/upstream.icns"; then
+              echo "::error::Packaged $bundled_icns still matches upstream black icon.icns"
+              exit 1
+            fi
           fi
           if [[ ! -f "$bundled_png" ]] || ! cmp -s "$bundled_png" "${DESKTOP_PACKAGE_PATH}/assets/icon.png"; then
             echo "::error::Packaged $bundled_png does not match generated fork icon.png"
@@ -476,7 +500,7 @@ jobs:
             echo "::error::Packaged $bundled_png still matches upstream black icon.png"
             exit 1
           fi
-          echo "Verified packaged fork icon (${icon_file} and icon.png)"
+          echo "Verified packaged fork icon (${icon_file}, Assets.car=$([[ -s "$bundled_car" ]] && echo yes || echo no), and icon.png)"
 
           if grep -Fq 'EXPO_PUBLIC_FORK_CHANGELOG_URL' packages/app/src/changelog/internal/changelog-source.ts; then
             expected_changelog_url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/fork/FORK_CHANGELOG.md"

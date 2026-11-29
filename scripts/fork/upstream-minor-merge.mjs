@@ -265,38 +265,29 @@ export function buildPullRequestSummary({
   };
 }
 
-function runGit(repoRoot, args, { allowFailure = false } = {}) {
-  const result = spawnSync("git", args, {
+function runCommand(command, repoRoot, args, { allowFailure = false } = {}) {
+  const result = spawnSync(command, args, {
     cwd: repoRoot,
     encoding: "utf8",
   });
   if (result.error) {
-    throw new Error(`Failed to execute git ${args.join(" ")}: ${result.error.message}`, {
+    throw new Error(`Failed to execute ${command} ${args.join(" ")}: ${result.error.message}`, {
       cause: result.error,
     });
   }
   if (!allowFailure && result.status !== 0) {
     const detail = (result.stderr || result.stdout || "").trim();
-    throw new Error(`git ${args.join(" ")} failed (exit ${result.status}): ${detail}`);
+    throw new Error(`${command} ${args.join(" ")} failed (exit ${result.status}): ${detail}`);
   }
   return result;
 }
 
-function runGh(repoRoot, args, { allowFailure = false } = {}) {
-  const result = spawnSync("gh", args, {
-    cwd: repoRoot,
-    encoding: "utf8",
-  });
-  if (result.error) {
-    throw new Error(`Failed to execute gh ${args.join(" ")}: ${result.error.message}`, {
-      cause: result.error,
-    });
-  }
-  if (!allowFailure && result.status !== 0) {
-    const detail = (result.stderr || result.stdout || "").trim();
-    throw new Error(`gh ${args.join(" ")} failed (exit ${result.status}): ${detail}`);
-  }
-  return result;
+function runGit(repoRoot, args, options) {
+  return runCommand("git", repoRoot, args, options);
+}
+
+function runGh(repoRoot, args, options) {
+  return runCommand("gh", repoRoot, args, options);
 }
 
 export function ensureUpstreamRemote(repoRoot, { upstreamRemote, upstreamUrl }) {
@@ -320,7 +311,7 @@ export function fetchUpstream(repoRoot, { upstreamRemote, upstreamBranch, upstre
     "--no-tags",
     upstreamRemote,
     `+refs/heads/${upstreamBranch}:refs/remotes/${upstreamRemote}/${upstreamBranch}`,
-    "refs/tags/v*:refs/tags/v*",
+    "+refs/tags/v*:refs/tags/v*",
   ]);
 }
 
@@ -609,6 +600,22 @@ function openOrUpdatePullRequest(repoRoot, { baseBranch, branchName, title, body
   return { action: "created", url: createRes.stdout.trim(), number: null };
 }
 
+function restoreSyncBranchAfterAbort(
+  repoRoot,
+  { originalTarget, branchName, branchExists, previousBranchSha },
+) {
+  if (branchExists && previousBranchSha && originalTarget === branchName) {
+    runGit(repoRoot, ["reset", "--hard", previousBranchSha], { allowFailure: true });
+    return;
+  }
+  runGit(repoRoot, ["checkout", originalTarget], { allowFailure: true });
+  if (!branchExists) {
+    runGit(repoRoot, ["branch", "-D", branchName], { allowFailure: true });
+  } else if (previousBranchSha) {
+    runGit(repoRoot, ["branch", "-f", branchName, previousBranchSha], { allowFailure: true });
+  }
+}
+
 export function executeUpstreamMinorMerge(options = {}) {
   const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot());
   const originRemote = options.originRemote ?? DEFAULT_ORIGIN_REMOTE;
@@ -643,6 +650,9 @@ export function executeUpstreamMinorMerge(options = {}) {
       `Local branch "${plan.branchName}" already exists. Pass --reset-branch to reset it from "${plan.baseRef}", or continue on that branch manually.`,
     );
   }
+  const previousBranchSha = branchExists
+    ? runGit(repoRoot, ["rev-parse", `refs/heads/${plan.branchName}^{commit}`]).stdout.trim()
+    : null;
 
   runGit(repoRoot, ["checkout", "-B", plan.branchName, plan.baseRef]);
 
@@ -657,10 +667,7 @@ export function executeUpstreamMinorMerge(options = {}) {
   if (mergeRes.status === 0) {
     const mergeCommitSha = runGit(repoRoot, ["rev-parse", "HEAD"]).stdout.trim();
     if (options.push) {
-      const pushArgs = options.resetBranch
-        ? ["push", "--force-with-lease", "-u", originRemote, plan.branchName]
-        : ["push", "-u", originRemote, plan.branchName];
-      runGit(repoRoot, pushArgs);
+      runGit(repoRoot, ["push", "-u", originRemote, plan.branchName]);
     }
 
     let pullRequest = null;
@@ -689,17 +696,24 @@ export function executeUpstreamMinorMerge(options = {}) {
 
   if (conflictedFiles.length === 0) {
     runGit(repoRoot, ["merge", "--abort"], { allowFailure: true });
-    runGit(repoRoot, ["checkout", originalTarget], { allowFailure: true });
+    restoreSyncBranchAfterAbort(repoRoot, {
+      originalTarget,
+      branchName: plan.branchName,
+      branchExists,
+      previousBranchSha,
+    });
     const detail = (mergeRes.stderr || mergeRes.stdout || "").trim();
     throw new Error(`git merge failed without conflict markers: ${detail}`);
   }
 
   if (options.abortOnConflict) {
     runGit(repoRoot, ["merge", "--abort"]);
-    runGit(repoRoot, ["checkout", originalTarget]);
-    if (!branchExists) {
-      runGit(repoRoot, ["branch", "-D", plan.branchName], { allowFailure: true });
-    }
+    restoreSyncBranchAfterAbort(repoRoot, {
+      originalTarget,
+      branchName: plan.branchName,
+      branchExists,
+      previousBranchSha,
+    });
   }
 
   return { status: "conflicts", plan, mergeCommitSha: null, conflictedFiles, pullRequest: null };

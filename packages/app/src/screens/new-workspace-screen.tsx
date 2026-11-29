@@ -431,6 +431,7 @@ interface CreateChatAgentInput {
   supportsForgeSearch: boolean;
   resolveClient: () => DaemonClient;
   isStillOnCreateScreen: () => boolean;
+  reportError: (message: string) => void;
   labels: {
     composerStateRequired: string;
     selectModel: string;
@@ -501,13 +502,19 @@ function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome>
   return submission;
 }
 
+interface CreateForkWorkspaceAgentParams {
+  input: CreateChatAgentInput;
+  nativeForkSource: NonNullable<PendingWorkspaceDraftSetup["nativeForkSource"]>;
+  initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]>;
+  workspaceNamingAttachments: AgentAttachment[];
+  clearConsumedDraft: () => void;
+}
+
 async function createForkWorkspaceAgent(
-  input: CreateChatAgentInput,
-  nativeForkSource: NonNullable<PendingWorkspaceDraftSetup["nativeForkSource"]>,
-  initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]>,
-  workspaceNamingAttachments: AgentAttachment[],
-  clearConsumedDraft: () => void,
+  params: CreateForkWorkspaceAgentParams,
 ): Promise<SubmitOutcome> {
+  const { input, nativeForkSource, initialAgent, workspaceNamingAttachments, clearConsumedDraft } =
+    params;
   const { serverId } = input;
   const { text } = input.payload;
   const { images } = initialAgent;
@@ -518,6 +525,9 @@ async function createForkWorkspaceAgent(
     attachments: workspaceNamingAttachments,
     withInitialAgent: false,
   });
+
+  let resolvedAgent: AgentSnapshotPayload;
+  let usedNativeFork = false;
   try {
     const { agent: forkedSnapshot } = await client.forkAgent(nativeForkSource.sourceAgentId, {
       workspaceId: workspace.id,
@@ -526,16 +536,36 @@ async function createForkWorkspaceAgent(
       boundaryMessageId: nativeForkSource.boundaryMessageId,
       ...(nativeForkSource.title ? { title: nativeForkSource.title } : {}),
     });
-    const normalized = normalizeAgentSnapshot(forkedSnapshot, serverId);
-    const hydrated = applyLegacyDaemonWorkspaceOwnership({ serverId, agent: normalized });
-    getHostRuntimeStore().acceptAgentSnapshot(serverId, hydrated);
-    clearConsumedDraft();
+    resolvedAgent = forkedSnapshot;
+    usedNativeFork = true;
+  } catch (nativeError) {
+    console.warn(
+      "[NewWorkspaceScreen] Native workspace fork failed; falling back to summary draft:",
+      nativeError,
+    );
+    resolvedAgent = await client.createAgent({
+      workspaceId: workspace.id,
+      ...initialAgent,
+      config: {
+        ...initialAgent.config,
+        provider: nativeForkSource.provider,
+        cwd: workspace.workspaceDirectory,
+      },
+    });
+  }
+
+  const normalized = normalizeAgentSnapshot(resolvedAgent, serverId);
+  const hydrated = applyLegacyDaemonWorkspaceOwnership({ serverId, agent: normalized });
+  getHostRuntimeStore().acceptAgentSnapshot(serverId, hydrated);
+  clearConsumedDraft();
+
+  if (usedNativeFork) {
     const nonChatHistoryAttachments = initialAgent.attachments?.filter(
       (attachment) => !(attachment.type === "text" && attachment.contextKind === "chat_history"),
     );
     if (text.trim() || images?.length || nonChatHistoryAttachments?.length) {
       void client
-        .sendAgentMessage(forkedSnapshot.id, text, {
+        .sendAgentMessage(resolvedAgent.id, text, {
           messageId: initialAgent.clientMessageId,
           images,
           attachments: nonChatHistoryAttachments?.length ? nonChatHistoryAttachments : undefined,
@@ -545,45 +575,20 @@ async function createForkWorkspaceAgent(
             "[NewWorkspaceScreen] Failed to send initial prompt to forked agent:",
             error,
           );
+          input.reportError(toErrorMessage(error));
         });
     }
-    if (input.isStillOnCreateScreen()) {
-      navigateToWorkspace({
-        serverId,
-        workspaceId: workspace.id,
-        target: { kind: "agent", agentId: forkedSnapshot.id },
-      });
-      return "navigated";
-    }
-    return "background";
-  } catch (nativeError) {
-    console.warn(
-      "[NewWorkspaceScreen] Native workspace fork failed; falling back to summary draft:",
-      nativeError,
-    );
-    const createdAgent = await client.createAgent({
-      workspaceId: workspace.id,
-      ...initialAgent,
-      config: {
-        ...initialAgent.config,
-        provider: nativeForkSource.provider,
-        cwd: workspace.workspaceDirectory,
-      },
-    });
-    const normalized = normalizeAgentSnapshot(createdAgent, serverId);
-    const hydrated = applyLegacyDaemonWorkspaceOwnership({ serverId, agent: normalized });
-    getHostRuntimeStore().acceptAgentSnapshot(serverId, hydrated);
-    clearConsumedDraft();
-    if (input.isStillOnCreateScreen()) {
-      navigateToWorkspace({
-        serverId,
-        workspaceId: workspace.id,
-        target: { kind: "agent", agentId: createdAgent.id },
-      });
-      return "navigated";
-    }
-    return "background";
   }
+
+  if (input.isStillOnCreateScreen()) {
+    navigateToWorkspace({
+      serverId,
+      workspaceId: workspace.id,
+      target: { kind: "agent", agentId: resolvedAgent.id },
+    });
+    return "navigated";
+  }
+  return "background";
 }
 
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
@@ -637,13 +642,13 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   };
   const nativeForkSource = input.forkDraftSetup?.nativeForkSource ?? null;
   if (nativeForkSource && nativeForkSource.provider === provider) {
-    return createForkWorkspaceAgent(
+    return createForkWorkspaceAgent({
       input,
       nativeForkSource,
       initialAgent,
       workspaceNamingAttachments,
       clearConsumedDraft,
-    );
+    });
   }
   const execute = async (): Promise<AgentSnapshotPayload> => {
     const { agent } = await ensureWorkspace({
@@ -1536,6 +1541,7 @@ export function NewWorkspaceScreen({
           supportsForgeSearch,
           resolveClient: withConnectedClient,
           isStillOnCreateScreen,
+          reportError: toast.error,
           labels: {
             composerStateRequired: t("newWorkspace.errors.composerStateRequired"),
             selectModel: t("newWorkspace.errors.selectModel"),

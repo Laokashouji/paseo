@@ -120,6 +120,10 @@ done
 # used by icon-dev.png so packaged fork apps stay visually distinct on macOS.
 icon_composer_json="${ASSETS_DIR}/icon.icon/icon.json"
 if [[ -f "$icon_composer_json" ]]; then
+  command -v node >/dev/null 2>&1 || {
+    echo "Error: 'node' not found in PATH, required to update ${icon_composer_json}." >&2
+    exit 1
+  }
   node -e '
     const fs = require("node:fs");
     const file = process.argv[1];

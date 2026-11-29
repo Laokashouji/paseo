@@ -18,7 +18,12 @@ const generatedWSOutboundPath = resolve(
   "src/generated/validation/ws-outbound.aot.ts",
 );
 
-async function readGeneratedWSOutboundChunks(): Promise<Array<{ name: string; content: string }>> {
+interface GeneratedWSOutboundChunk {
+  name: string;
+  content: string;
+}
+
+async function readGeneratedWSOutboundChunks(): Promise<GeneratedWSOutboundChunk[]> {
   const dir = dirname(generatedWSOutboundPath);
   const chunkNames = (await readdir(dir))
     .filter((name) => /^ws-outbound\.chunk-\d+\.aot\.ts$/.test(name))

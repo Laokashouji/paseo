@@ -4284,7 +4284,9 @@ export const ServerInfoStatusPayloadSchema = z
         agentForkContext: z.boolean().optional(),
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
         agentForkContextCursor: z.boolean().optional(),
+        // COMPAT(agentNativeFork): added in fork v0.17.501, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
         agentNativeFork: z.boolean().optional(),
+        // COMPAT(agentSideQuestion): added in fork v0.17.501, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
         agentSideQuestion: z.boolean().optional(),
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: z.boolean().optional(),
@@ -4381,7 +4383,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfiles: z.boolean().optional(),
         // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
         agentConfigApply: z.boolean().optional(),
-        // COMPAT(interactiveCards): added in fork interactive-cards, gate UI against older daemons.
+        // COMPAT(interactiveCards): added in fork v0.17.515, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
         interactiveCards: z.boolean().optional(),
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: z.boolean().optional(),

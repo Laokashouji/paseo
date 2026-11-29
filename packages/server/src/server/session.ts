@@ -9668,18 +9668,17 @@ export class Session {
     agentId: string,
     prompt: ReturnType<typeof buildAgentPrompt>,
   ): Promise<ReturnType<typeof buildAgentPrompt>> {
-    let effectivePrompt = prompt;
     if (
       this.interactiveCardsService &&
-      typeof effectivePrompt === "string" &&
-      !(typeof prompt === "string" && prompt.trimStart().startsWith("/"))
+      typeof prompt === "string" &&
+      !prompt.trimStart().startsWith("/")
     ) {
       const feedback = await this.interactiveCardsService.consumePendingValidationFeedback(agentId);
       if (feedback) {
-        effectivePrompt = `${feedback}\n\n${effectivePrompt}`;
+        return `${feedback}\n\n${prompt}`;
       }
     }
-    return effectivePrompt;
+    return prompt;
   }
 
   /** An agent sender's message waits for the running turn to end unless it asks otherwise. */
