@@ -55,11 +55,6 @@ export const ArchiveConversationButton = memo(function ArchiveConversationButton
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
     return Boolean(agent?.archivedAt);
   });
-  const isMainChatSteward = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    return agent?.labels?.["paseo.role"] === "main";
-  });
   const agentWorkspaceId = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
@@ -246,7 +241,7 @@ export const ArchiveConversationButton = memo(function ArchiveConversationButton
     void handlePress();
   }, [handlePress]);
 
-  if (isAgentArchived || isMainChatSteward) {
+  if (isAgentArchived) {
     return null;
   }
 

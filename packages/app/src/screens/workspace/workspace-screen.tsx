@@ -11,6 +11,7 @@ import {
   type InlinePathTarget,
 } from "@/assistant-file-links";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
+import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { useWindowLayout, resolveWorkspaceActionPlacement } from "@/window-layout";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { ExplorerSidebarDock } from "@/screens/workspace/explorer-sidebar";
@@ -157,17 +158,8 @@ import {
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import {
-  resolveWorkspaceExplorerToggleOwner,
-  EXPLORER_TOGGLE_KEYS,
-  WorkspaceExplorerSidebarToggle,
-  WorkspaceHeaderExplorerToggle,
-} from "@/screens/workspace/workspace-explorer-toggle";
-import {
-  useHasWindowChromeObstruction,
-  WindowChromeRegion,
-  WindowChromeSafeArea,
-} from "@/utils/desktop-window";
+import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
+import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import {
   resolveWorkspaceHeaderRenderState,
   type WorkspaceHeaderCheckoutState,
@@ -176,6 +168,10 @@ import {
   resolveWorkspaceRouteState,
   type WorkspaceRouteState,
 } from "@/screens/workspace/workspace-route-state";
+import {
+  canSyncVisibleAgents,
+  usePostRestoreWorkspaceRouteState,
+} from "@/screens/workspace/use-post-restore-handoff";
 import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
@@ -197,9 +193,6 @@ import { SheetTabs } from "@/screens/workspace/sheet-tabs";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { WorkspaceFocusProvider } from "@/workspace/focus";
 import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
-import { MainChatCameFromBar } from "@/main-chat/came-from-bar";
-import { getManagedConversationId } from "@getpaseo/protocol/main-chat";
-import { selectIsMainChatWorkspaceRedirectTarget } from "@/main-chat/selectors";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
 import {
   NewTabLauncherProvider,
@@ -221,12 +214,7 @@ import {
 import { findAdjacentPane } from "@/utils/split-navigation";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isNative, isWeb } from "@/constants/platform";
-import {
-  buildHostRootRoute,
-  buildMainChatConversationRoute,
-  buildMainChatRoute,
-  buildSettingsHostRoute,
-} from "@/utils/host-routes";
+import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
 import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import {
@@ -446,97 +434,18 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
   // panels before any of them renders. A reader importing the registration instead would import
   // every panel, and the panels render readers.
   ensurePanelsRegistered();
-  const router = useRouter();
   const navigationFocused = useIsFocused();
-  const effectiveIsRouteFocused = isRouteFocused ?? navigationFocused;
-  const normalizedServerId = useMemo(() => trimNonEmpty(decodeSegment(serverId)) ?? "", [serverId]);
-  const normalizedWorkspaceId = useMemo(
-    () => resolveWorkspaceRouteId({ routeWorkspaceId: workspaceId }) ?? "",
-    [workspaceId],
-  );
-  const persistenceKey = useMemo(
-    () =>
-      buildWorkspaceTabPersistenceKey({
-        serverId: normalizedServerId,
-        workspaceId: normalizedWorkspaceId,
-      }),
-    [normalizedServerId, normalizedWorkspaceId],
-  );
-  const workspaceRouteAgentId = useWorkspaceLayoutStore((state) => {
-    if (!persistenceKey) return null;
-    const pending = state.pendingOpenByWorkspace[persistenceKey];
-    if (pending?.target.kind === "agent") {
-      return pending.target.agentId;
-    }
-    const layout = state.layoutByWorkspace[persistenceKey];
-    if (!layout) return null;
-    const focusedPane = layout.focusedPaneId
-      ? findPaneById(layout.root, layout.focusedPaneId)
-      : null;
-    const activeTabId = focusedPane?.focusedTabId ?? focusedPane?.tabIds[0] ?? null;
-    if (!activeTabId) return null;
-    const activeTab = collectAllTabs(layout.root).find((tab) => tab.tabId === activeTabId);
-    return activeTab?.target.kind === "agent" ? activeTab.target.agentId : null;
-  });
-  const conversationId = useSessionStore((state) => {
-    const session = state.sessions[normalizedServerId];
-    const target = workspaceRouteAgentId
-      ? (session?.agents.get(workspaceRouteAgentId) ??
-        session?.agentDetails.get(workspaceRouteAgentId))
-      : null;
-    return getManagedConversationId(target?.labels);
-  });
-  const shouldRedirectToMainChat = useSessionStore((state) =>
-    selectIsMainChatWorkspaceRedirectTarget(
-      state,
-      normalizedServerId,
-      normalizedWorkspaceId,
-      workspaceRouteAgentId,
-    ),
-  );
-  const redirectedMainChatKeyRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if ((!conversationId && !shouldRedirectToMainChat) || !effectiveIsRouteFocused) {
-      redirectedMainChatKeyRef.current = null;
-      return;
-    }
-    const redirectKey = `${normalizedServerId}:${normalizedWorkspaceId}:${workspaceRouteAgentId ?? ""}`;
-    if (redirectedMainChatKeyRef.current === redirectKey) {
-      return;
-    }
-    redirectedMainChatKeyRef.current = redirectKey;
-    router.replace(
-      (conversationId
-        ? buildMainChatConversationRoute(conversationId, normalizedServerId)
-        : buildMainChatRoute(normalizedServerId)) as Href,
-    );
-  }, [
-    effectiveIsRouteFocused,
-    normalizedServerId,
-    normalizedWorkspaceId,
-    router,
-    shouldRedirectToMainChat,
-    conversationId,
-    workspaceRouteAgentId,
-  ]);
-
   useEffect(() => {
     traceInstant("paseo.workspace.mount", { serverId, workspaceId });
     return () => {
       traceInstant("paseo.workspace.unmount", { serverId, workspaceId });
     };
   }, [serverId, workspaceId]);
-
-  if (conversationId || shouldRedirectToMainChat) {
-    return <View style={styles.container} testID="workspace-main-chat-redirect" />;
-  }
-
   return (
     <WorkspaceScreenContent
       serverId={serverId}
       workspaceId={workspaceId}
-      isRouteFocused={effectiveIsRouteFocused}
+      isRouteFocused={isRouteFocused ?? navigationFocused}
     />
   );
 });
@@ -1145,12 +1054,8 @@ function WorkspaceScreenContent({
   const isMobile = useIsCompactFormFactor();
   const canRenderDesktopPaneSplits = supportsDesktopPaneSplits();
   const layoutMode = useWorkspaceLayoutStore((state) => state.layoutMode);
-  const hasMacTrafficLights = useHasWindowChromeObstruction("top-left");
-  const explorerToggleOwner = resolveWorkspaceExplorerToggleOwner({
-    isMobile,
-    hasMacTrafficLights,
-  });
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
+  const desktopFocusModeEnabled = isFocusModeEnabled && !isMobile;
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
 
   const normalizedServerId = useMemo(() => trimNonEmpty(decodeSegment(serverId)) ?? "", [serverId]);
@@ -1395,11 +1300,6 @@ function WorkspaceScreenContent({
     explorerOpen: isExplorerSidebarShowing,
   });
 
-  const explorerSidebarToggleAccessibilityState = useMemo(
-    () => ({ expanded: isExplorerSidebarShowing }),
-    [isExplorerSidebarShowing],
-  );
-
   useEffect(() => {
     // Back dismisses the compact overlay only. On a wide native layout the
     // explorer is a tab, `showMobileAgent` has no rendered consumer, and
@@ -1491,7 +1391,7 @@ function WorkspaceScreenContent({
       ? (state.pinnedAgentIdsByWorkspace[persistenceKey] ?? EMPTY_PINNED_AGENT_IDS)
       : EMPTY_PINNED_AGENT_IDS,
   );
-  const _hiddenAgentIds = useWorkspaceLayoutStore((state) =>
+  const hiddenAgentIds = useWorkspaceLayoutStore((state) =>
     persistenceKey ? (state.hiddenAgentIdsByWorkspace[persistenceKey] ?? EMPTY_SET) : EMPTY_SET,
   );
   const pendingByDraftId = useCreateFlowStore((state) => state.pendingByDraftId);
@@ -1540,7 +1440,11 @@ function WorkspaceScreenContent({
   const visibleAgentIds = useVisibleAgentIds({
     layout: workspaceLayout,
     tabs: uiTabs,
-    routeFocused: isRouteFocused,
+    routeFocused: canSyncVisibleAgents(
+      isRouteFocused,
+      workspaceRouteState.kind,
+      workspaceDescriptor !== null,
+    ),
     focusedPaneOnly: syncFocusedPaneOnly,
     explorerPaneId: explorerSidebarPaneId,
     explorerVisible: isExplorerSidebarShowing,
@@ -1581,8 +1485,29 @@ function WorkspaceScreenContent({
     return target.terminalId;
   }, [focusedPaneTabState.activeTab]);
 
+  const {
+    displayedRouteState: displayedWorkspaceRouteState,
+    isHoldingHandoff,
+    isPaneRouteFocused,
+    effectivePaneFocusSuspended,
+  } = usePostRestoreWorkspaceRouteState({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    persistenceKey,
+    hasActiveWorkspace: workspaceDescriptor !== null,
+    hasHydratedWorkspaceLayoutStore,
+    hasHydratedAgents,
+    autoOpenAgentIds: workspaceAgentVisibility.autoOpenAgentIds,
+    hiddenAgentIds,
+    uiTabs,
+    visibleAgentIds,
+    routeState: workspaceRouteState,
+    isRouteFocused,
+    paneFocusSuspended,
+  });
+
   useEffect(() => {
-    if (!isRouteFocused) {
+    if (!isPaneRouteFocused) {
       return;
     }
     setFocusedAgentId(normalizedServerId, focusedPaneAgentId);
@@ -1590,7 +1515,7 @@ function WorkspaceScreenContent({
   }, [
     focusedPaneAgentId,
     focusedPaneTerminalId,
-    isRouteFocused,
+    isPaneRouteFocused,
     normalizedServerId,
     setFocusedAgentId,
     setFocusedTerminalId,
@@ -1907,9 +1832,6 @@ function WorkspaceScreenContent({
     }),
     [t],
   );
-  const explorerSidebarToggleLabel = isExplorerSidebarShowing
-    ? t("workspace.tabs.explorerSidebar.close")
-    : t("workspace.tabs.explorerSidebar.open");
 
   const activeTabKey = useMemo(() => activeTabId ?? "", [activeTabId]);
   const handleCreateDraftTab = useCallback(
@@ -2242,18 +2164,11 @@ function WorkspaceScreenContent({
     [toast, t],
   );
 
-  const handleCopyFilePath = useCallback(
-    async (path: string) => {
-      if (!path) return;
-      try {
-        await Clipboard.setStringAsync(path);
-        toast.copied(t("workspace.tabs.toasts.filePathCopiedLabel"));
-      } catch {
-        toast.error(t("workspace.tabs.toasts.copyFailed"));
-      }
-    },
-    [toast, t],
-  );
+  const fileActions = useWorkspaceFileActions({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    workspaceRoot: workspaceDirectory ?? "",
+  });
 
   const handleCopyResumeCommand = useCallback(
     async (agentId: string) => {
@@ -2619,9 +2534,6 @@ function WorkspaceScreenContent({
             void handleCopyTerminalId(descriptor.target.terminalId);
           }
           return true;
-        case "workspace.tab.copy-file-path":
-          if (descriptor?.target.kind === "file") void handleCopyFilePath(descriptor.target.path);
-          return true;
         default:
           return false;
       }
@@ -2629,12 +2541,24 @@ function WorkspaceScreenContent({
     [
       activeTab,
       handleCopyAgentId,
-      handleCopyFilePath,
       handleCopyResumeCommand,
       handleCopyTerminalId,
       handleReloadAgent,
       handleRenameTab,
     ],
+  );
+
+  const handleWorkspaceCurrentTabFileAction = useCallback(
+    (action: KeyboardActionDefinition): boolean => {
+      const target = activeTab?.descriptor.target;
+      if (target?.kind !== "file") return true;
+      if (action.id === "workspace.tab.copy-file-path") void fileActions.copyPath(target.path);
+      if (action.id === "workspace.tab.reveal-in-files") {
+        void fileActions.revealInFiles(target.path);
+      }
+      return true;
+    },
+    [activeTab, fileActions],
   );
 
   const handleWorkspaceCurrentTabCloseAction = useCallback(
@@ -2929,12 +2853,24 @@ function WorkspaceScreenContent({
       "workspace.tab.reload-current",
       "workspace.tab.copy-resume-command",
       "workspace.tab.copy-id",
-      "workspace.tab.copy-file-path",
     ] as const,
     enabled: workspaceActionsEnabled,
     priority: 100,
     isActive: () => true,
     handle: handleWorkspaceCurrentTabMetadataAction,
+  });
+
+  useKeyboardActionHandler({
+    handlerId: buildWorkspaceKeyboardHandlerId({
+      name: "workspace-current-tab-file-actions",
+      serverId: normalizedServerId,
+      workspaceId: normalizedWorkspaceId,
+    }),
+    actions: ["workspace.tab.copy-file-path", "workspace.tab.reveal-in-files"] as const,
+    enabled: workspaceActionsEnabled,
+    priority: 100,
+    isActive: () => true,
+    handle: handleWorkspaceCurrentTabFileAction,
   });
 
   useKeyboardActionHandler({
@@ -3187,13 +3123,13 @@ function WorkspaceScreenContent({
             workspaceKey: persistenceKey,
             serverId: normalizedServerId,
             workspaceId: normalizedWorkspaceId,
-            isWorkspaceFocused: isRouteFocused,
+            isWorkspaceFocused: isPaneRouteFocused,
             buildContent: buildSheetPaneContentModel,
           }
         : null,
     [
       buildSheetPaneContentModel,
-      isRouteFocused,
+      isPaneRouteFocused,
       normalizedServerId,
       normalizedWorkspaceId,
       persistenceKey,
@@ -3212,9 +3148,9 @@ function WorkspaceScreenContent({
     hasLoadedTerminals: terminalsQuery.isSuccess,
     mountedFocusedPaneTabIds,
     focusedPaneTabDescriptorMap,
-    isRouteFocused,
+    isRouteFocused: isPaneRouteFocused,
     focusedPaneId,
-    paneFocusSuspended,
+    paneFocusSuspended: effectivePaneFocusSuspended,
     onFocusPane: handleFocusPane,
     buildMobilePaneContentModel,
   });
@@ -3301,7 +3237,7 @@ function WorkspaceScreenContent({
   const containerStyle = [styles.container, styles.containerWorkspaceBackground];
 
   const workspaceScreenGate = renderWorkspaceRouteGate({
-    state: workspaceRouteState,
+    state: displayedWorkspaceRouteState,
     actions: {
       onRetryHost: handleRetryHost,
       onManageHost: handleManageHost,
@@ -3315,6 +3251,13 @@ function WorkspaceScreenContent({
     workspaceKey: persistenceKey,
   });
 
+  const explorerControls = useWorkspaceExplorerControls({
+    hasWorkspace: !!workspaceDirectory,
+    compact: isMobile,
+    focusMode: desktopFocusModeEnabled,
+    expanded: isExplorerSidebarShowing,
+    onToggle: handleToggleExplorerSidebar,
+  });
   const headerRight = useMemo(
     () => (
       <View style={styles.headerRight}>
@@ -3341,17 +3284,7 @@ function WorkspaceScreenContent({
         {workspaceDirectory ? (
           <>
             <WorkspaceActions serverId={normalizedServerId} cwd={workspaceDirectory} />
-            {workspaceActionsInBar ? null : (
-              <WorkspaceHeaderExplorerToggle
-                owner={explorerToggleOwner}
-                onPress={handleToggleExplorerSidebar}
-                label={explorerSidebarToggleLabel}
-                tooltipLabel={t("workspace.tabs.explorerSidebar.toggle")}
-                tooltipKeys={EXPLORER_TOGGLE_KEYS}
-                style={styles.compactHeaderActionButton}
-                accessibilityState={explorerSidebarToggleAccessibilityState}
-              />
-            )}
+            {workspaceActionsInBar ? null : explorerControls.headerAction}
           </>
         ) : null}
       </View>
@@ -3366,37 +3299,14 @@ function WorkspaceScreenContent({
       scriptActions,
       handleViewScriptTerminal,
       handleOpenUrlInBrowserTab,
-      handleToggleExplorerSidebar,
-      explorerSidebarToggleLabel,
-      explorerSidebarToggleAccessibilityState,
-      explorerToggleOwner,
+      explorerControls.headerAction,
       workspaceActionsInBar,
-      t,
     ],
   );
 
   const showScreenHeader = useMemo(
     () => shouldShowWorkspaceScreenHeader({ isFocusModeEnabled, isMobile }),
     [isFocusModeEnabled, isMobile],
-  );
-  const renderExplorerSidebarHeaderAction = useCallback(
-    () => (
-      <WorkspaceExplorerSidebarToggle
-        owner={explorerToggleOwner}
-        onPress={handleToggleExplorerSidebar}
-        label={explorerSidebarToggleLabel}
-        tooltipLabel={t("workspace.tabs.explorerSidebar.toggle")}
-        tooltipKeys={EXPLORER_TOGGLE_KEYS}
-        accessibilityState={explorerSidebarToggleAccessibilityState}
-      />
-    ),
-    [
-      explorerSidebarToggleAccessibilityState,
-      explorerSidebarToggleLabel,
-      explorerToggleOwner,
-      handleToggleExplorerSidebar,
-      t,
-    ],
   );
   const createTerminalDisabled = useMemo(
     () => createTerminalMutation.isPending || pendingTerminalCreateInput !== null,
@@ -3420,10 +3330,6 @@ function WorkspaceScreenContent({
     ],
   );
   const focusedPaneIdOrUndefined = useMemo(() => focusedPaneId ?? undefined, [focusedPaneId]);
-  const desktopFocusModeEnabled = useMemo(
-    () => isFocusModeEnabled && !isMobile,
-    [isFocusModeEnabled, isMobile],
-  );
   const workspaceFloatingPanelPortalHostName = useMemo(
     () =>
       `${WORKSPACE_FLOATING_PANEL_PORTAL_HOST_PREFIX}:${normalizedServerId}:${normalizedWorkspaceId}`,
@@ -3510,7 +3416,6 @@ function WorkspaceScreenContent({
           onCopyResumeCommand={handleCopyResumeCommand}
           onCopyAgentId={handleCopyAgentId}
           onCopyTerminalId={handleCopyTerminalId}
-          onCopyFilePath={handleCopyFilePath}
           onReloadAgent={handleReloadAgent}
           onRenameTab={handleRenameTab}
           onCloseTab={handleCloseTabById}
@@ -3530,7 +3435,6 @@ function WorkspaceScreenContent({
       handleCopyResumeCommand,
       handleCopyAgentId,
       handleCopyTerminalId,
-      handleCopyFilePath,
       handleReloadAgent,
       handleRenameTab,
       handleCloseTabById,
@@ -3547,14 +3451,13 @@ function WorkspaceScreenContent({
           isRouteFocused={isRouteFocused}
           isCompact={isMobile}
           tabSwitcher={tabSwitcher}
+          inDesktopTitlebar={explorerControls.inDesktopTitlebar}
+          explorerAction={explorerControls.compactAction}
           isLoading={isWorkspaceHeaderLoading}
           title={workspaceHeaderTitle}
           subtitle={workspaceHeaderSubtitle}
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
           serverId={normalizedServerId}
-          onToggleExplorer={handleToggleExplorerSidebar}
-          explorerToggleLabel={explorerSidebarToggleLabel}
-          explorerToggleAccessibilityState={explorerSidebarToggleAccessibilityState}
         >
           <WorkspaceHeaderMenuMobile
             pane={paneTabs?.actions.pane}
@@ -3580,20 +3483,19 @@ function WorkspaceScreenContent({
     },
     [
       renderWorkspaceTabSwitcher,
+      explorerControls.inDesktopTitlebar,
+      explorerControls.compactAction,
       isFocusModeEnabled,
       toggleFocusMode,
       canOpenImportSheet,
       compactHeaderScripts,
       createTerminalDisabled,
       currentBranchName,
-      explorerSidebarToggleAccessibilityState,
-      explorerSidebarToggleLabel,
       handleCopyBranchName,
       handleCopyWorkspacePath,
       handleCreateBrowserTab,
       handleCreateTerminalWithProfile,
       handleOpenSetupTab,
-      handleToggleExplorerSidebar,
       isMobile,
       isRouteFocused,
       isWorkspaceHeaderLoading,
@@ -3638,7 +3540,7 @@ function WorkspaceScreenContent({
         workspaceKey={persistenceKey}
         normalizedServerId={normalizedServerId}
         normalizedWorkspaceId={normalizedWorkspaceId}
-        isWorkspaceFocused={isRouteFocused}
+        isWorkspaceFocused={isPaneRouteFocused}
         uiTabs={uiTabs}
         hoveredCloseTabKey={hoveredCloseTabKey}
         setHoveredCloseTabKey={setHoveredCloseTabKey}
@@ -3648,7 +3550,6 @@ function WorkspaceScreenContent({
         onCopyResumeCommand={handleCopyResumeCommand}
         onCopyAgentId={handleCopyAgentId}
         onCopyTerminalId={handleCopyTerminalId}
-        onCopyFilePath={handleCopyFilePath}
         onReloadAgent={handleReloadAgent}
         onRenameTab={handleRenameTab}
         onCloseTabsToLeft={handleCloseTabsToLeftInPane}
@@ -3675,7 +3576,7 @@ function WorkspaceScreenContent({
     toggleFocusMode,
     normalizedServerId,
     normalizedWorkspaceId,
-    isRouteFocused,
+    isPaneRouteFocused,
     uiTabs,
     hoveredCloseTabKey,
     closingTabIds,
@@ -3684,7 +3585,6 @@ function WorkspaceScreenContent({
     handleCopyResumeCommand,
     handleCopyAgentId,
     handleCopyTerminalId,
-    handleCopyFilePath,
     handleReloadAgent,
     handleRenameTab,
     handleCloseTabsToLeftInPane,
@@ -3730,14 +3630,9 @@ function WorkspaceScreenContent({
     composerFullscreen: useComposerTabFullscreen(workspacePanelKey, activeTabId),
   });
 
-  const cameFromBar = (
-    <MainChatCameFromBar serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
-  );
-
   // Compact sheets escape to the app overlay host, above both sidebars.
   const workspaceCenterColumn = isMobile ? (
     <View style={styles.centerColumn}>
-      {cameFromBar}
       <FloatingHeaderLayout
         header={compactHeaderLayout.header}
         floating={compactHeaderLayout.floating}
@@ -3755,7 +3650,6 @@ function WorkspaceScreenContent({
       explorerOpen={isExplorerSidebarShowing}
       focusModeEnabled={desktopFocusModeEnabled}
     >
-      {cameFromBar}
       {rendersDesktopSplitContent ? null : (
         <AdaptiveWorkspaceChrome compactHeader={centerColumnCompactHeader}>
           {fullWorkspaceActions}
@@ -3776,7 +3670,6 @@ function WorkspaceScreenContent({
                 onCopyResumeCommand={handleCopyResumeCommand}
                 onCopyAgentId={handleCopyAgentId}
                 onCopyTerminalId={handleCopyTerminalId}
-                onCopyFilePath={handleCopyFilePath}
                 onReloadAgent={handleReloadAgent}
                 onRenameTab={handleRenameTab}
                 onCloseTabsToLeft={handleCloseTabsToLeft}
@@ -3807,8 +3700,8 @@ function WorkspaceScreenContent({
         uiTabs={uiTabs}
         normalizedServerId={normalizedServerId}
         normalizedWorkspaceId={normalizedWorkspaceId}
-        isWorkspaceFocused={isRouteFocused}
-        paneFocusSuspended={paneFocusSuspended}
+        isWorkspaceFocused={isPaneRouteFocused}
+        paneFocusSuspended={effectivePaneFocusSuspended}
         closingTabIds={closingTabIds}
         hoveredCloseTabKey={hoveredCloseTabKey}
         setHoveredCloseTabKey={setHoveredCloseTabKey}
@@ -3818,7 +3711,6 @@ function WorkspaceScreenContent({
         onCopyResumeCommand={handleCopyResumeCommand}
         onCopyAgentId={handleCopyAgentId}
         onCopyTerminalId={handleCopyTerminalId}
-        onCopyFilePath={handleCopyFilePath}
         onReloadAgent={handleReloadAgent}
         onRenameTab={handleRenameTab}
         onCloseTabsToLeft={handleCloseTabsToLeftInPane}
@@ -3827,7 +3719,7 @@ function WorkspaceScreenContent({
         onExitFocusMode={toggleFocusMode}
         onReorderTabsInPane={handleReorderTabsInPane}
         buildPaneContentModel={buildDesktopPaneContentModel}
-        headerAction={renderExplorerSidebarHeaderAction()}
+        headerAction={explorerControls.dockAction}
       />
     );
     return (
@@ -3849,7 +3741,8 @@ function WorkspaceScreenContent({
     normalizedServerId,
     normalizedWorkspaceId,
     isRouteFocused,
-    paneFocusSuspended,
+    isPaneRouteFocused,
+    effectivePaneFocusSuspended,
     isExplorerSidebarShowing,
     closingTabIds,
     hoveredCloseTabKey,
@@ -3859,7 +3752,6 @@ function WorkspaceScreenContent({
     handleCopyResumeCommand,
     handleCopyAgentId,
     handleCopyTerminalId,
-    handleCopyFilePath,
     handleReloadAgent,
     handleRenameTab,
     handleCloseTabsToLeftInPane,
@@ -3868,7 +3760,7 @@ function WorkspaceScreenContent({
     toggleFocusMode,
     handleReorderTabsInPane,
     buildDesktopPaneContentModel,
-    renderExplorerSidebarHeaderAction,
+    explorerControls.dockAction,
     desktopFocusModeEnabled,
   ]);
 
@@ -3942,6 +3834,7 @@ function WorkspaceScreenContent({
               onReorderTabsInPane={handleReorderTabsInPane}
               onSplitPane={handleSplitPane}
             >
+              {explorerControls.titlebarAction}
               {workspaceCenterColumn}
               {sharedExplorer}
             </WorkspaceTabDragScope>
@@ -3967,12 +3860,10 @@ function WorkspaceScreenContent({
     </RenderProfile>
   );
 
-  if (gatedWorkspaceScreen) {
-    return gatedWorkspaceScreen;
-  }
   return (
-    <WorkspaceContentProviders
-      key={persistenceKey}
+    <PostRestoreOverlayShell
+      isHoldingHandoff={isHoldingHandoff}
+      overlay={gatedWorkspaceScreen}
       workspaceKey={persistenceKey}
       sheetPaneHost={sheetPaneHost}
     >
@@ -3980,13 +3871,55 @@ function WorkspaceScreenContent({
         workspace={workspaceDescriptor}
         client={client}
         serverId={normalizedServerId}
+        workspaceId={normalizedWorkspaceId}
         workspaceRoot={workspaceDirectory ?? undefined}
         onOpenWorkspaceFile={openMarkdownPath}
+        onOpenBrowserUrl={handleOpenUrlInBrowserTab}
         toast={toast}
       >
         {renderedWorkspaceScreen}
       </WorkspaceMarkdownLinks>
-    </WorkspaceContentProviders>
+    </PostRestoreOverlayShell>
+  );
+}
+
+/** Keeps mounted workspace chrome hidden beneath the restoring gate during layout settle. */
+function PostRestoreOverlayShell({
+  isHoldingHandoff,
+  overlay,
+  workspaceKey,
+  sheetPaneHost,
+  children,
+}: {
+  isHoldingHandoff: boolean;
+  overlay: ReactNode;
+  workspaceKey: string | null;
+  sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
+  children: ReactNode;
+}) {
+  const showContent = !overlay || isHoldingHandoff;
+  return (
+    <View style={styles.postRestoreOverlayHost}>
+      {showContent ? (
+        <View
+          style={
+            isHoldingHandoff ? styles.postRestoreHiddenContent : styles.postRestoreVisibleContent
+          }
+          pointerEvents={isHoldingHandoff ? "none" : "auto"}
+          accessibilityElementsHidden={isHoldingHandoff}
+          importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
+        >
+          <WorkspaceContentProviders
+            key={workspaceKey}
+            workspaceKey={workspaceKey}
+            sheetPaneHost={sheetPaneHost}
+          >
+            {children}
+          </WorkspaceContentProviders>
+        </View>
+      ) : null}
+      {overlay ? <View style={styles.postRestoreOverlay}>{overlay}</View> : null}
+    </View>
   );
 }
 
@@ -4077,12 +4010,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: {
       xs: theme.spacing[1],
       md: theme.spacing[2],
-    },
-  },
-  compactHeaderActionButton: {
-    marginRight: {
-      xs: 0,
-      md: -theme.spacing[2],
     },
   },
   compactHeaderMenuCluster: {
@@ -4221,6 +4148,27 @@ const styles = StyleSheet.create((theme) => ({
   contentPlaceholder: {
     flex: 1,
     minHeight: 0,
+    backgroundColor: theme.colors.surface0,
+  },
+  postRestoreOverlayHost: {
+    flex: 1,
+    minHeight: 0,
+    position: "relative",
+    // Isolate the overlay stacking context so the left sidebar overlay stays above gated screens on web.
+    zIndex: 0,
+  },
+  postRestoreVisibleContent: {
+    flex: 1,
+    minHeight: 0,
+  },
+  postRestoreHiddenContent: {
+    flex: 1,
+    minHeight: 0,
+    ...(isWeb ? ({ visibility: "hidden" } as const) : { opacity: 0 }),
+  },
+  postRestoreOverlay: {
+    ...StyleSheet.absoluteFill,
+    zIndex: 1,
     backgroundColor: theme.colors.surface0,
   },
   emptyState: {

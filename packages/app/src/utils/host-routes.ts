@@ -119,19 +119,6 @@ function isCleanLegacyPathDecode(value: string): boolean {
   return isLegacyPathLikeWorkspaceValue(value) && !hasLegacyDecodeNoise(value);
 }
 
-export type WorkspacePanelIntent = "diff";
-
-export function parseHostPanelParam(
-  value: string | string[] | undefined,
-): WorkspacePanelIntent | null {
-  const candidate = Array.isArray(value) ? value[0] : value;
-  const normalized = trimNonEmpty(candidate)?.toLowerCase();
-  if (normalized === "diff") {
-    return "diff";
-  }
-  return null;
-}
-
 export type WorkspaceOpenIntent =
   | { kind: "agent"; agentId: string }
   | { kind: "terminal"; terminalId: string }
@@ -385,42 +372,28 @@ export function buildHostWorkspaceOpenRoute(
   return `${base}?open=${encodeURIComponent(normalizedOpenIntent)}` as const;
 }
 
-export function buildHostAgentDetailRoute(
-  serverId: string,
-  agentId: string,
-  workspaceId?: string,
-  options?: { panel?: WorkspacePanelIntent },
-) {
-  const panelSuffix = options?.panel === "diff" ? "panel=diff" : null;
+export function buildHostAgentDetailRoute(serverId: string, agentId: string, workspaceId?: string) {
   const normalizedWorkspaceId = trimNonEmpty(workspaceId);
   if (normalizedWorkspaceId) {
     const normalizedAgentId = trimNonEmpty(agentId);
     if (!normalizedAgentId) {
       return "/" as const;
     }
-    const base = buildHostWorkspaceOpenRoute(
+    return buildHostWorkspaceOpenRoute(
       serverId,
       normalizedWorkspaceId,
       `agent:${normalizedAgentId}`,
     );
-    if (base === "/" || !panelSuffix) {
-      return base;
-    }
-    return `${base}${base.includes("?") ? "&" : "?"}${panelSuffix}` as const;
   }
   const normalizedServerId = trimNonEmpty(serverId);
   const normalizedAgentId = trimNonEmpty(agentId);
   if (!normalizedServerId || !normalizedAgentId) {
     return "/" as const;
   }
-  const base = buildAgentDeepLinkRoute({
+  return buildAgentDeepLinkRoute({
     serverId: normalizedServerId,
     agentId: normalizedAgentId,
   });
-  if (!panelSuffix) {
-    return base;
-  }
-  return `${base}?${panelSuffix}` as const;
 }
 
 export function buildHostRootRoute(serverId: string) {
@@ -518,49 +491,60 @@ export function resolveKnownHostRoute(input: {
 
 export const SETTINGS_SECTION_SLUGS = [
   "general",
+  "hosts",
   "appearance",
   "sidebar",
-  "main-chat",
-  "persona",
   "chat",
-  "terminal",
-  "browser",
-  "editor",
-  "files",
   "shortcuts",
-  "integrations",
   "notifications",
-  "permissions",
-  "diagnostics",
   "about",
 ] as const;
 
 export type SettingsSectionSlug = (typeof SETTINGS_SECTION_SLUGS)[number];
 
+const LEGACY_SETTINGS_SECTION_SLUGS: Record<string, SettingsSectionSlug> = {
+  terminal: "chat",
+  browser: "chat",
+  editor: "chat",
+  files: "chat",
+  integrations: "general",
+  permissions: "notifications",
+  diagnostics: "about",
+};
+
 export function isSettingsSectionSlug(value: string): value is SettingsSectionSlug {
   return (SETTINGS_SECTION_SLUGS as readonly string[]).includes(value);
 }
 
+export function normalizeSettingsSectionSlug(value: string): SettingsSectionSlug | null {
+  if (isSettingsSectionSlug(value)) {
+    return value;
+  }
+  return LEGACY_SETTINGS_SECTION_SLUGS[value] ?? null;
+}
+
 export const HOST_SECTION_SLUGS = [
-  "projects",
-  "connections",
-  "pair-device",
-  "agents",
-  "metadata",
-  "voice",
-  "workspaces",
   "providers",
+  "agent-profiles",
+  "tools",
+  "projects",
+  "workspaces",
+  "voice",
   "usage",
   "terminals",
   "plugins",
-  "host",
+  "devices",
+  "daemon",
 ] as const;
 
 export type HostSectionSlug = (typeof HOST_SECTION_SLUGS)[number];
 
 const LEGACY_HOST_SECTION_SLUGS: Record<string, HostSectionSlug> = {
-  orchestration: "agents",
-  daemon: "host",
+  "pair-device": "devices",
+  agents: "tools",
+  orchestration: "tools",
+  metadata: "workspaces",
+  host: "daemon",
 };
 
 export function isHostSectionSlug(value: string): value is HostSectionSlug {
@@ -574,76 +558,20 @@ export function normalizeHostSectionSlug(value: string): HostSectionSlug | null 
   return LEGACY_HOST_SECTION_SLUGS[value] ?? null;
 }
 
-export function buildPersonaRoute() {
-  return "/persona" as const;
-}
-
-export function isPersonaPathname(pathname: NullableString): boolean {
-  const normalized = trimNonEmpty(pathname);
-  if (!normalized) {
-    return false;
-  }
-  const clean = stripSearchAndHash(normalized).replace(/\/+$/, "") || "/";
-  return clean === "/persona";
-}
-
-export function buildMainChatRoute(serverId?: NullableString) {
-  const normalizedServerId = trimNonEmpty(serverId);
-  if (normalizedServerId) {
-    return `/main?serverId=${encodeSegment(normalizedServerId)}` as const;
-  }
-  return "/main" as const;
-}
-
-export function buildMainChatConversationRoute(conversationId: string, serverId?: NullableString) {
-  const normalized = trimNonEmpty(conversationId);
-  if (!normalized) {
-    throw new Error("buildMainChatConversationRoute requires a non-empty conversationId");
-  }
-  const normalizedServerId = trimNonEmpty(serverId);
-  const base = `/main/c/${encodeSegment(normalized)}` as const;
-  if (normalizedServerId) {
-    return `${base}?serverId=${encodeSegment(normalizedServerId)}` as const;
-  }
-  return base;
-}
-
-export function buildMainChatHistoryRoute(serverId?: NullableString) {
-  const normalizedServerId = trimNonEmpty(serverId);
-  if (normalizedServerId) {
-    return `/main/history?serverId=${encodeSegment(normalizedServerId)}` as const;
-  }
-  return "/main/history" as const;
-}
-
-export function isMainChatPathname(pathname: NullableString): boolean {
-  const normalized = trimNonEmpty(pathname);
-  if (!normalized) {
-    return false;
-  }
-  const clean = stripSearchAndHash(normalized).replace(/\/+$/, "") || "/";
-  return clean === "/main" || clean.startsWith("/main/");
-}
-
-export function parseMainChatConversationIdFromPathname(pathname: NullableString): string | null {
-  const normalized = trimNonEmpty(pathname);
-  if (!normalized) {
-    return null;
-  }
-  const clean = stripSearchAndHash(normalized).replace(/\/+$/, "");
-  const match = /^\/main\/c\/([^/]+)$/.exec(clean);
-  if (!match?.[1]) {
-    return null;
-  }
-  return trimNonEmpty(decodeSegment(match[1]));
-}
-
 export function buildSettingsRoute() {
   return "/settings" as const;
 }
 
 export function buildSettingsSectionRoute(section: SettingsSectionSlug) {
   return `/settings/${section}` as const;
+}
+
+export function buildClientHostSettingsRoute(serverId: string) {
+  const normalized = trimNonEmpty(serverId);
+  if (!normalized) {
+    throw new Error("buildClientHostSettingsRoute requires a non-empty serverId");
+  }
+  return `/settings/device-hosts/${encodeSegment(normalized)}` as const;
 }
 
 export function buildSettingsHostRoute(serverId: string) {

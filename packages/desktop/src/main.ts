@@ -63,6 +63,7 @@ import { resolveAppIconPath } from "./features/stamped-icon.js";
 import { setupApplicationMenu } from "./features/menu.js";
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
+  buildBrowserPopupWebPreferences,
   decideBrowserWindowOpenRequest,
   getPaseoBrowserIdForWebContents,
   getPaseoBrowserWebContentsForHostWindow,
@@ -80,31 +81,17 @@ import {
 import {
   clearPaseoBrowserProfile,
   getLegacyPaseoBrowserProfileSession,
-  PASEO_BROWSER_PROFILE_PARTITION,
   getPaseoBrowserProfileSession,
   getPaseoBrowserProfileSessions,
+  listDiskHostBrowserProxyPartitions,
   listPaseoBrowserProfileGuests,
+  readHostBrowserProxyPartitions,
   readLegacyPaseoBrowserIds,
 } from "./features/browser-profile.js";
 import {
-  clearPersonaWebviewSession,
-  configurePersonaWebviewSession,
-  createPersonaHostHubRegistry,
-  getPersonaWebviewSession,
-  installPersonaWebviewFailClosedGuards,
-  isPersonaWebviewPartition,
-  isTrustedPersonaHostIpcEvent,
-  listPersonaWebviewGuests,
-  PERSONA_GUEST_READY_EVENT,
-  PERSONA_HUB_URL_ARG_PREFIX,
-  PERSONA_OPEN_SESSION_EVENT,
-  PERSONA_SESSION_METADATA_RESULT_EVENT,
-  probePersonaHubHealth,
-  registerPersonaWebviewGuestIpcBridge,
-  registerPersonaWebviewNavigationGuards,
-  type PersonaHealthCheckResult,
-} from "./features/persona-webview/index.js";
-import { listPersistedPersonaPartitions } from "./features/persona-webview/disk-partitions.js";
+  applyProxiedWebContentsPolicy,
+  createElectronBrowserProxyController,
+} from "./features/browser-proxy/index.js";
 import { parseOpenProjectPathFromArgv } from "./open-project-routing.js";
 import {
   createDesktopWindowOwner,
@@ -125,7 +112,7 @@ import {
 import { runDesktopStartup } from "./desktop-startup.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
-import { installAppUpdateOnQuit } from "./features/auto-updater.js";
+import { installAppUpdateOnQuit, startAppUpdatePacing } from "./features/auto-updater.js";
 import {
   buildAgentDeepLinkRoute,
   parseAgentDeepLink,
@@ -145,14 +132,6 @@ const DESKTOP_WINDOW_CHROME_MODE = resolveDesktopWindowChromeMode({
 });
 const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
-const registeredPaseoHostWindowWebContentsIds = new Set<number>();
-const personaHubRegistry = createPersonaHostHubRegistry({
-  listPersistedPartitions: () =>
-    listPersistedPersonaPartitions(app.getPath("userData"), {
-      logWarn: (message, details) => log.warn(message, details),
-    }),
-});
-const openExternalUrl = createExternalUrlOpener({ open: shell.openExternal });
 const agentNavigationInbox = new AgentNavigationInbox();
 
 // A second-instance launch can arrive before the packaged protocol handler,
@@ -219,6 +198,7 @@ function readActiveBrowserInput(
 
 const browserKeyboard = new BrowserKeyboard(getPaseoBrowserWebviewRegistry());
 browserKeyboard.registerIpc();
+const browserProxy = createElectronBrowserProxyController();
 
 function showBrowserWebviewContextMenu(
   win: BrowserWindow,
@@ -254,53 +234,15 @@ function showBrowserWebviewContextMenu(
   menu.popup({ window: win });
 }
 
-function showPersonaWebviewContextMenu(
-  win: BrowserWindow,
-  contents: Electron.WebContents,
-  params: Electron.ContextMenuParams,
-): void {
-  const menu = Menu.buildFromTemplate([
-    ...buildStandardContextMenuItems(contents, params),
-    { type: "separator" as const },
-    {
-      label: "Reload",
-      click: () => {
-        if (!contents.isDestroyed()) {
-          contents.reload();
-        }
-      },
-    },
-    {
-      label: "Inspect Element",
-      click: () => {
-        if (!contents.isDestroyed()) {
-          contents.openDevTools({ mode: "detach" });
-          contents.inspectElement(params.x, params.y);
-        }
-      },
-    },
-  ]);
-  menu.popup({ window: win });
-}
-
 function getBrowserPopupWindowOptions(
   mainWindow: BrowserWindow,
+  openerSession: Electron.Session,
 ): Electron.BrowserWindowConstructorOptions {
   return {
     parent: mainWindow,
     show: true,
     autoHideMenuBar: true,
-    webPreferences: {
-      partition: PASEO_BROWSER_PROFILE_PARTITION,
-      nodeIntegration: false,
-      nodeIntegrationInSubFrames: false,
-      nodeIntegrationInWorker: false,
-      contextIsolation: true,
-      sandbox: true,
-      webSecurity: true,
-      webviewTag: false,
-      allowRunningInsecureContent: false,
-    },
+    webPreferences: buildBrowserPopupWebPreferences(openerSession),
   };
 }
 
@@ -326,7 +268,7 @@ function installBrowserWindowOpenHandler(input: {
     if (decision.kind === "popup") {
       return {
         action: "allow",
-        overrideBrowserWindowOptions: getBrowserPopupWindowOptions(mainWindow),
+        overrideBrowserWindowOptions: getBrowserPopupWindowOptions(mainWindow, contents.session),
       };
     }
 
@@ -344,6 +286,7 @@ function installBrowserWindowOpenHandler(input: {
 
   contents.on("did-create-window", (popupWindow) => {
     const popupContents = popupWindow.webContents;
+    applyProxiedWebContentsPolicy(popupContents, browserProxy.manager);
     registerBrowserWebviewNavigationGuards(popupContents);
     popupContents.on("context-menu", (_event, params) => {
       showBrowserWebviewContextMenu(popupWindow, popupContents, params);
@@ -458,6 +401,7 @@ ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => 
     ...input,
     sender: event.sender,
     profileSession: getPaseoBrowserProfileSession(session),
+    isAllowedSession: (candidate) => browserProxy.manager.isProxiedSession(candidate),
     findWebContents: (webContentsId) => webContents.fromId(webContentsId) ?? null,
   });
   if (!registered) {
@@ -570,24 +514,32 @@ ipcMain.handle("paseo:browser:open-devtools", (event, browserId: unknown) => {
   return result;
 });
 
-ipcMain.handle("paseo:browser:clear-profile", async (_event, rawLegacyBrowserIds: unknown) => {
-  const profileSessions = getPaseoBrowserProfileSessions(
-    session,
-    readLegacyPaseoBrowserIds(rawLegacyBrowserIds),
-  );
-  const profileSession = profileSessions[0];
-  await clearPaseoBrowserProfile({
-    profileSessions,
-    listGuests: () =>
-      listPaseoBrowserProfileGuests({
-        profileSession,
-        webContents: webContents.getAllWebContents(),
-      }),
-    logReloadError: (webContentsId, error) => {
-      log.warn("[browser-profile] failed to reload guest", { webContentsId, error });
-    },
-  });
-});
+ipcMain.handle(
+  "paseo:browser:clear-profile",
+  async (_event, rawLegacyBrowserIds: unknown, rawHostServerIds?: unknown) => {
+    const hostPartitions = [
+      ...browserProxy.manager.listKnownPartitions(),
+      ...readHostBrowserProxyPartitions(rawHostServerIds),
+      ...listDiskHostBrowserProxyPartitions(app.getPath("userData")),
+    ];
+    const profileSessions = getPaseoBrowserProfileSessions(
+      session,
+      readLegacyPaseoBrowserIds(rawLegacyBrowserIds),
+      hostPartitions,
+    );
+    await clearPaseoBrowserProfile({
+      profileSessions,
+      listGuests: () =>
+        listPaseoBrowserProfileGuests({
+          profileSessions,
+          webContents: webContents.getAllWebContents(),
+        }),
+      logReloadError: (webContentsId, error) => {
+        log.warn("[browser-profile] failed to reload guest", { webContentsId, error });
+      },
+    });
+  },
+);
 
 const browserCapture = createBrowserCaptureService<Electron.NativeImage>({
   findGuest: getPaseoBrowserWebContentsForHostWindow,
@@ -616,146 +568,6 @@ ipcMain.handle("paseo:browser:copy-element", (_event, payload: unknown) =>
   browserCapture.copy(payload),
 );
 
-function ensurePersonaPartitionSessionHardened(partition: string): Electron.Session {
-  const partitionSession = session.fromPartition(partition);
-  configurePersonaWebviewSession(partitionSession, {
-    partition,
-    getAuthorizedHubUrlForWebContents: (guestId) =>
-      personaHubRegistry.getGuestAuthorizedHubUrl(guestId),
-    isOriginAuthorizedForPartition: (targetPartition, origin) =>
-      personaHubRegistry.isOriginAuthorizedForPartition(targetPartition, origin),
-  });
-  return partitionSession;
-}
-
-ipcMain.handle(
-  "paseo:persona:set-hub-entries",
-  (event, rawEntries: unknown, rawOptions?: unknown): boolean => {
-    if (!isTrustedPersonaHostIpcEvent(event, registeredPaseoHostWindowWebContentsIds)) {
-      return false;
-    }
-    const accepted = personaHubRegistry.setHostHubEntries(event.sender.id, rawEntries, rawOptions);
-    if (accepted) {
-      const hostState = personaHubRegistry.getHostHubState(event.sender.id);
-      if (hostState) {
-        for (const entry of hostState.entries) {
-          ensurePersonaPartitionSessionHardened(entry.partition);
-        }
-      }
-    }
-    return accepted;
-  },
-);
-
-ipcMain.handle(
-  "paseo:persona:set-hub-urls",
-  (event, rawHubUrls: unknown, rawOptions?: unknown): boolean => {
-    if (!isTrustedPersonaHostIpcEvent(event, registeredPaseoHostWindowWebContentsIds)) {
-      return false;
-    }
-    const accepted = personaHubRegistry.setHostHubUrls(event.sender.id, rawHubUrls, rawOptions);
-    if (accepted) {
-      const hostState = personaHubRegistry.getHostHubState(event.sender.id);
-      if (hostState) {
-        for (const entry of hostState.entries) {
-          ensurePersonaPartitionSessionHardened(entry.partition);
-        }
-      }
-    }
-    return accepted;
-  },
-);
-
-ipcMain.handle(
-  "paseo:persona:set-hub-url",
-  (event, rawHubUrl: unknown, rawOptions?: unknown): boolean => {
-    if (!isTrustedPersonaHostIpcEvent(event, registeredPaseoHostWindowWebContentsIds)) {
-      return false;
-    }
-    const accepted = personaHubRegistry.setHostHubUrl(event.sender.id, rawHubUrl, rawOptions);
-    if (accepted) {
-      const hostState = personaHubRegistry.getHostHubState(event.sender.id);
-      if (hostState) {
-        for (const entry of hostState.entries) {
-          ensurePersonaPartitionSessionHardened(entry.partition);
-        }
-      }
-    }
-    return accepted;
-  },
-);
-
-ipcMain.handle(
-  "paseo:persona:check-health",
-  async (event, rawTargetHubUrl?: unknown): Promise<PersonaHealthCheckResult> => {
-    if (!isTrustedPersonaHostIpcEvent(event, registeredPaseoHostWindowWebContentsIds)) {
-      return {
-        ok: false,
-        code: "unauthorized_caller",
-        error: "Unauthorized IPC caller",
-      };
-    }
-    const target = personaHubRegistry.resolveHealthCheckTarget(event.sender.id, rawTargetHubUrl);
-    if (!target.ok) {
-      return target;
-    }
-    return probePersonaHubHealth(target.hubUrl);
-  },
-);
-
-ipcMain.handle("paseo:persona:clear-session", async (event, rawTarget?: unknown) => {
-  if (!isTrustedPersonaHostIpcEvent(event, registeredPaseoHostWindowWebContentsIds)) {
-    throw new Error("Unauthorized IPC caller");
-  }
-  const target = personaHubRegistry.resolveClearSessionTarget(event.sender.id, rawTarget);
-  if (!target.ok) {
-    throw new Error(target.error);
-  }
-  const targetPartitions = target.mode === "single" ? [target.partition] : target.partitions;
-  const targetSessions = targetPartitions.map((partition) =>
-    getPersonaWebviewSession(session, partition, {
-      allowLegacyDiskCase: target.mode === "all",
-    }),
-  );
-  await clearPersonaWebviewSession({
-    personaSessions: targetSessions,
-    listGuests: () =>
-      listPersonaWebviewGuests({
-        personaSessions: targetSessions,
-        webContents: webContents.getAllWebContents(),
-      }),
-    logReloadError: (webContentsId, error) => {
-      log.warn("[persona-webview] failed to reload guest after clearing session", {
-        webContentsId,
-        error,
-      });
-    },
-  });
-});
-
-ipcMain.handle("paseo:persona:open-devtools", (event, rawWebContentsId: unknown): boolean => {
-  if (!isTrustedPersonaHostIpcEvent(event, registeredPaseoHostWindowWebContentsIds)) {
-    return false;
-  }
-  if (typeof rawWebContentsId !== "number" || !Number.isInteger(rawWebContentsId)) {
-    return false;
-  }
-  const guest = webContents.fromId(rawWebContentsId);
-  const boundPartition = personaHubRegistry.getGuestPartition(rawWebContentsId);
-  if (
-    !guest ||
-    guest.isDestroyed() ||
-    guest.hostWebContents !== event.sender ||
-    !boundPartition ||
-    !personaHubRegistry.getGuestAuthorizedHubUrl(rawWebContentsId) ||
-    guest.session !== session.fromPartition(boundPartition)
-  ) {
-    return false;
-  }
-  guest.openDevTools({ mode: "detach" });
-  return true;
-});
-
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
@@ -773,10 +585,6 @@ function getPreloadPath(): string {
 
 function getBrowserKeyboardPreloadPath(): string {
   return path.join(__dirname, "features", "browser-keyboard", "guest-preload.js");
-}
-
-function getPersonaGuestPreloadPath(): string {
-  return path.join(__dirname, "features", "persona-webview", "guest-preload.js");
 }
 
 function getAppDistDir(): string {
@@ -928,7 +736,6 @@ async function createWindow(
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
 
   const webContentsId = mainWindow.webContents.id;
-  registeredPaseoHostWindowWebContentsIds.add(webContentsId);
   options.onCreated?.(webContentsId);
   mainWindow.webContents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
     if (isMainFrame && !isSameDocument) {
@@ -939,8 +746,6 @@ async function createWindow(
     options.onClosed?.(webContentsId);
     agentNavigationInbox.removeWindow(webContentsId);
     unregisterPaseoBrowserHost(webContentsId);
-    registeredPaseoHostWindowWebContentsIds.delete(webContentsId);
-    personaHubRegistry.removeHost(webContentsId);
     browserKeyboard.detachHost(webContentsId);
   });
 
@@ -961,43 +766,14 @@ async function createWindow(
   setupDefaultContextMenu(mainWindow);
   setupDragDropPrevention(mainWindow);
   mainWindow.webContents.on("will-attach-webview", (event, webPreferences, params) => {
-    if (isPersonaWebviewPartition(params.partition)) {
-      if (!registeredPaseoHostWindowWebContentsIds.has(webContentsId)) {
-        event.preventDefault();
-        return;
-      }
-      const matched = personaHubRegistry.authorizeWebviewAttach(webContentsId, params);
-      if (!matched) {
-        event.preventDefault();
-        return;
-      }
-      ensurePersonaPartitionSessionHardened(matched.partition);
-      webPreferences.nodeIntegration = false;
-      webPreferences.nodeIntegrationInSubFrames = false;
-      webPreferences.nodeIntegrationInWorker = false;
-      webPreferences.contextIsolation = true;
-      webPreferences.sandbox = true;
-      webPreferences.webSecurity = true;
-      webPreferences.webviewTag = false;
-      webPreferences.allowRunningInsecureContent = false;
-      delete webPreferences.preload;
-      delete params.preload;
-      delete (webPreferences as { preloadURL?: string }).preloadURL;
-      delete (params as { preloadURL?: string }).preloadURL;
-      const existingArgs = Array.isArray(webPreferences.additionalArguments)
-        ? webPreferences.additionalArguments.filter(
-            (arg) => typeof arg === "string" && !arg.startsWith(PERSONA_HUB_URL_ARG_PREFIX),
-          )
-        : [];
-      webPreferences.additionalArguments = [
-        ...existingArgs,
-        `${PERSONA_HUB_URL_ARG_PREFIX}${matched.hubUrl}`,
-      ];
-      webPreferences.preload = getPersonaGuestPreloadPath();
-      return;
-    }
-
-    if (!isPaseoBrowserWebviewAttach(params)) {
+    if (
+      !isPaseoBrowserWebviewAttach({
+        src: params.src,
+        partition: params.partition,
+        isAllowedHostPartition: (partition) =>
+          browserProxy.manager.isAllowedHostPartition(partition),
+      })
+    ) {
       event.preventDefault();
       return;
     }
@@ -1018,93 +794,20 @@ async function createWindow(
     webPreferences.preload = getBrowserKeyboardPreloadPath();
   });
   mainWindow.webContents.on("did-attach-webview", (_event, contents) => {
-    const boundPersonaTarget = personaHubRegistry.bindAttachedGuestBySession({
-      hostWebContentsId: webContentsId,
-      guestWebContentsId: contents.id,
-      guestSession: contents.session,
-      resolvePartitionSession: (partition) => session.fromPartition(partition),
+    applyProxiedWebContentsPolicy(contents, browserProxy.manager);
+    preparePaseoBrowserWebContents(contents);
+    contents.once("destroyed", () => {
+      pendingBrowserWindowOpenRequests.delete(contents.id);
     });
-    if (boundPersonaTarget) {
-      ensurePersonaPartitionSessionHardened(boundPersonaTarget.partition);
-      contents.once("destroyed", () => {
-        personaHubRegistry.removeGuest(contents.id);
-      });
-      const getAuthorizedHubUrl = (): string =>
-        personaHubRegistry.getGuestAuthorizedHubUrl(contents.id);
-      const sendToHostMainFrame = (channel: string, payload: unknown): void => {
-        if (mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) {
-          return;
-        }
-        const hostMainFrame = mainWindow.webContents.mainFrame;
-        if (hostMainFrame && !hostMainFrame.detached) {
-          hostMainFrame.send(channel, payload);
-          return;
-        }
-        mainWindow.webContents.send(channel, payload);
-      };
-      registerPersonaWebviewNavigationGuards(contents, {
-        getConfiguredHubUrl: getAuthorizedHubUrl,
-        onOpenSession: (payload) => {
-          sendToHostMainFrame(PERSONA_OPEN_SESSION_EVENT, {
-            ...payload,
-            guestWebContentsId: contents.id,
-            frameUrl: contents.getURL(),
-          });
-        },
-        openExternalUrl,
-        logWarn: (message, details) => log.warn(message, details),
-      });
-      registerPersonaWebviewGuestIpcBridge(contents, {
-        getConfiguredHubUrl: getAuthorizedHubUrl,
-        onGuestOpenSession: (payload, context) => {
-          sendToHostMainFrame(PERSONA_OPEN_SESSION_EVENT, {
-            ...payload,
-            guestWebContentsId: context.guestWebContentsId,
-            frameUrl: context.frameUrl,
-          });
-        },
-        onGuestSessionMetadataResult: (payload, context) => {
-          sendToHostMainFrame(PERSONA_SESSION_METADATA_RESULT_EVENT, {
-            ...payload,
-            guestWebContentsId: context.guestWebContentsId,
-            frameUrl: context.frameUrl,
-          });
-        },
-        onGuestReady: (context) => {
-          sendToHostMainFrame(PERSONA_GUEST_READY_EVENT, {
-            guestWebContentsId: context.guestWebContentsId,
-            frameUrl: context.frameUrl,
-          });
-        },
-      });
-      contents.on("context-menu", (_contextMenuEvent, params) => {
-        showPersonaWebviewContextMenu(mainWindow, contents, params);
-      });
-      return;
-    }
-
-    if (contents.session === getPaseoBrowserProfileSession(session)) {
-      preparePaseoBrowserWebContents(contents);
-      contents.once("destroyed", () => {
-        pendingBrowserWindowOpenRequests.delete(contents.id);
-      });
-      installBrowserWindowOpenHandler({
-        contents,
-        sourceContents: contents,
-        mainWindow,
-      });
-      contents.on("context-menu", (_contextMenuEvent, params) => {
-        showBrowserWebviewContextMenu(mainWindow, contents, params);
-      });
-      registerBrowserWebviewNavigationGuards(contents);
-      return;
-    }
-
-    log.warn("[persona-webview] rejected attached webview from unknown partition", {
-      hostWebContentsId: webContentsId,
-      guestWebContentsId: contents.id,
+    installBrowserWindowOpenHandler({
+      contents,
+      sourceContents: contents,
+      mainWindow,
     });
-    installPersonaWebviewFailClosedGuards(contents);
+    contents.on("context-menu", (_contextMenuEvent, params) => {
+      showBrowserWebviewContextMenu(mainWindow, contents, params);
+    });
+    registerBrowserWebviewNavigationGuards(contents);
   });
 
   showWindowWhenReady(mainWindow, {
@@ -1258,6 +961,7 @@ async function bootstrap(): Promise<void> {
   }
 
   await app.whenReady();
+  void startAppUpdatePacing();
 
   const appDistDir = getAppDistDir();
   protocol.handle(APP_SCHEME, (request) => {
@@ -1299,9 +1003,11 @@ async function bootstrap(): Promise<void> {
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
   registerDialogHandlers();
   registerNotificationHandlers();
+  const openExternalUrl = createExternalUrlOpener({ open: shell.openExternal });
   ipcMain.handle("paseo:opener:openUrl", (_event, value: unknown) => openExternalUrl(value));
   registerEditorTargetHandlers();
   registerBrowserAutomationIpc();
+  browserProxy.registerIpc();
 
   // In-app "Open in new window": opens a window that lands on the given project
   // via the same open-project flow as a CLI launch (no move, no ownership).
@@ -1361,7 +1067,12 @@ function showDaemonShutdownDialog(): void {
 
 const quitLifecycle = createQuitLifecycle({
   app,
-  closeTransportSessions: closeAllTransportSessions,
+  closeTransportSessions: () => {
+    closeAllTransportSessions();
+    void browserProxy.dispose().catch((error) => {
+      log.warn("[browser-proxy] failed to dispose browser proxies on quit", error);
+    });
+  },
   stopDesktopManagedDaemonIfNeeded: () =>
     stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: getDesktopSettingsStore(),
@@ -1370,10 +1081,18 @@ const quitLifecycle = createQuitLifecycle({
       showShutdownFeedback: showDaemonShutdownDialog,
     }),
   installAppUpdateOnQuit: async (signal) => {
-    const settings = await getDesktopSettingsStore().get();
+    let releaseChannel: "stable" | "beta" = "stable";
+    try {
+      releaseChannel = (await getDesktopSettingsStore().get()).releaseChannel;
+    } catch (error) {
+      log.warn(
+        "[auto-updater] Failed to read desktop settings on quit, defaulting to stable:",
+        error,
+      );
+    }
     return installAppUpdateOnQuit({
       currentVersion: app.getVersion(),
-      releaseChannel: settings.releaseChannel,
+      releaseChannel,
       signal,
     });
   },

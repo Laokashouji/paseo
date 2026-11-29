@@ -2,9 +2,6 @@ import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 
 const PROMPT_PREVIEW_MAX_LENGTH = 120;
 
-import { isHiddenSystemTimelinePrompt } from "@getpaseo/protocol/main-chat";
-export { isHiddenSystemTimelinePrompt };
-
 export interface TimelinePromptIndexEntry {
   seq: number;
   timestamp: string;
@@ -66,7 +63,7 @@ export function buildTimelinePromptIndex(
   return {
     epoch,
     prompts: rows.flatMap((row) =>
-      row.item.type === "user_message" && !isHiddenSystemTimelinePrompt(row.item.text)
+      row.item.type === "user_message"
         ? [
             {
               seq: row.seq,

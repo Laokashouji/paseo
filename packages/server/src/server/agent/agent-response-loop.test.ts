@@ -1,17 +1,12 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { z } from "zod";
 import {
-  buildMissingReplyRecoveryPrompt,
-  generateStructuredAgentResponse,
   getStructuredAgentResponse,
+  generateStructuredAgentResponse,
   generateStructuredAgentResponseWithFallback,
-  isExplicitSilentSentinel,
-  isPlaceholderEmptyReply,
-  isSilentBackgroundReply,
-  isStructuredGenerationAuthFailure,
-  shouldRecoverMissingFinalReply,
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
+  StructuredAgentTimeoutError,
   type AgentCaller,
 } from "./agent-response-loop.js";
 import type { AgentManager } from "./agent-manager.js";
@@ -134,6 +129,105 @@ describe("getStructuredAgentResponse", () => {
     });
 
     expect(result).toEqual({ value: 42 });
+  });
+});
+
+describe("generateStructuredAgentResponse", () => {
+  const schema = z.object({ summary: z.string() });
+
+  function createRunnerManager(runAgent: () => Promise<{ finalText: string }>) {
+    const created: string[] = [];
+    const closed: string[] = [];
+    const deleted: string[] = [];
+    const manager = {
+      createAgent: async () => {
+        created.push("generator");
+        return { id: "generator" };
+      },
+      runAgent,
+      closeAgent: async (id: string) => {
+        closed.push(id);
+      },
+      deleteAgentState: async (id: string) => {
+        deleted.push(id);
+      },
+    } as unknown as AgentManager;
+    return { manager, created, closed, deleted };
+  }
+
+  it("closes and deletes the ephemeral agent after a successful run", async () => {
+    const { manager, closed, deleted } = createRunnerManager(async () => ({
+      finalText: '{"summary":"ok"}',
+    }));
+
+    const result = await generateStructuredAgentResponse({
+      manager,
+      agentConfig: { provider: "claude", cwd: "/tmp/project" },
+      prompt: "Return JSON",
+      schema,
+      maxRetries: 0,
+    });
+
+    expect(result).toEqual({ summary: "ok" });
+    expect(closed).toEqual(["generator"]);
+    expect(deleted).toEqual(["generator"]);
+  });
+
+  // Regression: a metadata-generation run that never terminates (e.g. an internal
+  // agent's permission prompt has no UI to answer it) left the provider CLI
+  // child process alive forever.
+  it("closes the ephemeral agent when the run never finishes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { manager, closed, deleted } = createRunnerManager(() => new Promise<never>(() => {}));
+
+      const generation = generateStructuredAgentResponse({
+        manager,
+        agentConfig: { provider: "claude", cwd: "/tmp/project" },
+        prompt: "Return JSON",
+        schema,
+        timeoutMs: 25,
+      });
+      const settled = expect(generation).rejects.toBeInstanceOf(StructuredAgentTimeoutError);
+      await vi.advanceTimersByTimeAsync(25);
+      await settled;
+
+      expect(closed).toEqual(["generator"]);
+      expect(deleted).toEqual(["generator"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds the whole generation, not each retry", async () => {
+    vi.useFakeTimers();
+    try {
+      let attempts = 0;
+      const { manager, closed } = createRunnerManager(async () => {
+        attempts += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { finalText: "not json" };
+      });
+
+      const generation = generateStructuredAgentResponse({
+        manager,
+        agentConfig: { provider: "claude", cwd: "/tmp/project" },
+        prompt: "Return JSON",
+        schema,
+        maxRetries: 100,
+        timeoutMs: 60,
+      });
+      const settled = expect(generation).rejects.toBeInstanceOf(StructuredAgentTimeoutError);
+      await vi.advanceTimersByTimeAsync(60);
+      await settled;
+
+      // A per-retry bound would have let all 101 attempts through; one shared
+      // 60ms budget stops after 3 attempts and refuses any further attempt after expiry.
+      expect(attempts).toBe(3);
+      expect(closed).toEqual(["generator"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -261,6 +355,50 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     expect(manager.checkedProviders).toEqual(["claude", "codex"]);
   });
 
+  it("spends one shared deadline across the waterfall and skips remaining providers without probing", async () => {
+    vi.useFakeTimers();
+    try {
+      const timeouts: Array<number | undefined> = [];
+      const manager = createManager([
+        { provider: "claude", available: true, error: null },
+        { provider: "codex", available: true, error: null },
+        { provider: "opencode", available: true, error: null },
+      ]);
+
+      const generation = generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        providers: [
+          { provider: "claude", model: "haiku" },
+          { provider: "codex", model: "gpt-5.4-mini" },
+          { provider: "opencode", model: "opencode/gpt-5-nano" },
+        ],
+        timeoutMs: 50,
+        runner: async (options) => {
+          timeouts.push(options.timeoutMs);
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          throw new Error("failed");
+        },
+      });
+      const settled = generation.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(100);
+      const error = await settled;
+
+      // Each candidate gets what is left of the budget, not a fresh copy of it,
+      // and once it is spent the rest are skipped instead of probed or run.
+      expect(error).toBeInstanceOf(StructuredAgentFallbackError);
+      expect(timeouts).toEqual([50, 20]);
+      expect(manager.checkedProviders).toEqual(["claude", "codex"]);
+      expect((error as Error).message).toContain(
+        "opencode (opencode/gpt-5-nano): skipped (structured generation deadline exceeded)",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("logs the provider, model and error of every failed attempt", async () => {
     const warnings: Array<{ obj: object; msg?: string }> = [];
     const runnerError = new Error("connection refused");
@@ -335,295 +473,5 @@ describe("generateStructuredAgentResponseWithFallback", () => {
         },
       }),
     ).rejects.toBeInstanceOf(StructuredAgentFallbackError);
-  });
-
-  it("defaults ephemeral structured generation agents to internal=true unless explicitly overridden", async () => {
-    const createdConfigs: Array<Record<string, unknown>> = [];
-    const manager = {
-      createAgent: async (config: Record<string, unknown>) => {
-        createdConfigs.push(config);
-        return { id: `ephemeral_${createdConfigs.length}` };
-      },
-      runAgent: async () => ({
-        finalText: '{"summary":"ok"}',
-        timeline: [],
-      }),
-      closeAgent: async () => undefined,
-      deleteAgentState: async () => undefined,
-    } as unknown as AgentManager;
-
-    await generateStructuredAgentResponse({
-      manager,
-      agentConfig: { provider: "claude", cwd: "/tmp/project" },
-      prompt: "Return JSON",
-      schema,
-    });
-    await generateStructuredAgentResponse({
-      manager,
-      agentConfig: { provider: "claude", cwd: "/tmp/project", internal: false },
-      prompt: "Return JSON",
-      schema,
-    });
-
-    expect(createdConfigs[0]?.internal).toBe(true);
-    expect(createdConfigs[1]?.internal).toBe(false);
-  });
-
-  it("cools down auth-failed providers across fallback models and subsequent calls until expiry", async () => {
-    expect(
-      isStructuredGenerationAuthFailure(
-        "Failed to authenticate: OAuth session expired and could not be refreshed",
-      ),
-    ).toBe(true);
-    expect(
-      isStructuredGenerationAuthFailure(
-        '{"name":"APIError","data":{"message":"API key expired.","statusCode":401}}',
-      ),
-    ).toBe(true);
-    expect(isStructuredGenerationAuthFailure("connection reset by peer")).toBe(false);
-
-    const manager = createManager([
-      { provider: "opencode", available: true, error: null },
-      { provider: "claude", available: true, error: null },
-      { provider: "codex", available: true, error: null },
-    ]);
-
-    let currentNow = 1_000_000;
-    const called: string[] = [];
-    const providers = [
-      { provider: "opencode", model: "openrouter/openai/gpt-5.4-mini" },
-      { provider: "opencode", model: "openrouter/minimax/minimax-m3" },
-      { provider: "claude", model: "claude-haiku-5-5" },
-      { provider: "codex", model: "gpt-5.4-mini" },
-    ];
-
-    // First call: opencode fails with 401 -> second opencode model skipped immediately;
-    // claude fails with OAuth expired; codex succeeds.
-    const first = await generateStructuredAgentResponseWithFallback({
-      manager,
-      cwd: "/tmp/project",
-      prompt: "Return JSON",
-      schema,
-      providers,
-      authFailureCooldownMs: 60_000,
-      now: () => currentNow,
-      runner: async (opts) => {
-        called.push(`${opts.agentConfig.provider}:${opts.agentConfig.model}`);
-        if (opts.agentConfig.provider === "opencode") {
-          throw new Error(
-            '{"name":"APIError","data":{"message":"API key expired.","statusCode":401}}',
-          );
-        }
-        if (opts.agentConfig.provider === "claude") {
-          throw new Error("Failed to authenticate: OAuth session expired");
-        }
-        return { summary: "ok-1" };
-      },
-    });
-    expect(first).toEqual({ summary: "ok-1" });
-    expect(called).toEqual([
-      "opencode:openrouter/openai/gpt-5.4-mini",
-      "claude:claude-haiku-5-5",
-      "codex:gpt-5.4-mini",
-    ]);
-
-    // Second call within cooldown: skips both opencode and claude immediately, goes straight to codex.
-    called.length = 0;
-    currentNow += 10_000;
-    const second = await generateStructuredAgentResponseWithFallback({
-      manager,
-      cwd: "/tmp/project",
-      prompt: "Return JSON",
-      schema,
-      providers,
-      authFailureCooldownMs: 60_000,
-      now: () => currentNow,
-      runner: async (opts) => {
-        called.push(`${opts.agentConfig.provider}:${opts.agentConfig.model}`);
-        return { summary: "ok-2" };
-      },
-    });
-    expect(second).toEqual({ summary: "ok-2" });
-    expect(called).toEqual(["codex:gpt-5.4-mini"]);
-
-    // Single-provider explicit call is not blocked by cooldown and clears cooldown on success.
-    called.length = 0;
-    const explicitSingle = await generateStructuredAgentResponseWithFallback({
-      manager,
-      cwd: "/tmp/project",
-      prompt: "Return JSON",
-      schema,
-      providers: [{ provider: "claude", model: "claude-haiku-5-5" }],
-      authFailureCooldownMs: 60_000,
-      now: () => currentNow,
-      runner: async (opts) => {
-        called.push(`${opts.agentConfig.provider}:${opts.agentConfig.model}`);
-        return { summary: "ok-explicit" };
-      },
-    });
-    expect(explicitSingle).toEqual({ summary: "ok-explicit" });
-    expect(called).toEqual(["claude:claude-haiku-5-5"]);
-
-    // After cooldown expires, opencode is retried again.
-    called.length = 0;
-    currentNow += 60_000;
-    const third = await generateStructuredAgentResponseWithFallback({
-      manager,
-      cwd: "/tmp/project",
-      prompt: "Return JSON",
-      schema,
-      providers,
-      authFailureCooldownMs: 60_000,
-      now: () => currentNow,
-      runner: async (opts) => {
-        called.push(`${opts.agentConfig.provider}:${opts.agentConfig.model}`);
-        return { summary: "ok-3" };
-      },
-    });
-    expect(third).toEqual({ summary: "ok-3" });
-    expect(called).toEqual(["opencode:openrouter/openai/gpt-5.4-mini"]);
-  });
-});
-
-describe("silent sentinel and missing-reply recovery guards", () => {
-  it("recognizes explicit silent sentinels and placeholder empty replies", () => {
-    expect(isExplicitSilentSentinel("[SILENT]")).toBe(true);
-    expect(isExplicitSilentSentinel("  `NO_ACTION`  ")).toBe(true);
-    expect(isExplicitSilentSentinel("<silent/>")).toBe(true);
-    expect(isExplicitSilentSentinel("当前一切正常")).toBe(false);
-    expect(isExplicitSilentSentinel("")).toBe(false);
-
-    expect(isPlaceholderEmptyReply("")).toBe(true);
-    expect(isPlaceholderEmptyReply("   ")).toBe(true);
-    expect(isPlaceholderEmptyReply("(no content)")).toBe(true);
-    expect(isPlaceholderEmptyReply("No response requested.")).toBe(true);
-    expect(isPlaceholderEmptyReply("已完成核对")).toBe(false);
-  });
-
-  it("classifies silent background turns accurately while respecting user-facing cards", () => {
-    expect(
-      isSilentBackgroundReply({
-        assistantTexts: ["[SILENT]"],
-        hadUserFacingCardTool: false,
-      }),
-    ).toBe(true);
-    expect(
-      isSilentBackgroundReply({
-        assistantTexts: [],
-        hadUserFacingCardTool: false,
-      }),
-    ).toBe(true);
-    expect(
-      isSilentBackgroundReply({
-        assistantTexts: ["[SILENT]"],
-        hadUserFacingCardTool: true,
-      }),
-    ).toBe(false);
-    expect(
-      isSilentBackgroundReply({
-        assistantTexts: ["发现 1 个卡点需要您确认"],
-        hadUserFacingCardTool: false,
-      }),
-    ).toBe(false);
-  });
-
-  it("triggers missing-reply recovery strictly once for non-canceled foreground tool turns with no visible reply", () => {
-    expect(
-      shouldRecoverMissingFinalReply({
-        hadToolCalls: true,
-        assistantTexts: [],
-        canceled: false,
-        failed: false,
-        isBackground: false,
-        isSilent: false,
-        alreadyRecovered: false,
-      }),
-    ).toBe(true);
-
-    expect(
-      shouldRecoverMissingFinalReply({
-        hadToolCalls: true,
-        assistantTexts: ["(no content)"],
-        canceled: false,
-        failed: false,
-        isBackground: false,
-        isSilent: false,
-        alreadyRecovered: false,
-      }),
-    ).toBe(true);
-
-    // Anti-loop guard: already recovered once for this turn.
-    expect(
-      shouldRecoverMissingFinalReply({
-        hadToolCalls: true,
-        assistantTexts: [],
-        canceled: false,
-        failed: false,
-        isBackground: false,
-        isSilent: false,
-        alreadyRecovered: true,
-      }),
-    ).toBe(false);
-
-    // Do not recover when visible text exists, no tools ran, canceled/failed, background, or silent.
-    expect(
-      shouldRecoverMissingFinalReply({
-        hadToolCalls: true,
-        assistantTexts: ["已查完，问题定位在 config.ts"],
-        canceled: false,
-        failed: false,
-        isBackground: false,
-        isSilent: false,
-        alreadyRecovered: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldRecoverMissingFinalReply({
-        hadToolCalls: false,
-        assistantTexts: [],
-        canceled: false,
-        failed: false,
-        isBackground: false,
-        isSilent: false,
-        alreadyRecovered: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldRecoverMissingFinalReply({
-        hadToolCalls: true,
-        assistantTexts: [],
-        canceled: true,
-        failed: false,
-        isBackground: false,
-        isSilent: false,
-        alreadyRecovered: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldRecoverMissingFinalReply({
-        hadToolCalls: true,
-        assistantTexts: ["[SILENT]"],
-        canceled: false,
-        failed: false,
-        isBackground: false,
-        isSilent: false,
-        alreadyRecovered: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldRecoverMissingFinalReply({
-        hadToolCalls: true,
-        assistantTexts: [],
-        canceled: false,
-        failed: false,
-        isBackground: true,
-        isSilent: false,
-        alreadyRecovered: false,
-      }),
-    ).toBe(false);
-
-    const prompt = buildMissingReplyRecoveryPrompt();
-    expect(prompt).toContain("不要再调用任何工具");
-    expect(prompt).toContain("中文");
   });
 });

@@ -1,11 +1,6 @@
 import type { KeyboardShortcutPayload, MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
-import {
-  buildMainChatRoute,
-  buildPersonaRoute,
-  buildSettingsRoute,
-  parseHostWorkspaceRouteFromPathname,
-} from "@/utils/host-routes";
+import { buildSettingsRoute, parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 import {
   getRelativeSidebarShortcutTarget,
   type SidebarShortcutWorkspaceTarget,
@@ -18,7 +13,6 @@ export interface ShortcutRoutingContext {
   navigationActiveWorkspace: SidebarShortcutWorkspaceTarget | null;
   commandCenterOpen: boolean;
   shortcutsDialogOpen: boolean;
-  preferPersonaForMainChatShortcut?: boolean;
 }
 
 export interface ShortcutRoutingInput {
@@ -210,15 +204,6 @@ export function routeKeyboardShortcut(
       return routeWorkspaceNavigateIndex(input.payload, ctx);
     case "workspace.navigate.relative":
       return routeWorkspaceNavigateRelative(input.payload, ctx);
-    case "main-chat.open": {
-      const targetRoute = ctx.preferPersonaForMainChatShortcut
-        ? buildPersonaRoute()
-        : buildMainChatRoute();
-      if (ctx.pathname === targetRoute) {
-        return NONE;
-      }
-      return { kind: "router-push", route: targetRoute };
-    }
     case "message-input.action":
       return routeMessageInputAction(input.payload);
     case "agent.new":

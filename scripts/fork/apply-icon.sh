@@ -115,6 +115,27 @@ for pair in "32x32.png:32" "64x64.png:64" "128x128.png:128" "128x128@2x.png:256"
   fi
 done
 
+# Upstream macOS packaging (Xcode 26+ actool) reads assets/icon.icon/icon.json.
+# Switch its tile fill from official black to the blueprint blue stop (#0191FD)
+# used by icon-dev.png so packaged fork apps stay visually distinct on macOS.
+icon_composer_json="${ASSETS_DIR}/icon.icon/icon.json"
+if [[ -f "$icon_composer_json" ]]; then
+  command -v node >/dev/null 2>&1 || {
+    echo "Error: 'node' not found in PATH, required to update ${icon_composer_json}." >&2
+    exit 1
+  }
+  node -e '
+    const fs = require("node:fs");
+    const file = process.argv[1];
+    const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+    doc.fill = { solid: "srgb:0.00392,0.56863,0.99216,1.00000" };
+    fs.writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
+  ' "$icon_composer_json"
+fi
+
 echo "Applied fork desktop icon from: $SOURCE_PNG"
 echo "  icon.icns sha256: $(sha256_file "${ASSETS_DIR}/icon.icns")"
 echo "  icon.png  sha256: $(sha256_file "${ASSETS_DIR}/icon.png")"
+if [[ -f "$icon_composer_json" ]]; then
+  echo "  icon.icon/icon.json fill updated to blueprint blue (#0191FD)"
+fi

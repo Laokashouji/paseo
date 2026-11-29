@@ -1,11 +1,8 @@
 import { usesDesktopBindings } from "@/keyboard";
-import equal from "fast-deep-equal";
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
-import { useStoreWithEqualityFn } from "zustand/traditional";
 import {
-  Bot,
   CalendarClock,
   CircleDashed,
   Copy,
@@ -18,7 +15,6 @@ import {
   PanelLeft,
   Plus,
   Settings,
-  Sparkles,
 } from "lucide-react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -31,20 +27,12 @@ import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatch
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { resolveShortcutKeysForAction } from "@/keyboard/keyboard-shortcuts";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { selectMainChatSidebarSummary } from "@/main-chat/selectors";
-import { useMainChatSettingsStore } from "@/main-chat/settings-store";
-import { useMainChatStewardRoster } from "@/main-chat/use-steward-roster";
-import { usePersonaEmbedSettings } from "@/persona/use-persona-settings";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { usePanelStore } from "@/stores/panel-store";
-import { useSessionStore } from "@/stores/session-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
-  buildMainChatRoute,
   buildOpenProjectRoute,
-  buildPersonaRoute,
   buildSchedulesRoute,
   buildSessionsRoute,
   buildSettingsRoute,
@@ -80,12 +68,6 @@ const ThemedCircleDashed = withUnistyles(CircleDashed, (theme) => ({
 const ThemedPanelLeft = withUnistyles(PanelLeft, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
-const ThemedSparkles = withUnistyles(Sparkles, (theme) => ({
-  color: theme.colors.foregroundMuted,
-}));
-const ThemedBot = withUnistyles(Bot, (theme) => ({
-  color: theme.colors.foregroundMuted,
-}));
 const BrowserHostCopyIcon = getCommandCenterIcon(Copy);
 
 function PlusIcon({ size }: CommandCenterIconProps) {
@@ -116,10 +98,6 @@ function HomeIcon({ size }: CommandCenterIconProps) {
   return <ThemedHome size={size} strokeWidth={2.2} />;
 }
 
-function PersonaIcon({ size }: CommandCenterIconProps) {
-  return <ThemedBot size={size} strokeWidth={2.2} />;
-}
-
 function ImportIcon({ size }: CommandCenterIconProps) {
   return <ThemedImport size={size} strokeWidth={2.2} />;
 }
@@ -136,56 +114,10 @@ function PanelLeftIcon({ size }: CommandCenterIconProps) {
   return <ThemedPanelLeft size={size} strokeWidth={2.2} />;
 }
 
-function MainChatIcon({ size }: CommandCenterIconProps) {
-  return <ThemedSparkles size={size} strokeWidth={2.2} />;
-}
-
 export function CommandCenterRootActions() {
   const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const { t } = useTranslation();
   const toast = useToast();
-  const activeWorkspace = useActiveWorkspaceSelection();
-  const preferredServerId = activeWorkspace?.serverId ?? null;
-  const {
-    roster: stewardRoster,
-    activeServerId: activeStewardServerId,
-    activeSteward,
-    hasMultipleStewards,
-    selectSteward,
-  } = useMainChatStewardRoster({
-    fallbackPreferredServerId: preferredServerId,
-  });
-  const effectiveStewardPreferred = activeStewardServerId ?? preferredServerId;
-  const mainChatSummary = useStoreWithEqualityFn(
-    useSessionStore,
-    useCallback(
-      (state) => {
-        const summary = selectMainChatSidebarSummary(state, effectiveStewardPreferred);
-        return {
-          supportsMainChat: summary.supportsMainChat,
-          targetServerId: summary.targetServerId,
-          displayTitle: summary.displayTitle,
-        };
-      },
-      [effectiveStewardPreferred],
-    ),
-    equal,
-  );
-  const configuredMainChatSettings = useMainChatSettingsStore((state) =>
-    mainChatSummary.targetServerId
-      ? state.settingsByServerId[mainChatSummary.targetServerId]
-      : undefined,
-  );
-  const mainChatEnabled =
-    stewardRoster.length > 0 ? true : configuredMainChatSettings?.enabled !== false;
-  const personaSettings = usePersonaEmbedSettings();
-  const personaEnabled = personaSettings.enabled;
-  const hideBuiltInMainChat = personaEnabled && personaSettings.hideBuiltInMainChatWhenEnabled;
-  const personaRoute = useMemo<Href>(() => buildPersonaRoute(), []);
-  const mainChatTitle =
-    configuredMainChatSettings?.title?.trim() ||
-    activeSteward?.title ||
-    mainChatSummary.displayTitle;
   const browserHostLabel = getDesktopHost()?.browserHostLabel;
   const { overrides } = useKeyboardShortcutOverrides();
   const shortcutsAvailable = useHardwareKeyboardPresent();
@@ -322,95 +254,6 @@ export function CommandCenterRootActions() {
           icon: SchedulesIcon,
         },
       },
-      ...(personaEnabled
-        ? [
-            {
-              id: "open-persona",
-              group: "actions" as const,
-              groupRank: 0,
-              rank: 5.4,
-              keywords: ["persona", "steward", "assistant", "hub", "管家", "主对话"],
-              visibility: "always" as const,
-              run: () => {
-                clearCommandCenterFocusRestoreElement();
-                router.push(personaRoute);
-              },
-              presentation: {
-                kind: "action" as const,
-                title: t("personaEmbed.commands.openPersona"),
-                sectionTitle: t("shell.commandCenter.actions"),
-                icon: PersonaIcon,
-                shortcutKeys: hideBuiltInMainChat
-                  ? (resolveShortcutKeysForAction("open-main-chat", overrides, shortcutPlatform) ??
-                    undefined)
-                  : undefined,
-              },
-            },
-          ]
-        : []),
-      ...(!hideBuiltInMainChat &&
-      (stewardRoster.length > 0 || mainChatSummary.supportsMainChat) &&
-      mainChatEnabled
-        ? [
-            {
-              id: "open-main-chat",
-              group: "actions" as const,
-              groupRank: 0,
-              rank: 5.5,
-              keywords: ["main chat", "steward", "persona", "主对话", "对话管理", "管家"],
-              visibility: "always" as const,
-              run: () => {
-                clearCommandCenterFocusRestoreElement();
-                router.push(
-                  hasMultipleStewards
-                    ? buildMainChatRoute(activeStewardServerId)
-                    : buildMainChatRoute(),
-                );
-              },
-              presentation: {
-                kind: "action" as const,
-                title: mainChatTitle,
-                sectionTitle: t("shell.commandCenter.actions"),
-                icon: MainChatIcon,
-                shortcutKeys:
-                  resolveShortcutKeysForAction("open-main-chat", overrides, shortcutPlatform) ??
-                  undefined,
-              },
-            },
-            ...(hasMultipleStewards
-              ? stewardRoster.map((steward, index) => ({
-                  id: `open-main-chat-steward-${steward.serverId}`,
-                  group: "actions" as const,
-                  groupRank: 0,
-                  rank: 5.51 + index * 0.01,
-                  keywords: [
-                    "main chat",
-                    "steward",
-                    "管家",
-                    "主对话",
-                    steward.title,
-                    steward.hostLabel,
-                    ...steward.managedHostLabels,
-                  ],
-                  visibility: "always" as const,
-                  run: () => {
-                    clearCommandCenterFocusRestoreElement();
-                    selectSteward(steward.serverId);
-                    router.push(buildMainChatRoute(steward.serverId));
-                  },
-                  presentation: {
-                    kind: "action" as const,
-                    title: t("mainChat.stewards.commandOpenNamed", {
-                      title: steward.title,
-                      host: steward.hostLabel,
-                    }),
-                    sectionTitle: t("shell.commandCenter.actions"),
-                    icon: MainChatIcon,
-                  },
-                }))
-              : []),
-          ]
-        : []),
       {
         id: "settings",
         group: "actions",
@@ -523,29 +366,19 @@ export function CommandCenterRootActions() {
 
     return availableActions;
   }, [
-    activeStewardServerId,
     browserHostLabel,
     groupMode,
-    hasMultipleStewards,
-    hideBuiltInMainChat,
     homeRoute,
     keyboardActionDispatcher,
-    mainChatEnabled,
-    mainChatSummary.supportsMainChat,
-    mainChatTitle,
     openAddProject,
     openImportSession,
     overrides,
-    personaEnabled,
-    personaRoute,
     schedulesRoute,
-    selectSteward,
     sessionsRoute,
     setGroupMode,
     setShortcutsDialogOpen,
     settingsRoute,
     shortcutPlatform,
-    stewardRoster,
     shortcutsAvailable,
     t,
     toast,

@@ -2,6 +2,13 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。
 
+## 0.18.501 - 2026-11-30
+
+- **同步上游 `v0.18.1` 主干并保留核心 Fork 增强能力**：通过常规 `--no-ff` 合并将 Fork 上游基线由 `0.17.0-beta.1` 推进至 `0.18.1` 主干（完整吸收上游 `v0.17.1`–`v0.18.1` 全部功能与修复），同时完整保留 `/branch` 原生无损分叉、`/btw` 旁路提问与引用胶囊、对话交互式声明式卡片、桌面端 CodeMirror Markdown 输入框、多条引用回复与划词评论、侧边栏导航区高度调节与溢出菜单、底部一键归档（`session-archive`）、协议分片 AOT 校验器以及多端自更新体系。
+- **彻底摘除内嵌 Persona、原生主对话与飞书桥接（已远端归档）**：为收窄与上游的长期冲突面，移除内嵌 Persona、原生主对话（Main Chat）及 `feishu-bot-bridge` 插件，原完整快照保留在远端归档分支 `archive/fork-with-persona-and-main-chat` 以便后续按需回看或重建。
+- **移植跨端表格 `<br>` 换行修复与适配 macOS 26+ 蓝图蓝图标**：将 GFM 表格单元格 `<br>` 换行补丁完整移植进上游内置的 `packages/react-native-enriched-markdown`（覆盖 Web、iOS 与 Android），并更新桌面图标打包脚本与发布校验以同步适配上游 Xcode 26+ Icon Composer（`icon.icon/icon.json` 与 `Assets.car`）。
+- **新增每逢上游 minor 版本常规合并能力**：新增 `scripts/fork/merge-upstream-minor.sh` 与 `.github/workflows/upstream-minor-merge.yml`（支持每日自动巡检、手动触发与事件派发），仅在检测到更高 `major.minor` 上游稳定版时优先对齐 `upstream/main` 上的 `reconcile` 提交，自动创建同步 PR 或记录冲突追踪 Issue；同步将 `scripts/fork/release.sh` 升级为原生支持纯 Git 仓库。
+
 ## 0.17.535 - 2026-11-27
 
 - **多 Persona Hub 档案与侧边栏折叠入口**。在「设置 → Persona」支持管理多个 Persona Hub 档案（支持配置名称、地址、上下排序、增删、连接测试以及按 Hub 隔离的机器到宿主映射表，并自动兼容迁移 `0.17.534` 单 Hub 配置）；侧边栏顶部 Persona 入口支持展开或收起多 Hub 子列表，直观展示当前、左栏与右栏状态标签，可一键切换激活 Hub 或将其加入右侧分屏，普通浏览器与移动端降级页也同步提供多 Hub 切换器（完整覆盖 9 语种界面文案）。

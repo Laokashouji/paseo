@@ -29,10 +29,6 @@ import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RetainedChatContent } from "./retained-chat-content";
 import { Composer } from "@/composer";
-import { isMainChatAgent } from "@getpaseo/protocol/main-chat";
-import { MainChatActionBar, MainChatActionBarDrawerOverlay } from "@/main-chat/action-bar";
-import { useMainChatComposerToolbar } from "@/main-chat/composer-enhancements";
-import { MainChatRouteBanner, useMainChatDirectRoute } from "@/main-chat/route-banner";
 import { AgentCommandsProvider } from "@/agent-commands";
 import {
   useComposerEditingSession,
@@ -71,6 +67,7 @@ import {
 } from "@/hooks/use-agent-screen-state-machine";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
 import { useForkAgent } from "@/hooks/use-fork-agent";
+import { useWorkspaceArchiveUndoRestoringAgent } from "@/workspace/archive-undo";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel-load-state";
@@ -107,7 +104,6 @@ import {
   useSideQuestionStore,
   type SideQuestionTurnEntry,
 } from "@/side-questions";
-import { selectMainChatPendingPermissions } from "@/main-chat/selectors";
 import { OverlayDismissalScope } from "@/components/ui/overlay-dismissal";
 import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -738,10 +734,22 @@ function ChatAgentContent({
   const historySyncGeneration = useSessionStore(
     (state) => state.sessions[serverId]?.historySyncGeneration ?? 0,
   );
-  const replicaTimelineStatus = useSessionStore((state) =>
-    agentId
-      ? selectAgentTimelineState(state.sessions[serverId], agentId).status
-      : ("cold" as const),
+  const { replicaTimelineStatus, hasImmediatelyRevealableHistory } = useSessionStore(
+    useShallow((state) => {
+      if (!agentId) {
+        return {
+          replicaTimelineStatus: "cold" as const,
+          hasImmediatelyRevealableHistory: false,
+        };
+      }
+      const timeline = selectAgentTimelineState(state.sessions[serverId], agentId);
+      return {
+        replicaTimelineStatus: timeline.status,
+        hasImmediatelyRevealableHistory:
+          timeline.status === "painted" ||
+          (timeline.status === "synced" && timeline.older === "none"),
+      };
+    }),
   );
   const hasAppliedAuthoritativeHistory = replicaTimelineStatus === "synced";
   const agentHistorySyncGeneration = useSessionStore((state) =>
@@ -1038,7 +1046,7 @@ function ChatAgentContent({
       effectiveAgent={effectiveAgent}
       routeBottomAnchorRequest={routeBottomAnchorRequest}
       hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
-      hasCachedHistory={replicaTimelineStatus === "painted"}
+      hasCachedHistory={hasImmediatelyRevealableHistory}
       toastApi={toastApi}
       toast={toastState}
       dismiss={dismissToast}
@@ -1174,6 +1182,11 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   // The dock lays out fullscreen for the same session the composer edits in.
   const composerEditingSession = useComposerEditingSession("chat");
   const isComposerFullscreen = useComposerFullscreen(composerEditingSession);
+  const isWorkspaceRestoring = useWorkspaceArchiveUndoRestoringAgent({
+    serverId,
+    workspaceId,
+    agentId,
+  });
   const hasActiveComposer = !agentState.archivedAt && !isArchivingCurrentAgent;
   const focusRestoredComposer = useStableEvent(() => {
     if (isPaneFocused && showsComposer && hasActiveComposer) {
@@ -1250,6 +1263,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         serverId={serverId}
         isPaneFocused={isPaneFocused}
         isArchivingCurrentAgent={isArchivingCurrentAgent}
+        isWorkspaceRestoring={isWorkspaceRestoring}
         archivedAt={agentState.archivedAt}
         cwd={cwd}
         isSubmitLoading={false}
@@ -1329,7 +1343,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             parentAgentId={parentPillAgentId}
             toast={toastApi}
           />
-          <MainChatActionBarDrawerOverlay serverId={serverId} agentId={agentId} />
         </>
       ) : null}
     </View>
@@ -1551,10 +1564,17 @@ const AgentStreamSection = memo(function AgentStreamSection({
       if (!agentId) {
         return EMPTY_PENDING_PERMISSION_LIST;
       }
-      const items = selectMainChatPendingPermissions(state, serverId, agentId);
-      return items.length > 0
-        ? items.map((item) => item.permission)
-        : EMPTY_PENDING_PERMISSION_LIST;
+      const allPendingPermissions = state.sessions[serverId]?.pendingPermissions;
+      if (!allPendingPermissions) {
+        return EMPTY_PENDING_PERMISSION_LIST;
+      }
+      const filtered: PendingPermission[] = [];
+      for (const permission of allPendingPermissions.values()) {
+        if (permission.agentId === agentId) {
+          filtered.push(permission);
+        }
+      }
+      return filtered.length > 0 ? filtered : EMPTY_PENDING_PERMISSION_LIST;
     },
     shallow,
   );
@@ -1654,6 +1674,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   serverId,
   isPaneFocused,
   isArchivingCurrentAgent,
+  isWorkspaceRestoring,
   archivedAt,
   cwd,
   isSubmitLoading,
@@ -1669,6 +1690,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   serverId: string;
   isPaneFocused: boolean;
   isArchivingCurrentAgent: boolean;
+  isWorkspaceRestoring: boolean;
   archivedAt: Date | null;
   cwd: string;
   isSubmitLoading: boolean;
@@ -1684,7 +1706,13 @@ const AgentComposerSection = memo(function AgentComposerSection({
     return null;
   }
   if (archivedAt) {
-    return <ArchivedAgentCallout serverId={serverId} agentId={agentId} />;
+    return (
+      <ArchivedAgentCallout
+        serverId={serverId}
+        agentId={agentId}
+        isWorkspaceRestoring={isWorkspaceRestoring}
+      />
+    );
   }
   if (isArchivingCurrentAgent) {
     return null;
@@ -1807,11 +1835,6 @@ function ActiveAgentComposer({
         return;
       }
 
-      if (isMainChatAgent(agent)) {
-        toast.show(t("mainChat.cannotArchive"), { variant: "info" });
-        return;
-      }
-
       const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
       if (workspaceKey) {
         unpinWorkspaceAgent(workspaceKey, agentId);
@@ -1840,28 +1863,13 @@ function ActiveAgentComposer({
       serverId,
       t,
       tabId,
-      toast,
       unpinWorkspaceAgent,
       workspaceId,
     ],
   );
 
-  const mainChatDirectRoute = useMainChatDirectRoute({ serverId, agentId });
-  const showMainChatComposerEnhancements = paneContext.showMainChatComposerEnhancements === true;
-  const mainChatComposerToolbar = useMainChatComposerToolbar({
-    serverId,
-    agentId,
-    enabled: showMainChatComposerEnhancements,
-  });
-
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
-      <MainChatActionBar serverId={serverId} agentId={agentId} drawerMode="external" />
-      {mainChatComposerToolbar.overlay}
-      <MainChatRouteBanner
-        target={mainChatDirectRoute.target}
-        onClear={mainChatDirectRoute.clearTarget}
-      />
       <Composer
         agentId={agentId}
         serverId={serverId}
@@ -1875,7 +1883,6 @@ function ActiveAgentComposer({
         attachmentScopeKeys={attachmentScopeKeys}
         onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
         onChangeAttachments={agentInputDraft.setAttachments}
-        extraAttachmentMenuItems={mainChatComposerToolbar.extraAttachmentMenuItems}
         cwd={cwd}
         clearDraft={agentInputDraft.clear}
         editingSession={editingSession}
@@ -1886,7 +1893,6 @@ function ActiveAgentComposer({
         onAttentionPromptSend={onAttentionPromptSend}
         onComposerHeightChange={onComposerHeightChange}
         onMessageSent={onMessageSent}
-        onSubmitMessage={mainChatDirectRoute.onSubmitMessage}
         onClientSlashCommand={handleClientSlashCommand}
         isCompactLayout={isCompactComposerLayout}
       />

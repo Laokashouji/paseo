@@ -70,34 +70,62 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for cmd in jj git node; do
+for cmd in git node; do
   command -v "$cmd" >/dev/null 2>&1 || {
     echo "Error: $cmd not found in PATH." >&2
     exit 1
   }
 done
 
-FORK_SHA="$(jj log -r "present($BOOKMARK)" --no-graph -T 'commit_id')"
-if [[ -z "$FORK_SHA" ]]; then
-  echo "Error: jj bookmark '$BOOKMARK' does not exist." >&2
-  exit 1
+USE_JJ=false
+if [[ -d "$REPO_ROOT/.jj" ]] && command -v jj >/dev/null 2>&1; then
+  USE_JJ=true
 fi
 
-# Block release if any ancestor of the fork bookmark has unresolved conflicts.
-CONFLICTS="$(jj log -r "conflicts() & ::$BOOKMARK" --no-graph -T 'change_id.short() ++ " " ++ description.first_line() ++ "\n"' | sed '/^$/d' || true)"
-if [[ -n "$CONFLICTS" ]]; then
-  echo "Error: unresolved conflicts exist in ::$BOOKMARK:" >&2
-  echo "$CONFLICTS" >&2
-  exit 1
-fi
+if [[ "$USE_JJ" == "true" ]]; then
+  FORK_SHA="$(jj log -r "present($BOOKMARK)" --no-graph -T 'commit_id')"
+  if [[ -z "$FORK_SHA" ]]; then
+    echo "Error: jj bookmark '$BOOKMARK' does not exist." >&2
+    exit 1
+  fi
 
-# Warn if current working copy has non-empty changes not included in $BOOKMARK.
-UNINCLUDED="$(jj log -r "@ & ~empty() & ~::$BOOKMARK" --no-graph -T 'change_id.short() ++ " " ++ description.first_line() ++ "\n"' | sed '/^$/d' || true)"
-if [[ -n "$UNINCLUDED" ]]; then
-  echo "Error: current working copy (@) has non-empty changes not included in bookmark '$BOOKMARK':" >&2
-  echo "  $UNINCLUDED" >&2
-  echo "Move '$BOOKMARK' (jj bookmark set $BOOKMARK -r @) or clean up '@' before releasing." >&2
-  exit 1
+  # Block release if any ancestor of the fork bookmark has unresolved conflicts.
+  CONFLICTS="$(jj log -r "conflicts() & ::$BOOKMARK" --no-graph -T 'change_id.short() ++ " " ++ description.first_line() ++ "\n"' | sed '/^$/d' || true)"
+  if [[ -n "$CONFLICTS" ]]; then
+    echo "Error: unresolved conflicts exist in ::$BOOKMARK:" >&2
+    echo "$CONFLICTS" >&2
+    exit 1
+  fi
+
+  # Warn if current working copy has non-empty changes not included in $BOOKMARK.
+  UNINCLUDED="$(jj log -r "@ & ~empty() & ~::$BOOKMARK" --no-graph -T 'change_id.short() ++ " " ++ description.first_line() ++ "\n"' | sed '/^$/d' || true)"
+  if [[ -n "$UNINCLUDED" ]]; then
+    echo "Error: current working copy (@) has non-empty changes not included in bookmark '$BOOKMARK':" >&2
+    echo "  $UNINCLUDED" >&2
+    echo "Move '$BOOKMARK' (jj bookmark set $BOOKMARK -r @) or clean up '@' before releasing." >&2
+    exit 1
+  fi
+else
+  FORK_SHA="$(git rev-parse --verify "refs/heads/${BOOKMARK}^{commit}" 2>/dev/null || git rev-parse --verify "refs/remotes/${REMOTE}/${BOOKMARK}^{commit}" 2>/dev/null || true)"
+  if [[ -z "$FORK_SHA" ]]; then
+    echo "Error: git branch '$BOOKMARK' does not exist locally or on '$REMOTE'." >&2
+    exit 1
+  fi
+
+  UNMERGED="$(git diff --name-only --diff-filter=U || true)"
+  if [[ -n "$UNMERGED" ]]; then
+    echo "Error: unresolved git merge conflicts exist in working tree:" >&2
+    echo "$UNMERGED" >&2
+    exit 1
+  fi
+
+  CURRENT_BRANCH="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  DIRTY_TREE="$(git status --porcelain --untracked-files=no || true)"
+  if [[ "$CURRENT_BRANCH" == "$BOOKMARK" && -n "$DIRTY_TREE" ]]; then
+    echo "Error: working tree on '$BOOKMARK' has uncommitted tracked changes:" >&2
+    echo "$DIRTY_TREE" >&2
+    exit 1
+  fi
 fi
 
 # Read existing fork-v* tags from both local and remote so revision never collides.
@@ -137,8 +165,13 @@ echo "  Upstream base   : $UPSTREAM_PKG_VERSION"
 echo "  Fork version    : $NEXT_VERSION"
 echo "  Release tag     : $NEXT_TAG"
 echo ""
-echo "Commits above trunk():"
-jj log -r "trunk()..$BOOKMARK" --limit 30
+if [[ "$USE_JJ" == "true" ]]; then
+  echo "Commits above trunk():"
+  jj log -r "trunk()..$BOOKMARK" --limit 30
+else
+  echo "Recent commits on $BOOKMARK:"
+  git log --oneline --first-parent -n 15 "$FORK_SHA"
+fi
 
 # Verify FORK_CHANGELOG.md in the target bookmark contains an entry for NEXT_VERSION.
 CHANGELOG_MISSING=false
@@ -161,8 +194,10 @@ else
   PREV_FORK_TAG="$(git tag --merged "$FORK_SHA" -l 'fork-v*' --sort=-version:refname | grep -Fxv "$NEXT_TAG" | head -n 1 || true)"
   if [[ -n "$PREV_FORK_TAG" ]]; then
     DRAFT_COMMITS="$(git log --no-merges --format='%s' "${PREV_FORK_TAG}..${FORK_SHA}" 2>/dev/null || true)"
-  else
+  elif [[ "$USE_JJ" == "true" ]]; then
     DRAFT_COMMITS="$(jj log -r "trunk()..$BOOKMARK" --no-graph -T 'description.first_line() ++ "\n"' 2>/dev/null || true)"
+  else
+    DRAFT_COMMITS="$(git log --no-merges --first-parent -n 20 --format='%s' "$FORK_SHA" 2>/dev/null || true)"
   fi
   TODAY_UTC="$(date -u +%Y-%m-%d)"
   DRAFT_ENTRY="$(printf '%s\n' "$DRAFT_COMMITS" | node scripts/fork/changelog-utils.mjs draft --version "$NEXT_VERSION" --date "$TODAY_UTC" --commits-stdin)"
@@ -250,8 +285,12 @@ if [[ "$DO_PUSH" != "true" ]]; then
 fi
 
 echo ""
-echo "==> Pushing bookmark '$BOOKMARK' to '$REMOTE'..."
-jj git push --remote "$REMOTE" --bookmark "$BOOKMARK"
+echo "==> Pushing branch '$BOOKMARK' to '$REMOTE'..."
+if [[ "$USE_JJ" == "true" ]]; then
+  jj git push --remote "$REMOTE" --bookmark "$BOOKMARK"
+else
+  git push "$REMOTE" "${FORK_SHA}:refs/heads/${BOOKMARK}"
+fi
 
 echo "==> Creating and pushing tag '$NEXT_TAG' at ${FORK_SHA:0:12}..."
 git tag -a "$NEXT_TAG" "$FORK_SHA" -m "Paseo Fork $NEXT_TAG (upstream base $UPSTREAM_PKG_VERSION)"

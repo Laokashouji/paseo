@@ -82,6 +82,8 @@ export interface DesktopEditorOpenTargetInput {
 export interface DesktopEditorBridge {
   listTargets?: (input?: { workspacePath?: string }) => Promise<DesktopEditorTargetDescriptor[]>;
   openTarget?: (input: DesktopEditorOpenTargetInput) => Promise<void>;
+  /** Opens a file with the application the operating system associates with it. */
+  openDefaultApp?: (input: { path: string }) => Promise<void>;
 }
 
 export interface DesktopWebUtilsBridge {
@@ -144,6 +146,42 @@ export interface DesktopAttachedBrowserRegistration {
   webContentsId: number;
 }
 
+export type DesktopBrowserProxyTarget =
+  | {
+      type: "directTcp";
+      endpoint: string;
+      useTls?: boolean;
+    }
+  | {
+      type: "remoteSsh";
+      host: string;
+      sshPort?: number;
+      daemonPort?: number;
+    }
+  | {
+      type: "relay";
+      serverId: string;
+      relayEndpoint: string;
+      useTls?: boolean;
+      daemonPublicKeyB64: string;
+      minimumSecurityMode?: "protected";
+    };
+
+export type DesktopBrowserProxyStatus = "idle" | "connecting" | "ready" | "reconnecting" | "error";
+
+export interface DesktopBrowserProxyStatusSnapshot {
+  serverId: string;
+  partition: string;
+  status: DesktopBrowserProxyStatus;
+  error: string | null;
+  socksPort: number | null;
+}
+
+export interface DesktopBrowserProxyTicketRequestEvent {
+  requestId: string;
+  serverId: string;
+}
+
 export interface DesktopBrowserBridge {
   setShortcutPolicy?: (input: BrowserKeyboardPolicy) => Promise<void>;
   readonly profilePartition?: string;
@@ -155,10 +193,27 @@ export interface DesktopBrowserBridge {
   }) => Promise<void>;
   focus?: (browserId: string) => Promise<boolean>;
   openDevTools?: (browserId: string) => Promise<unknown>;
-  clearProfile?: (legacyBrowserIds: string[]) => Promise<void>;
+  clearProfile?: (legacyBrowserIds: string[], hostServerIds?: string[]) => Promise<void>;
+  ensureHostProxy?: (input: {
+    serverId: string;
+    target: DesktopBrowserProxyTarget;
+    forceReconnect?: boolean;
+  }) => Promise<DesktopBrowserProxyStatusSnapshot>;
+  updateHostProxyTarget?: (input: {
+    serverId: string;
+    target: DesktopBrowserProxyTarget;
+  }) => Promise<void>;
+  getHostProxyStatus?: (serverId: string) => Promise<DesktopBrowserProxyStatusSnapshot | null>;
+  releaseHostProxy?: (serverId: string) => Promise<void>;
+  deliverProxyTicket?: (input: {
+    requestId: string;
+    ticket?: string;
+    error?: string;
+  }) => Promise<void>;
   executeAutomationCommand?: (
     request: BrowserAutomationExecuteRequest,
   ) => Promise<BrowserAutomationExecuteResponse["payload"]>;
+  acknowledgeFocusGuard?: (input: { token: string; composing: boolean }) => void;
   /** Capture a PNG screenshot of the guest viewport cropped to `rect`. */
   captureElement?: (
     browserId: string,
@@ -166,63 +221,6 @@ export interface DesktopBrowserBridge {
   ) => Promise<string | null>;
   /** Copy element text and/or an image to the system clipboard from main. */
   copyElement?: (payload: { text?: string; imageDataUrl?: string }) => Promise<boolean>;
-}
-
-export interface DesktopPersonaOpenSessionEvent {
-  machineId: string;
-  sessionId: string;
-  workspaceIdHint?: string | null;
-  cwdHint?: string | null;
-  view?: "chat" | "term";
-  panel?: "diff";
-  source: "window-open" | "link-click" | "header-button" | "changes-panel-button";
-  rawHref?: string;
-}
-
-export type DesktopPersonaHealthCheckResult =
-  | {
-      ok: true;
-      hubName: string;
-      version: string;
-      latencyMs: number;
-    }
-  | {
-      ok: false;
-      error: string;
-      code?:
-        | "not_configured"
-        | "invalid_url"
-        | "unauthorized_caller"
-        | "redirect_blocked"
-        | "http_error"
-        | "invalid_payload"
-        | "timeout"
-        | "network_error";
-    };
-
-export interface DesktopPersonaHubPartitionEntry {
-  partition: string;
-  hubUrl: string;
-}
-
-export interface DesktopPersonaClearSessionTarget {
-  partition?: string;
-  hubUrl?: string;
-}
-
-export interface DesktopPersonaBridge {
-  readonly partition?: string;
-  readonly partitionPrefix?: string;
-  readonly supportsPerHubPartitions?: boolean;
-  setHubEntries?: (
-    entries: DesktopPersonaHubPartitionEntry[] | null,
-    options?: { enabled?: boolean },
-  ) => Promise<boolean>;
-  setHubUrls?: (hubUrls: string[] | null, options?: { enabled?: boolean }) => Promise<boolean>;
-  setHubUrl?: (hubUrl: string | null, options?: { enabled?: boolean }) => Promise<boolean>;
-  checkHealth?: (hubUrl?: string) => Promise<DesktopPersonaHealthCheckResult>;
-  clearSession?: (target?: string | DesktopPersonaClearSessionTarget) => Promise<void>;
-  openDevTools?: (webContentsId: number) => Promise<boolean>;
 }
 
 export interface DesktopInvokeBridge {
@@ -246,7 +244,6 @@ export interface DesktopHostBridge {
   webUtils?: DesktopWebUtilsBridge;
   menu?: DesktopMenuBridge;
   browser?: DesktopBrowserBridge;
-  persona?: DesktopPersonaBridge;
 }
 
 declare global {

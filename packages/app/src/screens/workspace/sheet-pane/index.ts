@@ -8,10 +8,9 @@
 export {
   SheetPaneHostProvider,
   useSheetPaneBridge,
-  useSheetPaneBridgeIfAny,
   useSheetPaneHost,
   useSheetPaneHostIfAny,
   type SheetPaneHost,
 } from "./host";
 export { SheetPane, useLeaveSheet, type SheetPaneProps } from "./sheet-pane";
-export { useSheetPanePage, useSheetPanePageIfAny } from "./page";
+export { useSheetPanePage } from "./page";

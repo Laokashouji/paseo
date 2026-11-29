@@ -4,7 +4,7 @@ import {
   scoreTextFields,
 } from "@getpaseo/protocol/search/text-match";
 
-type CommandAutocompleteSource = "provider" | "plugin" | "prompt" | "client";
+type CommandAutocompleteSource = "provider" | "plugin" | "client";
 
 interface CommandAutocompleteEntry {
   source: CommandAutocompleteSource;
@@ -21,8 +21,7 @@ interface CommandAutocompleteEntry {
 const EMPTY_QUERY_SOURCE_ORDER: Record<CommandAutocompleteSource, number> = {
   provider: 0,
   plugin: 1,
-  prompt: 2,
-  client: 3,
+  client: 2,
 };
 
 export type SlashCommandPosition = "start" | "inline";

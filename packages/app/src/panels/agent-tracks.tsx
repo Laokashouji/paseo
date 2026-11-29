@@ -1,5 +1,4 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
-import { isMainChatConversationAgent } from "@getpaseo/protocol/main-chat";
 import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
 import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background-work";
 import { BranchesTrack, useBranchesForAgent } from "@/branches";
@@ -24,8 +23,6 @@ import {
 } from "@/subagents";
 import { ParentAgentPill } from "@/subagents/parent";
 import { SubagentsTrack } from "@/subagents/track";
-import { useOpenMainChatTaskTarget } from "@/main-chat/open-task-target";
-import { useMainChatShellContext } from "@/main-chat/shell-context";
 import type { TodoEntry } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -70,21 +67,11 @@ export const AgentTracks = memo(function AgentTracks({
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
     return agent?.backgroundWork?.count ?? 0;
   });
-  // Main Chat and its direction/side conversations unify dispatched subagents inside the
-  // five-state `MainChatActionBar`, so hiding the generic `SubagentsTrack` avoids stacking two
-  // competing task strips above the composer while child agents in TaskPanelDrawer keep theirs.
-  const isManagedConversation = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    return isMainChatConversationAgent(agent);
-  });
   const backgroundModel = useMemo(
     () => createHostBackgroundWorkModel(serverId, agentId),
     [serverId, agentId],
   );
   const isCompact = useIsCompactFormFactor();
-  const mainChatShell = useMainChatShellContext();
-  const openMainChatTaskTarget = useOpenMainChatTaskTarget();
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
   const canDetachSubagents = useSessionStore(
@@ -106,10 +93,6 @@ export const AgentTracks = memo(function AgentTracks({
   );
   const handleOpenSubagent = useCallback(
     ({ serverId: targetServerId, agentId: subagentId }: AgentAddress) => {
-      if (mainChatShell.inMainChatShell) {
-        openMainChatTaskTarget({ serverId: targetServerId, agentId: subagentId });
-        return;
-      }
       const session = useSessionStore.getState().sessions[targetServerId];
       const agent = session?.agents.get(subagentId) ?? session?.agentDetails.get(subagentId);
       // A subagent in another workspace lives in that workspace's tabs.
@@ -122,33 +105,19 @@ export const AgentTracks = memo(function AgentTracks({
       }
       openSubagentTarget({ kind: "agent", agentId: subagentId });
     },
-    [
-      mainChatShell.inMainChatShell,
-      openMainChatTaskTarget,
-      openSubagentTarget,
-      serverId,
-      workspaceId,
-    ],
+    [openSubagentTarget, serverId, workspaceId],
   );
   const handleOpenProviderSubagent = useCallback(
     (ownerAgentId: string, subagentId: string) => {
-      const target: WorkspaceTabTarget = {
+      openSubagentTarget({
         kind: "provider_subagent",
         parentAgentId: ownerAgentId,
         subagentId,
-      };
-      if (mainChatShell.inMainChatShell && workspaceId) {
-        navigateToWorkspace({ serverId, workspaceId, target });
-        return;
-      }
-      openSubagentTarget(target);
+      });
     },
-    [mainChatShell.inMainChatShell, openSubagentTarget, serverId, workspaceId],
+    [openSubagentTarget],
   );
-  const sheetTabFor = useSubagentSheetTab(
-    mainChatShell.inMainChatShell ? null : workspaceKey,
-    tabId,
-  );
+  const sheetTabFor = useSubagentSheetTab(workspaceKey, tabId);
   const handleOpenBranch = useCallback(
     ({ serverId: targetServerId, agentId: branchAgentId }: AgentAddress) => {
       const session = useSessionStore.getState().sessions[targetServerId];
@@ -209,32 +178,28 @@ export const AgentTracks = memo(function AgentTracks({
         isCreatingBranch={isCreatingBranch}
         onArchiveBranch={archiveSubagent}
       />
-      {!isManagedConversation ? (
-        <SubagentsTrack
-          serverId={serverId}
-          rows={subagentRows}
-          onOpenSubagent={handleOpenSubagent}
-          onOpenProviderSubagent={handleOpenProviderSubagent}
-          sheetTabFor={sheetTabFor}
-          onArchiveSubagent={archiveSubagent}
-          onArchiveFinished={archiveFinishedSubagents.archiveFinished}
-          archiveFinishedStatus={archiveFinishedSubagents.status}
-          onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
-        />
-      ) : null}
+      <SubagentsTrack
+        serverId={serverId}
+        rows={subagentRows}
+        onOpenSubagent={handleOpenSubagent}
+        onOpenProviderSubagent={handleOpenProviderSubagent}
+        sheetTabFor={sheetTabFor}
+        onArchiveSubagent={archiveSubagent}
+        onArchiveFinished={archiveFinishedSubagents.archiveFinished}
+        archiveFinishedStatus={archiveFinishedSubagents.status}
+        onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
+      />
       <PluginComposerPills
         serverId={serverId}
         workspaceId={workspaceId}
         agentId={agentId}
         compact={isCompact}
       />
-      {!mainChatShell.inMainChatShell ? (
-        <WorkspaceDiffStatPill
-          serverId={serverId}
-          workspaceId={workspaceId}
-          onPress={handleOpenChanges}
-        />
-      ) : null}
+      <WorkspaceDiffStatPill
+        serverId={serverId}
+        workspaceId={workspaceId}
+        onPress={handleOpenChanges}
+      />
     </ComposerTrackBar>
   );
 });

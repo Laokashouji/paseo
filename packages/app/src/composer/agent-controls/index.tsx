@@ -16,18 +16,17 @@ import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
 import {
   buildProviderSelectorProviders,
-  buildSelectableProviderSelectorProviders,
   buildSelectorProvider,
   type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
-import { useMainChatOverviewStore } from "@/main-chat/overview-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { resolveProviderDefinition } from "@/utils/provider-definitions";
 import { mergeProviderPreferences, useFormPreferences } from "@/hooks/use-form-preferences";
 import {
   AgentModeControl,
+  useAgentModeCycleShortcut,
   useLiveAgentModeControl,
   type AgentModeControlValue,
 } from "@/composer/agent-controls/mode-control";
@@ -40,7 +39,6 @@ import type {
   AgentModelDefinition,
   AgentProvider,
 } from "@getpaseo/protocol/agent-types";
-import { isMainChatAgent } from "@getpaseo/protocol/main-chat";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import {
   getAgentControlHintKey,
@@ -85,6 +83,7 @@ import {
   useModelPickerShortcut,
 } from "@/composer/agent-controls/control-items";
 import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
+import type { AgentSheetControls } from "@/composer/agent-controls/sheet-home";
 import { useComposerSheetBridge } from "@/composer/agent-controls/sheet-bridge";
 import { draftComposerAgent } from "@/composer/draft/composer-agent";
 import { agentComposer } from "@/composer/agent-composer";
@@ -99,6 +98,7 @@ import {
 import {
   useAgentProfileEditor,
   useAgentProfilePicker,
+  type AgentProfile,
   type AgentProfileApplyTarget,
   type AgentProfileEditorControls,
   type AgentProfilePicker,
@@ -130,7 +130,7 @@ interface ControlledAgentControlsProps {
   agentProfiles?: AgentProfilePicker | null;
   onApplyAgentProfile?: (profileId: string) => void;
   onEditAgentProfiles?: () => void;
-  onCreateAgentProfile?: (seed: AgentProfileSeed) => void;
+  onCreateAgentProfile?: (seed: AgentProfileSeed) => Promise<AgentProfile | null> | void;
   onEditAgentProfile?: (profileId: string) => void;
   optionControls?: ComposerOptionControls;
   onDropdownClose?: () => void;
@@ -272,7 +272,7 @@ function useEditAgentProfilesNavigation(
 ): (() => void) | undefined {
   const handleEdit = useCallback(() => {
     if (!serverId) return;
-    router.push(buildSettingsHostSectionRoute(serverId, "agents"));
+    router.push(buildSettingsHostSectionRoute(serverId, "agent-profiles"));
   }, [serverId]);
   return serverId && isSupported ? handleEdit : undefined;
 }
@@ -281,14 +281,14 @@ function resolveAgentProfileEditorActions(
   isSupported: boolean,
   editor: AgentProfileEditorControls,
 ): {
-  create?: (seed: AgentProfileSeed) => void;
+  create?: (seed: AgentProfileSeed) => Promise<AgentProfile | null>;
   edit?: (profileId: string) => void;
 } {
   if (!isSupported) {
     return {};
   }
   return {
-    create: editor.openCreateFromModel,
+    create: editor.quickCreateFromModel,
     edit: editor.openEdit,
   };
 }
@@ -360,8 +360,6 @@ function pickDesktopModel({
 
 type AgentControlsSlice = {
   provider: string;
-  status: string;
-  isMainChatRoot: boolean;
   cwd: string | null;
   runtimeModelId: string | null;
   model: string | null | undefined;
@@ -384,8 +382,6 @@ function selectAgentControlsSlice(
   }
   return {
     provider: currentAgent.provider,
-    status: currentAgent.status,
-    isMainChatRoot: isMainChatAgent(currentAgent),
     cwd: currentAgent.cwd,
     runtimeModelId: currentAgent.runtimeInfo?.model ?? null,
     model: currentAgent.model,
@@ -468,6 +464,7 @@ function ControlledAgentControls({
   const { fontScale } = useWindowDimensions();
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [openSelector, setOpenSelector] = useState<string | null>(null);
+  useAgentModeCycleShortcut(modeControl);
   // A compact composer always folds its controls into the model sheet; the width budget only
   // decides whether the model keeps its label.
   const minimumDensity: ComposerControlDensity = isCompact ? "compact" : "full";
@@ -739,7 +736,7 @@ interface AgentControlsContentProps {
   featureItems: ComposerControlItem[];
   onApplyAgentProfile?: (profileId: string) => void;
   onEditAgentProfiles?: () => void;
-  onCreateAgentProfile?: (seed: AgentProfileSeed) => void;
+  onCreateAgentProfile?: (seed: AgentProfileSeed) => Promise<AgentProfile | null> | void;
   onEditAgentProfile?: (profileId: string) => void;
   onDropdownClose?: () => void;
   onModelSelectorOpen?: () => void;
@@ -842,7 +839,6 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
             isRetryingProvider={isRetryingModelProvider}
             serverId={modelSelectorServerId}
             desktopPlacement="top-start"
-            desktopMinWidth={360}
             toolbar={modelToolbar}
           />
         </View>
@@ -947,27 +943,13 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     canSwitchProvider,
   } = props;
 
-  const sheetControls = (
-    <View style={styles.combinedSheetControls} testID="agent-controls-combined-sheet-controls">
-      <ComposerControls
-        items={thinkingItems}
-        surface="sheet"
-        disabled={disabled}
-        openId={openSelector}
-        onOpenIdChange={handleSheetOpenChange}
-      />
-
-      {modeControl ? <AgentModeControl {...modeControl} surface="sheet" /> : null}
-
-      <ComposerControls
-        items={featureItems}
-        surface="sheet"
-        disabled={disabled}
-        openId={openSelector}
-        onOpenIdChange={handleSheetOpenChange}
-      />
-      <PluginComposerItems serverId={modelSelectorServerId} surface="sheet" />
-    </View>
+  const sheetControls = useMemo<AgentSheetControls>(
+    () => ({ thinkingItems, featureItems, modeControl: modeControl ?? null }),
+    [featureItems, modeControl, thinkingItems],
+  );
+  const pluginItems = useMemo(
+    () => <PluginComposerItems serverId={modelSelectorServerId} surface="sheet" />,
+    [modelSelectorServerId],
   );
 
   return canSelectModel ? (
@@ -994,9 +976,11 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
       glyphs={glyphs}
       showLabels={showLabels}
       canSwitchProvider={canSwitchProvider}
-    >
-      {sheetControls}
-    </CompactModelSheet>
+      controls={sheetControls}
+      pluginItems={pluginItems}
+      openControlId={openSelector}
+      onOpenControlIdChange={handleSheetOpenChange}
+    />
   ) : null;
 }
 
@@ -1010,139 +994,6 @@ function useAgentOptionControls(
     () => ({ controls: controls ?? [], options: options ?? EMPTY_OPTIONS, onSetOption }),
     [controls, onSetOption, options],
   );
-}
-
-function resolveSwitchedModelDisplayLabel(
-  snapshotEntries: ReturnType<typeof useProvidersSnapshot>["entries"],
-  nextProvider: string,
-  modelId: string,
-): string {
-  const targetEntry = snapshotEntries?.find((entry) => entry.provider === nextProvider);
-  const matchedModel = targetEntry?.models?.find((model) => model.id === modelId);
-  if (matchedModel?.label) return matchedModel.label;
-  if (modelId) return `${nextProvider}/${modelId}`;
-  return targetEntry?.label || nextProvider;
-}
-
-function useMainChatProviderSwitcher(input: {
-  serverId: string;
-  agentId: string;
-  agent: AgentControlsSlice;
-  client: ReturnType<typeof useSessionStore.getState>["sessions"][string]["client"] | null;
-  snapshotEntries: ReturnType<typeof useProvidersSnapshot>["entries"];
-  onSelectSameProviderModel: (modelId: string) => Promise<void>;
-}) {
-  const { serverId, agentId, agent, client, snapshotEntries, onSelectSameProviderModel } = input;
-  const agentProvider = agent?.provider;
-  const agentStatus = agent?.status;
-  const isMainChatRoot = Boolean(agent?.isMainChatRoot);
-  const { t } = useTranslation();
-  const toast = useToast();
-  const [switching, setSwitching] = useState(false);
-  const switchingRef = useRef(false);
-
-  const canSwitch = Boolean(
-    isMainChatRoot && client && typeof client.startNewMainChatSession === "function",
-  );
-
-  const onSelectProviderAndModel = useCallback(
-    async (nextProvider: string, modelId: string) => {
-      if (!client || !agentProvider) return;
-      if (nextProvider === agentProvider) {
-        await onSelectSameProviderModel(modelId);
-        return;
-      }
-      if (switchingRef.current) return;
-      if (agentStatus === "running") {
-        toast.show(t("mainChat.modelSwitch.busyRunning"), { variant: "info" });
-        return;
-      }
-
-      switchingRef.current = true;
-      setSwitching(true);
-      try {
-        const response = await client.startNewMainChatSession({
-          mainAgentId: agentId,
-          carryHandoffSummary: true,
-          provider: nextProvider,
-          ...(modelId ? { model: modelId } : {}),
-        });
-        if (response.error || !response.agentId) {
-          throw new Error(response.error ?? t("mainChat.modelSwitch.switchFailed"));
-        }
-        const overviewStore = useMainChatOverviewStore.getState();
-        overviewStore.setActiveAgentOverride(serverId, {
-          serverId,
-          agentId: response.agentId,
-          workspaceId: response.workspaceId ?? "",
-          previousAgentId: response.previousAgentId ?? agentId,
-        });
-        void overviewStore.loadOverview(serverId, response.agentId, client).catch(() => null);
-        const targetModelLabel = resolveSwitchedModelDisplayLabel(
-          snapshotEntries,
-          nextProvider,
-          modelId,
-        );
-        toast.show(t("mainChat.modelSwitch.switchedToast", { model: targetModelLabel }), {
-          variant: "success",
-        });
-      } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : t("mainChat.modelSwitch.switchFailed"),
-        );
-      } finally {
-        switchingRef.current = false;
-        setSwitching(false);
-      }
-    },
-    [
-      agentId,
-      agentProvider,
-      agentStatus,
-      client,
-      onSelectSameProviderModel,
-      serverId,
-      snapshotEntries,
-      t,
-      toast,
-    ],
-  );
-
-  const commandCenterSelect = useCallback(
-    (provider: AgentProvider, modelId: string) =>
-      canSwitch ? onSelectProviderAndModel(provider, modelId) : onSelectSameProviderModel(modelId),
-    [canSwitch, onSelectProviderAndModel, onSelectSameProviderModel],
-  );
-
-  return {
-    canSwitch,
-    controlsDisabled: !client || switching,
-    refetchProviderTarget: canSwitch ? undefined : agentProvider,
-    onSelectProviderAndModel: canSwitch ? onSelectProviderAndModel : undefined,
-    commandCenterSelect,
-  };
-}
-
-function resolveAgentModelSelectorProviders(input: {
-  canSwitchProvider: boolean;
-  agentProvider: string | undefined;
-  snapshotEntries: ReturnType<typeof useProvidersSnapshot>["entries"];
-  snapshotSelectedEntry: ReturnType<typeof resolveProviderSnapshotEntry>;
-  agentProviderDefinitions: AgentProviderDefinition[];
-  agentProviderModels: Map<string, AgentModelDefinition[]>;
-}): ProviderSelectorProvider[] {
-  if (input.canSwitchProvider && input.snapshotEntries && input.snapshotEntries.length > 0) {
-    return buildSelectableProviderSelectorProviders(input.snapshotEntries, {
-      selectedProvider: input.agentProvider ?? null,
-    });
-  }
-  if (input.snapshotSelectedEntry) {
-    return [buildSelectorProvider(input.snapshotSelectedEntry)];
-  }
-  return buildProviderSelectorProviders({
-    providerDefinitions: input.agentProviderDefinitions,
-    modelsByProvider: input.agentProviderModels,
-  });
 }
 
 export const AgentControls = memo(function AgentControls({
@@ -1187,6 +1038,16 @@ export const AgentControls = memo(function AgentControls({
     () => buildAgentProviderModels(agent?.provider, models),
     [agent?.provider, models],
   );
+  const agentModelSelectorProviders = useMemo(() => {
+    if (snapshotSelectedEntry) {
+      return [buildSelectorProvider(snapshotSelectedEntry)];
+    }
+    return buildProviderSelectorProviders({
+      providerDefinitions: agentProviderDefinitions,
+      modelsByProvider: agentProviderModels,
+    });
+  }, [agentProviderDefinitions, agentProviderModels, snapshotSelectedEntry]);
+
   const modelSelection = resolveAgentModelSelection({
     models,
     runtimeModelId: agent?.runtimeModelId,
@@ -1230,37 +1091,10 @@ export const AgentControls = memo(function AgentControls({
     },
     [agentId, agentProvider, client, toast, updatePreferences],
   );
-
-  const mainChatSwitcher = useMainChatProviderSwitcher({
-    serverId,
-    agentId,
-    agent,
-    client,
-    snapshotEntries,
-    onSelectSameProviderModel: handleSelectModel,
-  });
-
-  const agentModelSelectorProviders = useMemo(
-    () =>
-      resolveAgentModelSelectorProviders({
-        canSwitchProvider: mainChatSwitcher.canSwitch,
-        agentProvider,
-        snapshotEntries,
-        snapshotSelectedEntry,
-        agentProviderDefinitions,
-        agentProviderModels,
-      }),
-    [
-      agentProvider,
-      agentProviderDefinitions,
-      agentProviderModels,
-      mainChatSwitcher.canSwitch,
-      snapshotEntries,
-      snapshotSelectedEntry,
-    ],
+  const handleSelectCommandCenterModel = useCallback(
+    (_provider: AgentProvider, modelId: string) => handleSelectModel(modelId),
+    [handleSelectModel],
   );
-
-  const handleSelectCommandCenterModel = mainChatSwitcher.commandCenterSelect;
 
   // A running agent is one provider's process, so only that provider's profiles
   // can apply to it.
@@ -1366,6 +1200,7 @@ export const AgentControls = memo(function AgentControls({
       ownerKey: agentId,
       provider: agentProvider,
       providerDefinitions: modeProviderDefinitions,
+      profiles: agentProfiles,
       models: {
         providers: agentModelSelectorProviders,
         selectedProvider: agentProvider,
@@ -1383,6 +1218,7 @@ export const AgentControls = memo(function AgentControls({
     [
       activeModelId,
       agentOptionControls,
+      agentProfiles,
       client,
       agentId,
       agentModelSelectorProviders,
@@ -1406,8 +1242,8 @@ export const AgentControls = memo(function AgentControls({
   );
 
   const handleModelSelectorOpen = useCallback(() => {
-    refetchSnapshotIfStale(mainChatSwitcher.refetchProviderTarget);
-  }, [mainChatSwitcher.refetchProviderTarget, refetchSnapshotIfStale]);
+    refetchSnapshotIfStale(agentProvider);
+  }, [agentProvider, refetchSnapshotIfStale]);
 
   const handleRetryModelProvider = useCallback(
     (provider: AgentProvider) => {
@@ -1432,7 +1268,6 @@ export const AgentControls = memo(function AgentControls({
             modelOptions={modelOptions}
             selectedModelId={modelSelection.activeModelId ?? undefined}
             onSelectModel={handleSelectModel}
-            onSelectProviderAndModel={mainChatSwitcher.onSelectProviderAndModel}
             agentProfiles={agentProfiles}
             onApplyAgentProfile={agentProfiles?.applyProfile}
             onEditAgentProfiles={handleEditAgentProfiles}
@@ -1447,7 +1282,7 @@ export const AgentControls = memo(function AgentControls({
             onRetryModelProvider={handleRetryModelProvider}
             isRetryingModelProvider={snapshotIsRefreshing}
             onDropdownClose={onDropdownClose}
-            disabled={mainChatSwitcher.controlsDisabled}
+            disabled={!client}
             modeControl={modeControl}
             modelSelectorServerId={serverId}
             isCompactLayout={isCompactLayout}
@@ -1606,6 +1441,7 @@ export function DraftAgentControls({
       ownerKey: draftId,
       provider: selectedProvider,
       providerDefinitions,
+      profiles: agentProfiles,
       models: {
         providers: modelSelectorProviders,
         selectedProvider,
@@ -1627,6 +1463,7 @@ export function DraftAgentControls({
       draftId,
       selectedProvider,
       providerDefinitions,
+      agentProfiles,
       modelSelectorProviders,
       effectiveModelId,
       onSelectProviderAndModel,
@@ -1705,8 +1542,5 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     backgroundColor: "transparent",
     borderRadius: theme.borderRadius.full,
-  },
-  combinedSheetControls: {
-    gap: theme.spacing[1],
   },
 }));

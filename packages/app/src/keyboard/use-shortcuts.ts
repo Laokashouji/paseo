@@ -1,6 +1,7 @@
 import { usesDesktopBindings } from "./internal/conventions";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { overlays } from "./internal/overlays";
+import { heldModifiers } from "./internal/press-modifiers";
 import { attachKeyboardSources, publishKeyboardPolicy } from "./internal/sources";
 import type { KeyboardSourceInput } from "./internal/sources/contract";
 import type { KeyboardInputEvent } from "./internal/overlays";
@@ -26,7 +27,6 @@ import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
-import { useIsBuiltInMainChatHiddenByPersona } from "@/persona/use-persona-settings";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 import {
   type ActiveWorkspaceSelection,
@@ -55,7 +55,6 @@ export function useKeyboardShortcuts({
   const pathname = usePathname();
   const router = useRouter();
   const resetModifiers = useKeyboardShortcutsStore((s) => s.resetModifiers);
-  const preferPersonaForMainChatShortcut = useIsBuiltInMainChatHiddenByPersona();
   const { overrides } = useKeyboardShortcutOverrides();
   const bindings = useMemo(() => buildEffectiveBindings(overrides), [overrides]);
   const isMac = getShortcutOs() === "mac";
@@ -179,7 +178,6 @@ export function useKeyboardShortcuts({
           keyboardWorkspaceSelectionRef.current ?? activeWorkspaceSelection,
         commandCenterOpen: store.commandCenterOpen,
         shortcutsDialogOpen: store.shortcutsDialogOpen,
-        preferPersonaForMainChatShortcut,
       },
     );
     const handled = performShortcutAction(shortcutAction, input.captureFocusRestore);
@@ -252,19 +250,30 @@ export function useKeyboardShortcuts({
     [getContext, getBindings, isCapturing, dispatchMatch, beforeResolve, chordChanged],
   );
 
+  const handleKeyDown = useStableEvent((input: KeyboardSourceInput) => {
+    heldModifiers.handleKeyDown(input.event);
+    return pipeline.keyDown(input);
+  });
+
   const handleKeyUp = useStableEvent((event: KeyboardInputEvent) => {
+    heldModifiers.handleKeyUp(event);
     const key = event.key ?? "";
     if (key === badgeModifierKey) {
       setBadgeModifierDown(false);
     }
   });
 
+  const handleBlur = useStableEvent(() => {
+    heldModifiers.reset();
+    resetModifiers();
+  });
+
   useEffect(() => {
     if (!enabled) return;
     const detach = attachKeyboardSources({
-      keyDown: pipeline.keyDown,
+      keyDown: handleKeyDown,
       keyUp: handleKeyUp,
-      blur: resetModifiers,
+      blur: handleBlur,
       commandCenterOpen: () => useKeyboardShortcutsStore.getState().commandCenterOpen,
       subscribeCommandCenter: (listener) =>
         useKeyboardShortcutsStore.subscribe((state, previous) => {
@@ -273,7 +282,8 @@ export function useKeyboardShortcuts({
     });
     return () => {
       detach();
+      heldModifiers.reset();
       pipeline.dispose();
     };
-  }, [enabled, pipeline, handleKeyUp, resetModifiers]);
+  }, [enabled, pipeline, handleKeyDown, handleKeyUp, handleBlur]);
 }

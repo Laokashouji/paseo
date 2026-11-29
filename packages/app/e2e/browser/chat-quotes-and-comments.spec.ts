@@ -1,20 +1,9 @@
-import { mkdirSync } from "node:fs";
-import path from "node:path";
 import type { Page } from "@playwright/test";
-import {
-  MAIN_CHAT_FORMER_ROLE_VALUE,
-  MAIN_CHAT_ROLE_LABEL,
-  MAIN_CHAT_ROLE_VALUE,
-} from "@getpaseo/protocol/main-chat";
 import { expect, test } from "../support/fixtures";
 import { awaitAssistantMessage } from "../support/helpers/agent-stream";
-import { chatOutlineRail, expectChatOutlinePrompts } from "../support/helpers/chat-outline";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { seedWorkspace } from "../support/helpers/seed-client";
 
-const SCREENSHOT_DIR = "/tmp/main-chat-quotes-screenshots";
 const WIDE_VIEWPORT = { width: 1440, height: 900 };
-const NARROW_VIEWPORT = { width: 768, height: 900 };
 
 const RICH_ASSISTANT_RESPONSE = [
   "Here is the structured architecture summary for message quotes and inline comments:",
@@ -112,7 +101,7 @@ async function assertNoHorizontalOverflowAndAlignedTray(page: Page): Promise<voi
   }
 }
 
-test.describe("Chat quotes, inline selection comments, main-chat fork hiding & outline filtering", () => {
+test.describe("Chat quotes, inline selection comments, multi-quote & comment stack", () => {
   test.describe.configure({ timeout: 180_000 });
 
   test("supports multi-quote stack, selection comment with IME, intact selection copy, draft isolation/persistence, and structured rendering", async ({
@@ -293,191 +282,6 @@ test.describe("Chat quotes, inline selection comments, main-chat fork hiding & o
       await expect(latestUserMessage).toContainText("综合以上引用与划词批注，请给出一版重构方案。");
     } finally {
       await Promise.allSettled([sessionA.cleanup(), sessionB.cleanup()]);
-    }
-  });
-
-  test("hides Fork in Main Chat, filters <paseo-system> from ChatOutline, and captures 4 wide/narrow light/dark screenshots", async ({
-    page,
-  }) => {
-    mkdirSync(SCREENSHOT_DIR, { recursive: true });
-    const workspace = await seedWorkspace({
-      repoPrefix: "main-chat-quotes-screenshots-",
-    });
-
-    let mainAgentId: string | null = null;
-
-    try {
-      const mainAgent = await workspace.client.createAgent({
-        provider: "mock",
-        cwd: workspace.repoPath,
-        workspaceId: workspace.workspaceId,
-        title: "主对话 · 引用与划词评论验收",
-        modeId: "load-test",
-        model: "e2e-fast-stream",
-        labels: {
-          [MAIN_CHAT_ROLE_LABEL]: MAIN_CHAT_ROLE_VALUE,
-        },
-        featureValues: {
-          mockAssistantResponse: [
-            "已梳理本次消息引用回复与划词评论的核心改造点：",
-            "",
-            "1. **整条引用回复**：所有用户与助手消息底部均提供引用按钮，可叠加挂载多条引用栈并跨草稿隔离持久化。",
-            "2. **桌面端划词评论**：选中消息正文后弹出轻量「评论 / 引用」浮条，批注输入框完整兼容中文输入法组合态，同时不干扰选区复制。",
-            "3. **主对话体验净化**：主对话中自动隐藏消息底部 Fork 按钮，且右侧 ChatOutline 自动过滤 `<paseo-system>` 后台巡检/保活轮次。",
-          ].join("\n"),
-        },
-      });
-      mainAgentId = mainAgent.id;
-
-      // Inject a <paseo-system> patrol turn plus two genuine human turns.
-      await workspace.client.sendAgentMessage(
-        mainAgent.id,
-        '<paseo-system kind="main-chat-background" bg-kind="patrol">\n📋 督办 · 主动巡检唤醒：\n后台保活巡检测试，不应进入 ChatOutline 大纲。\n</paseo-system>',
-      );
-      await workspace.client.waitForFinish(mainAgent.id, 30_000);
-
-      await workspace.client.sendAgentMessage(
-        mainAgent.id,
-        "请总结一下主对话里消息引用回复与划词评论的完整设计方案。",
-      );
-      await workspace.client.waitForFinish(mainAgent.id, 30_000);
-
-      await workspace.client.sendAgentMessage(
-        mainAgent.id,
-        "另外请确认主对话底部 Fork 按钮隐藏与右侧大纲过滤后台巡检轮次的行为。",
-      );
-      await workspace.client.waitForFinish(mainAgent.id, 30_000);
-
-      const applyThemeAndOpen = async (
-        theme: "light" | "dark",
-        viewport: { width: number; height: number },
-      ) => {
-        await page.setViewportSize(viewport);
-        await page.addInitScript(
-          ({ selectedTheme }) => {
-            localStorage.setItem(
-              "@paseo:app-settings",
-              JSON.stringify({
-                theme: selectedTheme,
-                language: "zh-CN",
-                chatOutlineEnabled: true,
-              }),
-            );
-          },
-          { selectedTheme: theme },
-        );
-        await openAgentRoute(page, {
-          workspaceId: workspace.workspaceId,
-          agentId: mainAgent.id,
-        });
-        await page.evaluate((selectedTheme) => {
-          localStorage.setItem(
-            "@paseo:app-settings",
-            JSON.stringify({
-              theme: selectedTheme,
-              language: "zh-CN",
-              chatOutlineEnabled: true,
-            }),
-          );
-        }, theme);
-        await page.reload({ waitUntil: "domcontentloaded" });
-        await awaitAssistantMessage(page);
-      };
-
-      // --- Screenshot 1: Desktop Wide (1440x900) Light Theme ---
-      await applyThemeAndOpen("light", WIDE_VIEWPORT);
-
-      // Main Chat MUST hide Fork buttons while showing Quote buttons.
-      await expect(page.getByTestId("assistant-fork-menu-trigger")).toHaveCount(0);
-      await expect(page.getByTestId("assistant-message-quote-button").last()).toBeVisible();
-
-      // ChatOutline MUST filter out the <paseo-system> patrol turn (only 2 real human turns shown).
-      await expectChatOutlinePrompts(page, 2);
-      const railText = await chatOutlineRail(page).innerText();
-      expect(railText).not.toContain("paseo-system");
-
-      // Send one composed message containing 1 quote + 1 selection comment so sent blocks appear in stream.
-      await page.getByTestId("assistant-message-quote-button").last().click();
-      await selectSubstringInAssistantMessage(page, "桌面端划词评论");
-      await page.getByTestId("selection-popover-comment").click();
-      const firstCommentInput = page.getByTestId("composer-comment-input-1");
-      await firstCommentInput.fill("确认亮暗主题下浮条对比度与边界避让均正常。");
-      await firstCommentInput.press("Enter");
-
-      const composer = composerTextbox(page);
-      await composer.fill("按这个方案落地，并补充宽窄屏与亮暗主题目视截图。");
-      await composer.press("Enter");
-      await workspace.client.waitForFinish(mainAgent.id, 30_000);
-      await expect(page.getByTestId("sent-quote-stack").last()).toBeVisible();
-      await expect(page.getByTestId("sent-comment-block").last()).toBeVisible();
-
-      // Now stage a live multi-item stack above the composer (1 whole quote + 1 comment) for visual inspection.
-      await page.getByTestId("assistant-message-quote-button").last().click();
-      await selectSubstringInAssistantMessage(page, "主对话体验净化");
-      await page.getByTestId("selection-popover-comment").click();
-      const stagedCommentInput = page.getByTestId("composer-comment-input-1");
-      await stagedCommentInput.fill("已验证主对话无 Fork 按钮，且右侧大纲自动过滤了后台巡检轮。");
-      await stagedCommentInput.press("Enter");
-      await composer.fill("继续跟进这一步的验收细节");
-      await assertNoHorizontalOverflowAndAlignedTray(page);
-
-      await page.screenshot({
-        path: path.join(SCREENSHOT_DIR, "01-desktop-wide-light.png"),
-      });
-
-      // --- Screenshot 2: Desktop Wide (1440x900) Dark Theme with Active Selection Popover ---
-      await applyThemeAndOpen("dark", WIDE_VIEWPORT);
-      await expect(page.getByTestId("assistant-fork-menu-trigger")).toHaveCount(0);
-      await expect(page.getByTestId("composer-quote-tray")).toBeVisible();
-      await selectSubstringInAssistantMessage(page, "整条引用回复");
-      await expect(page.getByTestId("chat-selection-popover")).toBeVisible();
-      await assertNoHorizontalOverflowAndAlignedTray(page);
-
-      await page.screenshot({
-        path: path.join(SCREENSHOT_DIR, "02-desktop-wide-dark.png"),
-      });
-
-      // --- Screenshot 3: Desktop Narrow (768x900) Light Theme with Scrollable Stack ---
-      await applyThemeAndOpen("light", NARROW_VIEWPORT);
-      await expect(page.getByTestId("assistant-fork-menu-trigger")).toHaveCount(0);
-      // Add extra quotes so bounded tray scroll is demonstrated cleanly on narrow viewport.
-      await selectSubstringInAssistantMessage(page, "跨草稿隔离持久化");
-      await page.getByTestId("selection-popover-quote").click();
-      await selectSubstringInAssistantMessage(page, "不干扰选区复制");
-      await page.getByTestId("selection-popover-quote").click();
-      await expect(page.getByTestId("composer-quote-tray")).toBeVisible();
-      await assertNoHorizontalOverflowAndAlignedTray(page);
-
-      await page.screenshot({
-        path: path.join(SCREENSHOT_DIR, "03-desktop-narrow-light.png"),
-      });
-
-      // --- Screenshot 4: Desktop Narrow (768x900) Dark Theme ---
-      await applyThemeAndOpen("dark", NARROW_VIEWPORT);
-      await expect(page.getByTestId("assistant-fork-menu-trigger")).toHaveCount(0);
-      await expect(page.getByTestId("composer-quote-tray")).toBeVisible();
-      await expect(page.getByTestId("sent-quote-stack").last()).toBeVisible();
-      await assertNoHorizontalOverflowAndAlignedTray(page);
-
-      await page.screenshot({
-        path: path.join(SCREENSHOT_DIR, "04-desktop-narrow-dark.png"),
-      });
-    } finally {
-      if (mainAgentId) {
-        const updatableClient = workspace.client as unknown as {
-          updateAgent: (
-            agentId: string,
-            updates: { name?: string; labels?: Record<string, string> },
-          ) => Promise<void>;
-        };
-        await updatableClient
-          .updateAgent(mainAgentId, {
-            labels: { [MAIN_CHAT_ROLE_LABEL]: MAIN_CHAT_FORMER_ROLE_VALUE },
-          })
-          .catch(() => undefined);
-        await workspace.client.archiveAgent(mainAgentId).catch(() => undefined);
-      }
-      await workspace.cleanup();
     }
   });
 });
