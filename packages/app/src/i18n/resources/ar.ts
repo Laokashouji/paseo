@@ -1,14 +1,10 @@
 import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-locales";
-import { personaEmbedLocales, personaSettingsSectionLocales } from "./persona-embed-locales";
 import { en, type TranslationResources } from "./en";
-import { mergeMainChatStyleLocale } from "./main-chat-style-locales";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
 
 export const ar: TranslationResources = {
   chatQuotes: chatQuotesLocales.ar,
-  personaEmbed: personaEmbedLocales.ar,
-  mainChat: mergeMainChatStyleLocale(en.mainChat, "ar"),
   interactiveCards: interactiveCardsI18n.ar,
   pluginCombobox: {
     searching: "جارٍ البحث…",
@@ -1318,7 +1314,6 @@ export const ar: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      mainChat: en.sidebar.sections.mainChat,
       sessions: "السجل",
       search: "بحث",
       schedules: "الجداول",
@@ -2455,8 +2450,6 @@ export const ar: TranslationResources = {
       chat: "الدردشة",
       appearance: "مظهر",
       sidebar: "الشريط الجانبي",
-      mainChat: en.settings.sections.mainChat,
-      persona: personaSettingsSectionLocales.ar,
       terminal: "الطرفية",
       browser: "المتصفح",
       editor: "المحرر",

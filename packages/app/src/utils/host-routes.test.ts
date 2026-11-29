@@ -4,12 +4,8 @@ import {
   buildHostRootRoute,
   buildHostWorkspaceOpenRoute,
   buildHostWorkspaceRoute,
-  buildMainChatConversationRoute,
-  buildMainChatHistoryRoute,
-  buildMainChatRoute,
   buildNewWorkspaceRoute,
   buildOpenProjectRoute,
-  buildPersonaRoute,
   resolveKnownHostRoute,
   buildSessionsRoute,
   buildProjectSettingsRoute,
@@ -18,17 +14,13 @@ import {
   decodeWorkspaceIdFromPathSegment,
   encodeFilePathForPathSegment,
   encodeWorkspaceIdForPathSegment,
-  isMainChatPathname,
-  isPersonaPathname,
   isSettingsSectionSlug,
   normalizeHostSectionSlug,
   normalizeProjectSettingsRouteId,
   buildProviderSettingsRoute,
   parseHostAgentRouteFromPathname,
-  parseHostPanelParam,
   parseHostWorkspaceOpenIntentFromPathname,
   parseHostWorkspaceRouteFromPathname,
-  parseMainChatConversationIdFromPathname,
   parseWorkspaceOpenIntent,
   stripHostWorkspaceRouteEchoSearch,
 } from "./host-routes";
@@ -221,34 +213,6 @@ describe("global routes", () => {
     expect(buildSessionsRoute()).toBe("/sessions");
   });
 
-  it("builds and parses /main route family helpers", () => {
-    expect(buildMainChatRoute()).toBe("/main");
-    expect(buildMainChatRoute("srv_imac")).toBe("/main?serverId=srv_imac");
-    expect(buildMainChatRoute("   ")).toBe("/main");
-    expect(buildMainChatHistoryRoute()).toBe("/main/history");
-    expect(buildMainChatHistoryRoute("srv_imac")).toBe("/main/history?serverId=srv_imac");
-    expect(buildMainChatConversationRoute("srv_1:conv/42")).toBe("/main/c/srv_1%3Aconv%2F42");
-    expect(buildMainChatConversationRoute("conv_1", "srv_imac")).toBe(
-      "/main/c/conv_1?serverId=srv_imac",
-    );
-    expect(() => buildMainChatConversationRoute("   ")).toThrow();
-
-    expect(isMainChatPathname("/main")).toBe(true);
-    expect(isMainChatPathname("/main/")).toBe(true);
-    expect(isMainChatPathname("/main/history")).toBe(true);
-    expect(isMainChatPathname("/main/c/abc?foo=1#bar")).toBe(true);
-    expect(isMainChatPathname("/main-other")).toBe(false);
-    expect(isMainChatPathname("/h/local/workspace/ws-1")).toBe(false);
-    expect(isMainChatPathname(null)).toBe(false);
-
-    expect(parseMainChatConversationIdFromPathname("/main/c/srv_1%3Aconv%2F42")).toBe(
-      "srv_1:conv/42",
-    );
-    expect(parseMainChatConversationIdFromPathname("/main/c/dir-1?tab=1")).toBe("dir-1");
-    expect(parseMainChatConversationIdFromPathname("/main")).toBeNull();
-    expect(parseMainChatConversationIdFromPathname("/main/history")).toBeNull();
-  });
-
   it("buildNewWorkspaceRoute returns the all-host New Workspace route", () => {
     expect(buildNewWorkspaceRoute()).toBe("/new");
   });
@@ -299,40 +263,12 @@ describe("host settings section slugs", () => {
 });
 
 describe("settings section slugs", () => {
-  it("includes desktop notification and persona settings", () => {
+  it("includes desktop notification settings", () => {
     expect(isSettingsSectionSlug("notifications")).toBe(true);
-    expect(isSettingsSectionSlug("persona")).toBe(true);
   });
 
   it("no longer treats daemon as a valid app-level settings section", () => {
     expect(isSettingsSectionSlug("daemon")).toBe(false);
-  });
-});
-
-describe("persona routes and ?panel=diff", () => {
-  it("builds and matches /persona pathname", () => {
-    expect(buildPersonaRoute()).toBe("/persona");
-    expect(isPersonaPathname("/persona")).toBe(true);
-    expect(isPersonaPathname("/persona/")).toBe(true);
-    expect(isPersonaPathname("/persona?foo=1")).toBe(true);
-    expect(isPersonaPathname("/persona/sub")).toBe(false);
-    expect(isPersonaPathname("/settings/persona")).toBe(false);
-    expect(isPersonaPathname(null)).toBe(false);
-  });
-
-  it("parses ?panel=diff and appends it to agent detail routes", () => {
-    expect(parseHostPanelParam("diff")).toBe("diff");
-    expect(parseHostPanelParam(" DIFF ")).toBe("diff");
-    expect(parseHostPanelParam(["diff", "other"])).toBe("diff");
-    expect(parseHostPanelParam("unknown")).toBeNull();
-    expect(parseHostPanelParam(undefined)).toBeNull();
-
-    expect(buildHostAgentDetailRoute("srv_1", "ag_1", undefined, { panel: "diff" })).toBe(
-      "/h/srv_1/agent/ag_1?panel=diff",
-    );
-    expect(
-      buildHostAgentDetailRoute("srv_1", "ag_1", "wks_0123456789abcdef", { panel: "diff" }),
-    ).toBe("/h/srv_1/workspace/wks_0123456789abcdef?open=agent%3Aag_1&panel=diff");
   });
 });
 

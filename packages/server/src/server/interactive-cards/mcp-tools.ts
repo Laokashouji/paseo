@@ -63,7 +63,6 @@ function isBackgroundOrQuietSubagent(
 ): boolean {
   if (!agent) return false;
   if (agent.background === true) return true;
-  if (agent.labels?.["main-chat.quiet"] === "true") return true;
   if (agent.labels?.["paseo.background"] === "true") return true;
   return false;
 }

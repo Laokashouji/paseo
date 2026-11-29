@@ -1,14 +1,10 @@
 import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-locales";
-import { personaEmbedLocales, personaSettingsSectionLocales } from "./persona-embed-locales";
 import { en, type TranslationResources } from "./en";
-import { mergeMainChatStyleLocale } from "./main-chat-style-locales";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
 
 export const es: TranslationResources = {
   chatQuotes: chatQuotesLocales.es,
-  personaEmbed: personaEmbedLocales.es,
-  mainChat: mergeMainChatStyleLocale(en.mainChat, "es"),
   interactiveCards: interactiveCardsI18n.es,
   pluginCombobox: {
     searching: "Buscando…",
@@ -1354,7 +1350,6 @@ export const es: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      mainChat: en.sidebar.sections.mainChat,
       sessions: "Historial",
       search: "Buscar",
       schedules: "Horarios",
@@ -2470,8 +2465,6 @@ export const es: TranslationResources = {
       chat: "Chat",
       appearance: "Apariencia",
       sidebar: "Barra lateral",
-      mainChat: en.settings.sections.mainChat,
-      persona: personaSettingsSectionLocales.es,
       terminal: "Terminal",
       browser: "Navegador",
       editor: "Editor",

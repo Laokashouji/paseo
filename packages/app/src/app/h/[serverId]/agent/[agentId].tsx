@@ -1,4 +1,3 @@
-import { getManagedConversationId, isMainChatAgent } from "@getpaseo/protocol/main-chat";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
@@ -10,15 +9,7 @@ import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import { useWorkspaceLayoutStoreHydrated } from "@/stores/workspace-layout-store";
 import { useSessionStore } from "@/stores/session-store";
 import { getHostRuntimeStore, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { useAppSettings } from "@/hooks/use-settings";
-import {
-  buildHostRootRoute,
-  buildMainChatConversationRoute,
-  buildMainChatRoute,
-  buildSettingsHostRoute,
-  parseHostPanelParam,
-} from "@/utils/host-routes";
+import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
 import { toErrorMessage } from "@/utils/error-messages";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 
@@ -30,83 +21,49 @@ export default function HostAgentReadyRoute() {
   );
 }
 
-function resolveHostAgentNavigationKey(
-  resolvedIsMainChat: boolean,
-  serverId: string,
-  resolution: ReturnType<typeof resolveAgentRoute>,
-): string | null {
-  if (resolvedIsMainChat) {
-    return `main-chat:${serverId}`;
-  }
-  if (resolution.kind === "invalid") {
-    return "invalid";
-  }
-  if (resolution.kind === "resolved") {
-    return `workspace:${resolution.workspaceId}`;
-  }
-  if (resolution.kind === "notFound") {
-    return "not-found";
-  }
-  return null;
-}
-
-function useHostAgentRouteLookup(input: {
-  serverId: string;
-  agentId: string;
-  client: ReturnType<typeof useHostRuntimeSnapshot> extends infer T
-    ? T extends { client: infer C }
-      ? C | null
-      : null
-    : null;
-  clientGeneration: number;
-  connectionStatus: string;
-  agentWorkspaceId: string | null;
-  cachedAgentIsMainChat: boolean;
-}) {
-  const {
-    serverId,
-    agentId,
-    client,
-    clientGeneration,
-    connectionStatus,
-    agentWorkspaceId,
-    cachedAgentIsMainChat,
-  } = input;
-
+function HostAgentReadyRouteContent() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{
+    serverId?: string;
+    agentId?: string;
+  }>();
+  const handledNavigationRef = useRef<string | null>(null);
+  const serverId = typeof params.serverId === "string" ? params.serverId : "";
+  const agentId = typeof params.agentId === "string" ? params.agentId : "";
+  const hosts = useHosts();
+  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
+  const client = runtimeSnapshot?.client ?? null;
+  const connectionStatus = runtimeSnapshot?.connectionStatus ?? "connecting";
+  const hostName = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const agentWorkspaceId = useSessionStore((state) => {
+    if (!serverId || !agentId) {
+      return null;
+    }
+    return state.sessions[serverId]?.agents?.get(agentId)?.workspaceId ?? null;
+  });
   useEffect(() => {
-    if (!serverId || !agentId || agentWorkspaceId || cachedAgentIsMainChat) return;
+    if (!serverId || !agentId || agentWorkspaceId) return;
     void getHostRuntimeStore()
       .prepareAgentRoute(serverId, agentId)
       .catch(() => undefined);
-  }, [agentId, agentWorkspaceId, cachedAgentIsMainChat, serverId]);
-
+  }, [agentId, agentWorkspaceId, serverId]);
   const shouldLookupAgent = Boolean(
-    serverId &&
-    agentId &&
-    client &&
-    connectionStatus === "online" &&
-    !agentWorkspaceId &&
-    !cachedAgentIsMainChat,
+    serverId && agentId && client && connectionStatus === "online" && !agentWorkspaceId,
   );
   const lookupQuery = useFetchQuery({
-    queryKey: ["agentRouteResolution", serverId, agentId, clientGeneration],
+    queryKey: ["agentRouteResolution", serverId, agentId, runtimeSnapshot?.clientGeneration ?? 0],
     queryFn: async () => {
       if (!client) {
         throw new Error("Target host client is unavailable");
       }
       const result = await client.fetchAgent({ agentId });
-      return {
-        workspaceId: result?.agent?.workspaceId ?? null,
-        isMainChat: isMainChatAgent(result?.agent),
-        labels: result?.agent?.labels,
-      };
+      return result?.agent?.workspaceId ?? null;
     },
     enabled: shouldLookupAgent,
     retry: false,
     dataShape: "value",
     staleTimeMs: 0,
   });
-
   const lookup = useMemo<AgentRouteLookup>(() => {
     if (!shouldLookupAgent) {
       return { kind: "idle" };
@@ -118,7 +75,7 @@ function useHostAgentRouteLookup(input: {
       return { kind: "failed", error: toErrorMessage(lookupQuery.error) };
     }
     if (lookupQuery.isSuccess) {
-      return { kind: "found", workspaceId: lookupQuery.data?.workspaceId ?? null };
+      return { kind: "found", workspaceId: lookupQuery.data };
     }
     return { kind: "fetching" };
   }, [
@@ -129,63 +86,6 @@ function useHostAgentRouteLookup(input: {
     lookupQuery.isSuccess,
     shouldLookupAgent,
   ]);
-
-  return {
-    lookup,
-    labels: lookupQuery.data?.labels,
-    resolvedIsMainChat: cachedAgentIsMainChat || lookupQuery.data?.isMainChat === true,
-    refetch: lookupQuery.refetch,
-  };
-}
-
-function HostAgentReadyRouteContent() {
-  const router = useRouter();
-  const isCompact = useIsCompactFormFactor();
-  const { settings } = useAppSettings();
-  const params = useLocalSearchParams<{
-    serverId?: string;
-    agentId?: string;
-    panel?: string | string[];
-  }>();
-  const handledNavigationRef = useRef<string | null>(null);
-  const serverId = typeof params.serverId === "string" ? params.serverId : "";
-  const agentId = typeof params.agentId === "string" ? params.agentId : "";
-  const panelIntent = parseHostPanelParam(params.panel);
-  const hosts = useHosts();
-  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
-  const client = runtimeSnapshot?.client ?? null;
-  const connectionStatus = runtimeSnapshot?.connectionStatus ?? "connecting";
-  const hostName = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-  const cachedAgentIsMainChat = useSessionStore((state) => {
-    if (!serverId || !agentId) {
-      return false;
-    }
-    const session = state.sessions[serverId];
-    const agent = session?.agents?.get(agentId) ?? session?.agentDetails?.get(agentId);
-    return isMainChatAgent(agent);
-  });
-  const cachedConversationId = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    return getManagedConversationId(
-      (session?.agents.get(agentId) ?? session?.agentDetails.get(agentId))?.labels,
-    );
-  });
-  const agentWorkspaceId = useSessionStore((state) => {
-    if (!serverId || !agentId) {
-      return null;
-    }
-    return state.sessions[serverId]?.agents?.get(agentId)?.workspaceId ?? null;
-  });
-  const { lookup, resolvedIsMainChat, labels, refetch } = useHostAgentRouteLookup({
-    serverId,
-    agentId,
-    client,
-    clientGeneration: runtimeSnapshot?.clientGeneration ?? 0,
-    connectionStatus,
-    agentWorkspaceId,
-    cachedAgentIsMainChat,
-  });
-  const conversationId = cachedConversationId ?? getManagedConversationId(labels);
   const hasHydratedWorkspaces = useHasHydratedWorkspaces(serverId);
   const hasHydratedLayout = useWorkspaceLayoutStoreHydrated();
   useDirectoryDemand(serverId);
@@ -200,62 +100,35 @@ function HostAgentReadyRouteContent() {
   });
 
   useEffect(() => {
-    const baseNavigationKey = conversationId
-      ? buildMainChatConversationRoute(conversationId, serverId)
-      : resolveHostAgentNavigationKey(resolvedIsMainChat, serverId, resolution);
-    const navigationKey =
-      baseNavigationKey && panelIntent
-        ? `${baseNavigationKey}?panel=${panelIntent}`
-        : baseNavigationKey;
+    let navigationKey: string | null = null;
+    if (resolution.kind === "invalid") {
+      navigationKey = "invalid";
+    } else if (resolution.kind === "resolved") {
+      navigationKey = `workspace:${resolution.workspaceId}`;
+    } else if (resolution.kind === "notFound") {
+      navigationKey = "not-found";
+    }
     if (!navigationKey || handledNavigationRef.current === navigationKey) {
       return;
     }
     handledNavigationRef.current = navigationKey;
 
-    if (conversationId) {
-      router.replace(buildMainChatConversationRoute(conversationId, serverId) as Href);
-      return;
-    }
-    if (resolvedIsMainChat) {
-      router.replace(buildMainChatRoute(serverId) as Href);
-      return;
-    }
     if (resolution.kind === "resolved") {
-      navigateToAgent({
-        serverId,
-        agentId,
-        workspaceId: resolution.workspaceId,
-        labels,
-        pin: true,
-        panel: panelIntent,
-        isCompact,
-        openInSidePane: settings.openInSidePane,
-      });
+      navigateToAgent({ serverId, agentId, workspaceId: resolution.workspaceId, pin: true });
       return;
     }
     router.replace(resolution.kind === "invalid" ? ("/" as Href) : buildHostRootRoute(serverId));
-  }, [
-    agentId,
-    conversationId,
-    isCompact,
-    labels,
-    panelIntent,
-    resolution,
-    resolvedIsMainChat,
-    router,
-    serverId,
-    settings.openInSidePane,
-  ]);
+  }, [agentId, resolution, router, serverId]);
 
   const handleRetry = useCallback(() => {
     if (resolution.kind === "lookupError") {
-      void refetch();
+      void lookupQuery.refetch();
       return;
     }
     if (serverId) {
       void getHostRuntimeStore().runProbeCycleNow(serverId);
     }
-  }, [refetch, resolution.kind, serverId]);
+  }, [lookupQuery, resolution.kind, serverId]);
   const handleManageHost = useCallback(() => {
     if (serverId) {
       router.push(buildSettingsHostRoute(serverId));

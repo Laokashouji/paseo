@@ -26,7 +26,6 @@ import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
-import { useIsBuiltInMainChatHiddenByPersona } from "@/persona/use-persona-settings";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 import {
   type ActiveWorkspaceSelection,
@@ -55,7 +54,6 @@ export function useKeyboardShortcuts({
   const pathname = usePathname();
   const router = useRouter();
   const resetModifiers = useKeyboardShortcutsStore((s) => s.resetModifiers);
-  const preferPersonaForMainChatShortcut = useIsBuiltInMainChatHiddenByPersona();
   const { overrides } = useKeyboardShortcutOverrides();
   const bindings = useMemo(() => buildEffectiveBindings(overrides), [overrides]);
   const isMac = getShortcutOs() === "mac";
@@ -179,7 +177,6 @@ export function useKeyboardShortcuts({
           keyboardWorkspaceSelectionRef.current ?? activeWorkspaceSelection,
         commandCenterOpen: store.commandCenterOpen,
         shortcutsDialogOpen: store.shortcutsDialogOpen,
-        preferPersonaForMainChatShortcut,
       },
     );
     const handled = performShortcutAction(shortcutAction, input.captureFocusRestore);

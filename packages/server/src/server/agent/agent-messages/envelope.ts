@@ -1,12 +1,6 @@
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import {
-  MAIN_CHAT_BACKGROUND_COMPACTION_MSG_PREFIX,
-  MainChatBackgroundTurnKindSchema,
-  type MainChatBackgroundTurnKind,
-  type MainChatBackgroundTurnMetadata,
-} from "@getpaseo/protocol/main-chat";
 import type {
   AgentPromptContentBlock,
   AgentPromptInput,
@@ -185,215 +179,24 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
   return projected ? [projected] : [];
 }
 
-const MAIN_CHAT_CONTEXT_PREFIX_RE = /^<paseo-main-context>\n[\s\S]*?\n<\/paseo-main-context>\s*/;
-
-export function wrapMainChatContextBlock(context: string): string {
-  return `<paseo-main-context>\n${context.trim()}\n</paseo-main-context>`;
-}
-
-export function stripMainChatContextBlock(text: string): string {
-  return text.replace(MAIN_CHAT_CONTEXT_PREFIX_RE, "");
-}
-
-const LEGACY_MAIN_CHAT_SYSTEM_PROMPT_MARKERS = [
-  "📋 督办 · 主动巡检唤醒：",
-  "👋 首次就绪简报：",
-  "【系统自动补答提醒】",
-  "【后台空闲预压缩检查点】",
-  "【主对话上下文压缩检查点】",
-] as const;
-
-/**
- * Earlier builds passed `formatSystemNotificationPrompt(...)` through `sendPromptToAgent`,
- * which double-wrapped daemon-generated Main Chat patrol/recovery/compaction prompts inside
- * `kind="user-message"`. Match only strict `<paseo-system>` envelopes carrying one of those
- * exact daemon prefixes so genuine human-pasted envelopes still stay user messages.
- */
-function extractLegacyMainChatSystemEnvelopeBody(text: string): string | null {
-  if (!isSystemInjectedEnvelope(text)) return null;
-  const inner = text.slice("<paseo-system>\n".length, -"\n</paseo-system>".length);
-  const trimmed = inner.trimStart();
-  if (!LEGACY_MAIN_CHAT_SYSTEM_PROMPT_MARKERS.some((marker) => trimmed.startsWith(marker))) {
-    return null;
-  }
-  return inner;
-}
-
-export interface SystemNotificationMetadata {
-  kind?: MainChatBackgroundTurnKind;
-  trigger?: string | null;
-  label?: string | null;
-  activityId?: string | null;
-  quiet?: boolean;
-}
-
-const ATTRIBUTED_BACKGROUND_ENVELOPE_PATTERN =
-  /^<paseo-system\s+kind="main-chat-background"((?:\s+[a-z-]+="[^"<>]*")*)>\n([\s\S]*)\n<\/paseo-system>$/;
-
-function inferMainChatBackgroundMetaFromBody(body: string): MainChatBackgroundTurnMetadata | null {
-  const trimmed = body.trimStart();
-  if (trimmed.startsWith("📋 督办 · 主动巡检唤醒：")) {
-    const isSupervision = trimmed.includes("后台督办");
-    return {
-      foldable: true,
-      kind: isSupervision ? "supervision" : "patrol",
-    };
-  }
-  if (trimmed.startsWith("👋 首次就绪简报：")) {
-    return { foldable: true, kind: "briefing" };
-  }
-  if (trimmed.startsWith("【系统自动补答提醒】")) {
-    return { foldable: true, kind: "recovery" };
-  }
-  if (
-    trimmed.startsWith("【后台空闲预压缩检查点】") ||
-    trimmed.startsWith("【主对话上下文压缩检查点】")
-  ) {
-    return { foldable: true, kind: "compaction" };
-  }
-  if (trimmed.startsWith("📣 方向进展汇报") || trimmed.startsWith("【方向进度汇报】")) {
-    return { foldable: true, kind: "relay" };
-  }
-  if (trimmed.startsWith("⏰ 例行任务") || trimmed.startsWith("Schedule ")) {
-    return { foldable: true, kind: "routine" };
-  }
-  return null;
-}
-
-function buildBackgroundCompactionMetaFromMessageId(
-  messageId: string | undefined,
-  text: string,
-): MainChatBackgroundTurnMetadata | null {
-  if (!messageId || !messageId.startsWith(MAIN_CHAT_BACKGROUND_COMPACTION_MSG_PREFIX)) {
-    return null;
-  }
-  const rest = messageId.slice(MAIN_CHAT_BACKGROUND_COMPACTION_MSG_PREFIX.length);
-  const trigger = rest.startsWith("idle_precompact") ? "idle_precompact" : "manual";
-  const trimmed = text.replace(/\s+/g, " ").trim();
-  let label = "上下文压缩 · 原生 /compact";
-  if (trigger === "idle_precompact") {
-    label = "空闲自动压缩 · 原生 /compact";
-  } else if (trimmed.length > "/compact".length) {
-    label = `上下文压缩 · ${trimmed.slice(0, 48)}`;
-  }
-  return {
-    foldable: true,
-    kind: "compaction",
-    trigger,
-    label,
-    quiet: true,
-  };
-}
-
-function parseBooleanAttribute(raw: string | undefined): boolean | undefined {
-  if (raw === "true") return true;
-  if (raw === "false") return false;
-  return undefined;
-}
-
-function parseAttributedBackgroundEnvelope(
-  text: string,
-): { body: string; backgroundMeta: MainChatBackgroundTurnMetadata } | null {
-  const match = ATTRIBUTED_BACKGROUND_ENVELOPE_PATTERN.exec(text);
-  if (!match) return null;
-  const attributes = new Map<string, string>();
-  for (const attr of match[1].matchAll(/\s+([a-z-]+)="([^"<>]*)"/g)) {
-    const value = unescapeXml(attr[2]);
-    if (value === null || attributes.has(attr[1])) return null;
-    attributes.set(attr[1], value);
-  }
-  const parsedKind = MainChatBackgroundTurnKindSchema.safeParse(attributes.get("bg-kind"));
-  const kind: MainChatBackgroundTurnKind = parsedKind.success ? parsedKind.data : "system";
-  const trigger = attributes.get("trigger") ?? null;
-  const label = attributes.get("label") ?? null;
-  const activityId = attributes.get("activity-id") ?? null;
-  const quiet = parseBooleanAttribute(attributes.get("quiet"));
-  return {
-    body: match[2],
-    backgroundMeta: {
-      foldable: true,
-      kind,
-      ...(trigger ? { trigger } : {}),
-      ...(label ? { label } : {}),
-      ...(activityId ? { activityId } : {}),
-      ...(quiet !== undefined ? { quiet } : {}),
-    },
-  };
-}
-
-function projectSystemNotificationToolCall(
-  envelopeText: string,
-  body: string,
-  explicitBackgroundMeta?: MainChatBackgroundTurnMetadata | null,
-): AgentTimelineItem {
-  const backgroundMeta = explicitBackgroundMeta ?? inferMainChatBackgroundMetaFromBody(body);
-  return {
-    type: "tool_call",
-    callId: `paseo-system:${createHash("sha256").update(envelopeText).digest("hex")}`,
-    name: "heartbeat",
-    status: "completed",
-    error: null,
-    detail: { type: "plain_text", text: body, icon: "sparkles" },
-    ...(backgroundMeta ? { metadata: { mainChatBackground: backgroundMeta } } : {}),
-  };
-}
-
 function projectAgentMessage(item: AgentTimelineItem): AgentTimelineItem | null {
   if (item.type !== "user_message") return item;
-  const cleanedText = stripMainChatContextBlock(item.text);
-  const bgCompactionMeta = buildBackgroundCompactionMetaFromMessageId(
-    item.clientMessageId,
-    cleanedText,
-  );
-  if (bgCompactionMeta) {
-    return projectSystemNotificationToolCall(
-      `${item.clientMessageId}:${cleanedText}`,
-      cleanedText,
-      bgCompactionMeta,
-    );
-  }
-  const message = parseAgentMessage(cleanedText);
+  const message = parseAgentMessage(item.text);
   if (!message) {
-    const attributed = parseAttributedBackgroundEnvelope(cleanedText);
-    if (attributed) {
-      return projectSystemNotificationToolCall(
-        cleanedText,
-        attributed.body,
-        attributed.backgroundMeta,
-      );
-    }
-    if (!isSystemInjectedEnvelope(cleanedText)) {
-      return cleanedText === item.text ? item : { ...item, text: cleanedText };
-    }
+    if (!isSystemInjectedEnvelope(item.text)) return item;
     // Schedule bodies include the run ID, keeping identity stable across replay.
-    const text = cleanedText.slice("<paseo-system>\n".length, -"\n</paseo-system>".length);
-    return projectSystemNotificationToolCall(cleanedText, text);
+    const text = item.text.slice("<paseo-system>\n".length, -"\n</paseo-system>".length);
+    return {
+      type: "tool_call",
+      callId: `paseo-system:${createHash("sha256").update(item.text).digest("hex")}`,
+      name: "heartbeat",
+      status: "completed",
+      error: null,
+      detail: { type: "plain_text", text, icon: "sparkles" },
+    };
   }
   const { source } = message;
   if (!source) {
-    const wrappedBgCompactionMeta = buildBackgroundCompactionMetaFromMessageId(
-      message.id,
-      message.text,
-    );
-    if (wrappedBgCompactionMeta) {
-      return projectSystemNotificationToolCall(
-        `${message.id}:${message.text}`,
-        message.text,
-        wrappedBgCompactionMeta,
-      );
-    }
-    const attributedLegacy = parseAttributedBackgroundEnvelope(message.text);
-    if (attributedLegacy) {
-      return projectSystemNotificationToolCall(
-        message.text,
-        attributedLegacy.body,
-        attributedLegacy.backgroundMeta,
-      );
-    }
-    const legacySystemBody = extractLegacyMainChatSystemEnvelopeBody(message.text);
-    if (legacySystemBody !== null) {
-      return projectSystemNotificationToolCall(message.text, legacySystemBody);
-    }
     return { ...item, text: message.text, clientMessageId: message.id };
   }
   if (source.kind === "change-request-update") {
@@ -406,15 +209,6 @@ function projectAgentMessage(item: AgentTimelineItem): AgentTimelineItem | null 
       detail: { type: "plain_text", text: message.text },
     };
   }
-  const relayMeta: MainChatBackgroundTurnMetadata | null =
-    source.kind === "agent-notification"
-      ? {
-          foldable: true,
-          kind: "relay",
-          trigger: `agent_notification:${source.event}`,
-          label: source.title?.trim() || source.agentId,
-        }
-      : null;
   return {
     type: "tool_call",
     callId: `paseo-agent-message:${message.id}`,
@@ -434,44 +228,20 @@ function projectAgentMessage(item: AgentTimelineItem): AgentTimelineItem | null 
     status: "completed",
     error: null,
     detail: { type: "plain_text", text: message.text, icon: "bot" },
-    ...(relayMeta ? { metadata: { mainChatBackground: relayMeta } } : {}),
   };
 }
 
 /**
  * Wrap a body in <paseo-system>…</paseo-system> so the receiving agent
  * recognizes the prompt as system-injected context — not a user turn.
- * Used by schedule fires and Main Chat background supervision/patrol/relay turns;
- * agent messages use the versioned envelope.
+ * Used by schedule fires; agent messages use the versioned envelope.
  */
-export function formatSystemNotificationPrompt(
-  reason: string,
-  meta?: SystemNotificationMetadata,
-): string {
-  if (!meta) {
-    return `<paseo-system>\n${reason}\n</paseo-system>`;
-  }
-  const attrs: string[] = ['kind="main-chat-background"'];
-  if (meta.kind) {
-    attrs.push(`bg-kind="${escapeXml(meta.kind)}"`);
-  }
-  if (meta.trigger?.trim()) {
-    attrs.push(`trigger="${escapeXml(meta.trigger.trim().slice(0, 80))}"`);
-  }
-  if (meta.label?.trim()) {
-    attrs.push(`label="${escapeXml(meta.label.replace(/\s+/g, " ").trim().slice(0, 120))}"`);
-  }
-  if (meta.activityId?.trim()) {
-    attrs.push(`activity-id="${escapeXml(meta.activityId.trim().slice(0, 80))}"`);
-  }
-  if (typeof meta.quiet === "boolean") {
-    attrs.push(`quiet="${meta.quiet ? "true" : "false"}"`);
-  }
-  return `<paseo-system ${attrs.join(" ")}>\n${reason}\n</paseo-system>`;
+export function formatSystemNotificationPrompt(reason: string): string {
+  return `<paseo-system>\n${reason}\n</paseo-system>`;
 }
 
 const SYSTEM_ENVELOPE_PATTERN = /^<paseo-system>\n[\s\S]*\n<\/paseo-system>$/;
 
 export function isSystemInjectedEnvelope(text: string): boolean {
-  return SYSTEM_ENVELOPE_PATTERN.test(text) || ATTRIBUTED_BACKGROUND_ENVELOPE_PATTERN.test(text);
+  return SYSTEM_ENVELOPE_PATTERN.test(text);
 }

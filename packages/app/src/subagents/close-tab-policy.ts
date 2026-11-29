@@ -3,9 +3,9 @@ import type { Agent } from "@/stores/session-store";
 export type CloseAgentTabPolicy = { kind: "archive-on-close" } | { kind: "layout-only" };
 
 export function resolveCloseAgentTabPolicy(
-  agent: (Pick<Agent, "parentAgentId"> & { labels?: Agent["labels"] }) | null | undefined,
+  agent: Pick<Agent, "parentAgentId"> | null | undefined,
 ): CloseAgentTabPolicy {
-  if (agent?.parentAgentId || agent?.labels?.["paseo.role"] === "main") {
+  if (agent?.parentAgentId) {
     return { kind: "layout-only" };
   }
 

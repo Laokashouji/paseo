@@ -1,5 +1,4 @@
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
-import type { MainChatBackgroundTurnKind } from "@getpaseo/protocol/main-chat";
 import type {
   AgentProvider,
   AgentTimelineItem,
@@ -844,13 +843,6 @@ export interface TurnSummaryItem {
   hostId: string;
   expanded: boolean;
   tools: OverviewSummary;
-  /** `"background"` marks a system-injected Main Chat background turn collapsed to a single row. */
-  variant?: "default" | "background";
-  backgroundMeta?: {
-    label: string | null;
-    running: boolean;
-    kind?: MainChatBackgroundTurnKind;
-  };
 }
 
 export interface TodoEntry {

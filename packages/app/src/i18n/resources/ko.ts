@@ -1,14 +1,10 @@
 import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-locales";
-import { personaEmbedLocales, personaSettingsSectionLocales } from "./persona-embed-locales";
 import { en, type TranslationResources } from "./en";
-import { mergeMainChatStyleLocale } from "./main-chat-style-locales";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
 
 export const ko: TranslationResources = {
   chatQuotes: chatQuotesLocales.ko,
-  personaEmbed: personaEmbedLocales.ko,
-  mainChat: mergeMainChatStyleLocale(en.mainChat, "ko"),
   interactiveCards: interactiveCardsI18n.ko,
   pluginCombobox: {
     searching: "검색 중…",
@@ -1325,7 +1321,6 @@ export const ko: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      mainChat: en.sidebar.sections.mainChat,
       sessions: "기록",
       search: "검색",
       schedules: "일정",
@@ -2431,8 +2426,6 @@ export const ko: TranslationResources = {
       chat: "채팅",
       appearance: "모양",
       sidebar: "사이드바",
-      mainChat: en.settings.sections.mainChat,
-      persona: personaSettingsSectionLocales.ko,
       terminal: "터미널",
       browser: "브라우저",
       editor: "편집기",

@@ -2,16 +2,11 @@ import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { renderInteractiveToolCard } from "@/interactive-cards/live-card";
 import { useAgentInteractiveCardsSync } from "@/interactive-cards/store";
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
-import { ChildPermissionWrapper } from "@/main-chat/child-permission-wrapper";
-import { renderMainChatInlineToolCard } from "@/main-chat/stream-card";
-import { useMainChatSettingsStore } from "@/main-chat/settings-store";
-import { isMainChatConversationAgent, isMainChatAgent } from "@getpaseo/protocol/main-chat";
 import {
   MessageSelectionPopoverSurface,
   useChatQuoteStore,
   type SelectionQuotePayload,
 } from "@/chat-quotes";
-import { usePaneHost } from "@/panels/pane-context";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
@@ -165,43 +160,15 @@ function BottomOverlayInset({ height }: { height: number }) {
 function renderPendingPermissionsNode(input: {
   pendingPermissions: PendingPermission[];
   client: DaemonClient | null;
-  agentId: string;
-  serverId: string;
 }): ReactNode {
   if (input.pendingPermissions.length === 0) {
     return null;
   }
-  const session = useSessionStore.getState().sessions[input.serverId];
   return (
     <View style={stylesheet.permissionsContainer}>
-      {input.pendingPermissions.map((permission) => {
-        const card = (
-          <PermissionRequestCard
-            key={permission.key}
-            permission={permission}
-            client={input.client}
-          />
-        );
-        if (permission.agentId === input.agentId) {
-          return card;
-        }
-        const sourceAgent =
-          session?.agents.get(permission.agentId) ?? session?.agentDetails.get(permission.agentId);
-        return (
-          <ChildPermissionWrapper
-            key={permission.key}
-            serverId={input.serverId}
-            mainAgentId={input.agentId}
-            permission={permission}
-            client={input.client}
-            sourceAgentId={permission.agentId}
-            sourceAgentTitle={sourceAgent?.title?.trim() || permission.agentId}
-            sourceAgentCwd={sourceAgent?.cwd ?? null}
-          >
-            {card}
-          </ChildPermissionWrapper>
-        );
-      })}
+      {input.pendingPermissions.map((permission) => (
+        <PermissionRequestCard key={permission.key} permission={permission} client={input.client} />
+      ))}
     </View>
   );
 }
@@ -388,25 +355,9 @@ function ScrollToBottomButton({
   );
 }
 
-function useStreamQuoteAndMainChatContext(input: {
-  serverId: string;
-  agentId: string;
-  workspaceId?: string;
-  readOnly: boolean;
-}) {
-  const { serverId, agentId, workspaceId, readOnly } = input;
-  const paneHost = usePaneHost();
-  const isMainChatContext = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    const current = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    return isMainChatAgent(current);
-  });
-  const hideForkForConversation = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    const current = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    return current ? isMainChatConversationAgent(current) : paneHost === "main" && !workspaceId;
-  });
-  const hideForkActions = readOnly || hideForkForConversation;
+function useStreamQuoteContext(input: { serverId: string; agentId: string; readOnly: boolean }) {
+  const { serverId, agentId, readOnly } = input;
+  const hideForkActions = readOnly;
   const quoteDraftKey = useMemo(
     () => buildDraftStoreKey({ serverId, agentId }),
     [agentId, serverId],
@@ -449,7 +400,6 @@ function useStreamQuoteAndMainChatContext(input: {
     });
   });
   return {
-    isMainChatContext,
     hideForkActions,
     handleQuoteUserMessage,
     handleQuoteAssistantTurn,
@@ -665,21 +615,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const isTurnActive = effectiveTurnPresentation.isActive;
     const presentStream = useMemo(() => createStreamPresentation(), []);
     const {
-      isMainChatContext,
       hideForkActions,
       handleQuoteUserMessage,
       handleQuoteAssistantTurn,
       handleCommentSelection,
       handleQuoteSelection,
-    } = useStreamQuoteAndMainChatContext({
+    } = useStreamQuoteContext({
       serverId: resolvedServerId,
       agentId,
-      workspaceId: context.workspaceId,
       readOnly,
     });
-    const mainBackgroundFolded = useMainChatSettingsStore(
-      (state) => state.settingsByServerId[resolvedServerId]?.mainBackgroundFolded !== false,
-    );
     const presentation = useMemo(
       () =>
         presentStream({
@@ -691,7 +636,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           expandedTurnHostIds,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
-          collapseBackgroundTurns: isMainChatContext && mainBackgroundFolded,
         }),
       [
         presentStream,
@@ -703,8 +647,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         expandedTurnHostIds,
         isTurnActive,
         effectiveTurnPresentation.turnId,
-        isMainChatContext,
-        mainBackgroundFolded,
       ],
     );
     const {
@@ -1001,17 +943,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             );
           }
 
-          const mainChatCard = renderMainChatInlineToolCard({
-            serverId: resolvedServerId,
-            agentId,
-            toolName: data.name,
-            toolStatus: data.status,
-            toolInput: data.detail.type === "unknown" ? data.detail.input : null,
-            toolOutput: data.detail.type === "unknown" ? data.detail.output : null,
-            error: data.error,
-          });
-          if (mainChatCard) return mainChatCard;
-
           const interactiveLiveCard = renderInteractiveToolCard({
             serverId: resolvedServerId,
             agentId,
@@ -1048,16 +979,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         }
 
         const data = payload.data;
-        const legacyMainChatCard = renderMainChatInlineToolCard({
-          serverId: resolvedServerId,
-          agentId,
-          toolName: data.toolName,
-          toolStatus: data.status,
-          toolInput: data.arguments,
-          toolOutput: data.result,
-          error: data.error,
-        });
-        if (legacyMainChatCard) return legacyMainChatCard;
         const legacyInteractiveCard = renderInteractiveToolCard({
           serverId: resolvedServerId,
           agentId,
@@ -1254,10 +1175,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderPendingPermissionsNode({
           pendingPermissions: pendingPermissionItems,
           client,
-          agentId,
-          serverId: resolvedServerId,
         }),
-      [agentId, client, pendingPermissionItems, resolvedServerId],
+      [client, pendingPermissionItems],
     );
     const turnFooterNode = useMemo(
       () =>

@@ -1,14 +1,10 @@
 import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-locales";
-import { personaEmbedLocales, personaSettingsSectionLocales } from "./persona-embed-locales";
 import { en, type TranslationResources } from "./en";
-import { mergeMainChatStyleLocale } from "./main-chat-style-locales";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
 
 export const ja: TranslationResources = {
   chatQuotes: chatQuotesLocales.ja,
-  personaEmbed: personaEmbedLocales.ja,
-  mainChat: mergeMainChatStyleLocale(en.mainChat, "ja"),
   interactiveCards: interactiveCardsI18n.ja,
   pluginCombobox: {
     searching: "検索中…",
@@ -1332,7 +1328,6 @@ export const ja: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      mainChat: en.sidebar.sections.mainChat,
       sessions: "履歴",
       search: "検索",
       schedules: "スケジュール",
@@ -2443,8 +2438,6 @@ export const ja: TranslationResources = {
       chat: "チャット",
       appearance: "外観",
       sidebar: "サイドバー",
-      mainChat: en.settings.sections.mainChat,
-      persona: personaSettingsSectionLocales.ja,
       terminal: "ターミナル",
       browser: "ブラウザ",
       editor: "エディター",

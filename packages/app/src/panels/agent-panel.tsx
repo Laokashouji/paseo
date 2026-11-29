@@ -29,10 +29,6 @@ import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RetainedChatContent } from "./retained-chat-content";
 import { Composer } from "@/composer";
-import { isMainChatAgent } from "@getpaseo/protocol/main-chat";
-import { MainChatActionBar, MainChatActionBarDrawerOverlay } from "@/main-chat/action-bar";
-import { useMainChatComposerToolbar } from "@/main-chat/composer-enhancements";
-import { MainChatRouteBanner, useMainChatDirectRoute } from "@/main-chat/route-banner";
 import { AgentCommandsProvider } from "@/agent-commands";
 import {
   useComposerEditingSession,
@@ -107,7 +103,6 @@ import {
   useSideQuestionStore,
   type SideQuestionTurnEntry,
 } from "@/side-questions";
-import { selectMainChatPendingPermissions } from "@/main-chat/selectors";
 import { OverlayDismissalScope } from "@/components/ui/overlay-dismissal";
 import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -1329,7 +1324,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             parentAgentId={parentPillAgentId}
             toast={toastApi}
           />
-          <MainChatActionBarDrawerOverlay serverId={serverId} agentId={agentId} />
         </>
       ) : null}
     </View>
@@ -1551,10 +1545,17 @@ const AgentStreamSection = memo(function AgentStreamSection({
       if (!agentId) {
         return EMPTY_PENDING_PERMISSION_LIST;
       }
-      const items = selectMainChatPendingPermissions(state, serverId, agentId);
-      return items.length > 0
-        ? items.map((item) => item.permission)
-        : EMPTY_PENDING_PERMISSION_LIST;
+      const allPendingPermissions = state.sessions[serverId]?.pendingPermissions;
+      if (!allPendingPermissions) {
+        return EMPTY_PENDING_PERMISSION_LIST;
+      }
+      const filtered: PendingPermission[] = [];
+      for (const permission of allPendingPermissions.values()) {
+        if (permission.agentId === agentId) {
+          filtered.push(permission);
+        }
+      }
+      return filtered.length > 0 ? filtered : EMPTY_PENDING_PERMISSION_LIST;
     },
     shallow,
   );
@@ -1807,11 +1808,6 @@ function ActiveAgentComposer({
         return;
       }
 
-      if (isMainChatAgent(agent)) {
-        toast.show(t("mainChat.cannotArchive"), { variant: "info" });
-        return;
-      }
-
       const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
       if (workspaceKey) {
         unpinWorkspaceAgent(workspaceKey, agentId);
@@ -1840,28 +1836,13 @@ function ActiveAgentComposer({
       serverId,
       t,
       tabId,
-      toast,
       unpinWorkspaceAgent,
       workspaceId,
     ],
   );
 
-  const mainChatDirectRoute = useMainChatDirectRoute({ serverId, agentId });
-  const showMainChatComposerEnhancements = paneContext.showMainChatComposerEnhancements === true;
-  const mainChatComposerToolbar = useMainChatComposerToolbar({
-    serverId,
-    agentId,
-    enabled: showMainChatComposerEnhancements,
-  });
-
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
-      <MainChatActionBar serverId={serverId} agentId={agentId} drawerMode="external" />
-      {mainChatComposerToolbar.overlay}
-      <MainChatRouteBanner
-        target={mainChatDirectRoute.target}
-        onClear={mainChatDirectRoute.clearTarget}
-      />
       <Composer
         agentId={agentId}
         serverId={serverId}
@@ -1875,7 +1856,6 @@ function ActiveAgentComposer({
         attachmentScopeKeys={attachmentScopeKeys}
         onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
         onChangeAttachments={agentInputDraft.setAttachments}
-        extraAttachmentMenuItems={mainChatComposerToolbar.extraAttachmentMenuItems}
         cwd={cwd}
         clearDraft={agentInputDraft.clear}
         editingSession={editingSession}
@@ -1886,7 +1866,6 @@ function ActiveAgentComposer({
         onAttentionPromptSend={onAttentionPromptSend}
         onComposerHeightChange={onComposerHeightChange}
         onMessageSent={onMessageSent}
-        onSubmitMessage={mainChatDirectRoute.onSubmitMessage}
         onClientSlashCommand={handleClientSlashCommand}
         isCompactLayout={isCompactComposerLayout}
       />

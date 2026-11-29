@@ -233,20 +233,18 @@ export function SidebarStatusWorkspaceList({
           {pinnedCollapsed ? null : (
             <>
               {leadingPinnedWorkspace ? renderPinnedWorkspaceRow(leadingPinnedWorkspace) : null}
-              {visiblePinnedWorkspaces.length > 0 ? (
-                <DraggableList
-                  testID="sidebar-pinned-list"
-                  data={visiblePinnedWorkspaces}
-                  keyExtractor={statusWorkspaceKeyExtractor}
-                  renderItem={renderPinnedWorkspace}
-                  onDragEnd={onPinnedWorkspaceReorder}
-                  scrollEnabled={false}
-                  useDragHandle
-                  nestable={platformIsNative}
-                  simultaneousGestureRef={parentGestureRef}
-                  gestureHostPresented={dragGestureHostActive}
-                />
-              ) : null}
+              <DraggableList
+                testID="sidebar-pinned-list"
+                data={visiblePinnedWorkspaces}
+                keyExtractor={statusWorkspaceKeyExtractor}
+                renderItem={renderPinnedWorkspace}
+                onDragEnd={onPinnedWorkspaceReorder}
+                scrollEnabled={false}
+                useDragHandle
+                nestable={platformIsNative}
+                simultaneousGestureRef={parentGestureRef}
+                gestureHostPresented={dragGestureHostActive}
+              />
               {canTogglePinnedWorkspaces ? (
                 <SidebarGroupToggleRow
                   expanded={pinnedWorkspacesExpanded}

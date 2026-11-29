@@ -13,8 +13,6 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import { buildProjects, type ProjectHost, type ProjectSummary } from "@/utils/projects";
-import { isMainChatWorkspaceDirectory } from "@getpaseo/protocol/main-chat";
-import { isMainChatDedicatedWorkspace } from "@/main-chat/selectors";
 
 export interface ProjectHostError {
   serverId: string;
@@ -85,26 +83,11 @@ function selectProjectHostReplicas(
   return (state) =>
     hosts.map((host) => {
       const session = state.sessions[host.serverId];
-      const allWorkspaces = Array.from(session?.workspaces.values() ?? []);
-      const hiddenProjectIds = new Set<string>();
-      const visibleWorkspaces = allWorkspaces.filter((workspace) => {
-        if (isMainChatDedicatedWorkspace(workspace, session?.agents)) {
-          hiddenProjectIds.add(workspace.projectId);
-          return false;
-        }
-        return true;
-      });
-      const visibleProjectIds = new Set(visibleWorkspaces.map((workspace) => workspace.projectId));
-      const projects = Array.from(session?.projects.values() ?? []).filter(
-        (project) =>
-          !isMainChatWorkspaceDirectory(project.projectRootPath) &&
-          (!hiddenProjectIds.has(project.projectId) || visibleProjectIds.has(project.projectId)),
-      );
       return {
         serverId: host.serverId,
         serverName: host.label,
-        workspaces: visibleWorkspaces,
-        projects,
+        workspaces: Array.from(session?.workspaces.values() ?? []),
+        projects: Array.from(session?.projects.values() ?? []),
       };
     });
 }

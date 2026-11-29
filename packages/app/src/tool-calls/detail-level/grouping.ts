@@ -1,4 +1,3 @@
-import { isMainChatInlineCardToolName } from "@getpaseo/protocol/main-chat";
 import { isTurnTrigger, isTurnBoundary } from "@/agent-stream/turn-membership";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import { isInteractiveCardToolName } from "@getpaseo/protocol/interactive-cards";
@@ -79,7 +78,6 @@ export function isGroupableToolCall(
   return (
     descriptor.detail.type !== "plan" &&
     descriptor.name.trim().toLowerCase() !== "speak" &&
-    !isMainChatInlineCardToolName(descriptor.name) &&
     isInteractiveCardToolName(descriptor.name) !== "view_show"
   );
 }

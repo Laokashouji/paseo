@@ -9,12 +9,6 @@ import {
   createJsonFinishSubscriptionStore,
 } from "./agent/finish-subscriptions/index.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import { FEISHU_BRIDGE_WEBHOOK_PATH } from "@getpaseo/protocol/main-chat";
-import { createMainChatService } from "./main-chat/service.js";
-import type {
-  FeishuWebhookHttpRequest,
-  FeishuWebhookHttpResponse,
-} from "./main-chat/feishu-bridge-seam.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import express from "express";
@@ -842,57 +836,6 @@ export async function createPaseoDaemon(
     createTerminalActivityRouteHandler(terminalManager),
   );
 
-  // Plugin-owned Feishu webhook callback endpoint: uses Feishu's own SHA-256
-  // signature + timestamp anti-replay + verification token + AES-256-CBC auth
-  // inside `plugins/feishu-bot-bridge/`, so it skips daemon bearer auth and
-  // reads the exact raw request body bytes. Default-off (503) until configured.
-  let handleFeishuBridgeWebhook:
-    | ((request: FeishuWebhookHttpRequest) => Promise<FeishuWebhookHttpResponse>)
-    | null = null;
-  app.post(FEISHU_BRIDGE_WEBHOOK_PATH, express.raw({ type: "*/*", limit: "1mb" }), (req, res) => {
-    if (!handleFeishuBridgeWebhook) {
-      res.status(503).json({
-        error: "Feishu bot bridge is not initialized",
-        code: "bridge_not_ready",
-      });
-      return;
-    }
-    let rawBody: string;
-    if (Buffer.isBuffer(req.body)) {
-      rawBody = req.body.toString("utf8");
-    } else if (typeof req.body === "string") {
-      rawBody = req.body;
-    } else {
-      rawBody = JSON.stringify(req.body ?? {});
-    }
-    const readHeader = (name: string): string | null => {
-      const value = req.headers[name];
-      if (typeof value === "string") return value;
-      if (Array.isArray(value) && typeof value[0] === "string") return value[0];
-      return null;
-    };
-    void (async () => {
-      try {
-        const result = await handleFeishuBridgeWebhook({
-          rawBody,
-          headers: {
-            timestamp: readHeader("x-lark-request-timestamp"),
-            nonce: readHeader("x-lark-request-nonce"),
-            signature: readHeader("x-lark-signature"),
-          },
-        });
-        if (!res.headersSent) {
-          res.status(result.httpStatus).json(result.body);
-        }
-      } catch (err) {
-        logger.warn({ err }, "Failed to process Feishu bridge webhook callback");
-        if (!res.headersSent) {
-          res.status(500).json({ error: "Internal webhook error", code: "internal_error" });
-        }
-      }
-    })();
-  });
-
   // Serve the bundled browser web UI when enabled. Mounted after service-proxy
   // classification and host/CORS handling, but before daemon bearer auth, so
   // static app files load without the daemon password while API/WebSocket calls
@@ -1597,8 +1540,6 @@ export async function createPaseoDaemon(
     },
   });
 
-  let notifyMainChatAgentArchived: ((agentId: string) => Promise<void>) | null = null;
-
   agentManager.setAgentArchivedCallback(async (agentId) => {
     await changeRequestWatches
       .archive(agentId)
@@ -1609,11 +1550,6 @@ export async function createPaseoDaemon(
       await scheduleService.completeForAgent(agentId);
     } catch (error) {
       logger.warn({ err: error, agentId }, "Failed to complete schedules for archived agent");
-    }
-    if (notifyMainChatAgentArchived) {
-      await notifyMainChatAgentArchived(agentId).catch((error) => {
-        logger.warn({ err: error, agentId }, "Failed to clear main-chat state for archived agent");
-      });
     }
   });
   logger.info({ elapsed: elapsed() }, "Schedule service initialized");
@@ -1672,67 +1608,6 @@ export async function createPaseoDaemon(
     idleRuntimeCleanup,
   );
 
-  const createDirectoryWorkspaceExternal = async (
-    cwd: string,
-    title?: string | null,
-    projectId?: string,
-    context?: { background?: boolean; callerWorkspaceId?: string },
-  ) => {
-    const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
-      cwd,
-      title,
-      projectId,
-      context,
-    );
-    await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
-    return workspace;
-  };
-
-  const mainChatService = createMainChatService({
-    paseoHome: config.paseoHome,
-    worktreesRoot: config.worktreesRoot,
-    serverId,
-    hostLabel: getHostName(),
-    connectedHosts: () => wsServer?.getConnectedHosts() ?? null,
-    agentManager,
-    agentStorage,
-    providerSnapshotManager,
-    workspaceRegistry,
-    createDirectoryWorkspace: createDirectoryWorkspaceExternal,
-    emitWorkspaceUpdates: emitWorkspaceUpdatesExternal,
-    readDaemonConfig: () => daemonConfigStore.get(),
-    ensureWorkspaceForCreate: createAgentCommandDependencies.ensureWorkspaceForCreate,
-    createPaseoWorktree: createAgentCommandDependencies.createPaseoWorktree,
-    finishSubscriptions: () => finishSubscriptions,
-    terminalManager,
-    scheduleService,
-    workspaceGitService,
-    feishuPluginInvoker: pluginRuntime,
-    resolveFeishuWebhookUrl: () => {
-      if (serviceProxyPublicBaseUrl) {
-        return `${serviceProxyPublicBaseUrl.replace(/\/+$/, "")}${FEISHU_BRIDGE_WEBHOOK_PATH}`;
-      }
-      if (boundListenTarget?.type === "tcp") {
-        const host =
-          boundListenTarget.host === "0.0.0.0" || boundListenTarget.host === "::"
-            ? "127.0.0.1"
-            : boundListenTarget.host;
-        return `http://${host}:${boundListenTarget.port}${FEISHU_BRIDGE_WEBHOOK_PATH}`;
-      }
-      return null;
-    },
-    logger,
-  });
-  handleFeishuBridgeWebhook = (request) => mainChatService.handleFeishuWebhook(request);
-  scheduleService.setAgentScheduleExecutor((schedule, runId) =>
-    mainChatService.executeScheduledAgentRoutine(schedule, runId),
-  );
-  agentManager.setMainChatSettingsReader(() => mainChatService.getCurrentSettings());
-  agentManager.setMainChatMemoryContextReader((opening) =>
-    mainChatService.assembleMemoryContextForAgent(opening),
-  );
-  notifyMainChatAgentArchived = (agentId) => mainChatService.handleAgentArchived(agentId);
-
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
   ): PaseoToolHostDependencies => ({
@@ -1763,7 +1638,16 @@ export async function createPaseoDaemon(
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceRegistry,
     projectRegistry,
-    createDirectoryWorkspace: createDirectoryWorkspaceExternal,
+    createDirectoryWorkspace: async (cwd, title, projectId, context) => {
+      const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
+        cwd,
+        title,
+        projectId,
+        context,
+      );
+      await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
+      return workspace;
+    },
     workspaceScripts: createWorkspaceScriptsService({
       serviceProxy,
       scriptRuntimeStore,
@@ -1789,7 +1673,6 @@ export async function createPaseoDaemon(
     createPaseoWorktree: createAgentCommandDependencies.createPaseoWorktree,
     browserToolsEnabled: browserToolsPolicy.isEnabled(),
     browserToolsBroker,
-    mainChatService,
     interactiveCardsService,
     paseoToolPolicy:
       runtime.paseoToolPolicy ??
@@ -2096,7 +1979,6 @@ export async function createPaseoDaemon(
               pluginRuntime,
               orchestrationSkills,
               workspaceLabelService,
-              mainChatService,
             );
             wsServer.setInteractiveCardsService(interactiveCardsService);
             pluginRuntime.bindPaseoSessionHost(wsServer);
@@ -2105,7 +1987,6 @@ export async function createPaseoDaemon(
             restartRecovery.resumePending();
             await finishSubscriptions.start();
             await changeRequestWatches.start();
-            await mainChatService.start();
             wsServer.beginAcceptingConnections();
             const relaySecurityLogger = logger.child({ module: "relay-security" });
             relayRuntime = createRelayRuntime({
@@ -2197,7 +2078,6 @@ export async function createPaseoDaemon(
     // Freeze both ingress and registration before taking the agent closure snapshot.
     wsServer?.prepareForShutdown();
     await changeRequestWatches.close();
-    mainChatService.stop();
     await finishSubscriptions.close();
     await wsServer?.agentMessages.close();
     agentManager.prepareForShutdown();

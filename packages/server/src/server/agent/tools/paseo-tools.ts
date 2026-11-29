@@ -109,8 +109,6 @@ import {
 } from "../../worktree/commands.js";
 import { registerBrowserTools } from "../../browser-tools/tools.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
-import { registerMainChatTools } from "../../main-chat/tools.js";
-import type { MainChatService } from "../../main-chat/service.js";
 import { registerInteractiveCardTools } from "../../interactive-cards/mcp-tools.js";
 import type { InteractiveCardsService } from "../../interactive-cards/service.js";
 import {
@@ -166,7 +164,6 @@ export interface PaseoToolHostDependencies {
   ) => Promise<string>;
   browserToolsEnabled?: boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
-  mainChatService?: MainChatService | null;
   interactiveCardsService?: InteractiveCardsService | null;
   paseoToolPolicy?: ProviderPaseoToolsPolicy;
   paseoHome?: string;
@@ -735,35 +732,7 @@ function createToolCatalog(
     lockedCwd: callerContext?.lockedCwd,
     hosts: () => {
       if (!options.hosts) throw new Error("Connected hosts are not configured");
-      const rawHosts = options.hosts();
-      const stewardService = options.mainChatService;
-      if (
-        !stewardService?.isManagedConversationAgent ||
-        !stewardService.isHostAllowedForSteward ||
-        !callerAgentId ||
-        !stewardService.isManagedConversationAgent(callerAgentId)
-      ) {
-        return rawHosts;
-      }
-      return {
-        async directory() {
-          const dir = await rawHosts.directory();
-          return {
-            self: dir.self,
-            hosts: dir.hosts.filter((host) =>
-              host.serverId ? stewardService.isHostAllowedForSteward!(host.serverId) : false,
-            ),
-          };
-        },
-        use(destination, action, signal) {
-          if (!stewardService.isHostAllowedForSteward!(destination)) {
-            throw new PaseoToolInputError(
-              `Host ${destination} is outside this steward's configured host scope`,
-            );
-          }
-          return rawHosts.use(destination, action, signal);
-        },
-      };
+      return options.hosts();
     },
     local: {
       createAgent: (args, context) => localHostOperations.get("create_agent")!(args, context),
@@ -851,14 +820,6 @@ function createToolCatalog(
       handler: handler as PaseoToolDefinition["handler"],
     });
   };
-  const toolsActivatedListeners = new Set<
-    (activatedTools: readonly PaseoToolDefinition[]) => void
-  >();
-  const notifyToolsActivated = (activatedTools: readonly PaseoToolDefinition[]) => {
-    for (const listener of toolsActivatedListeners) {
-      listener(activatedTools);
-    }
-  };
   const toCatalog = (): PaseoToolCatalog => ({
     tools,
     getTool(name: string): PaseoToolDefinition | undefined {
@@ -874,12 +835,6 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Paseo tool not found: ${name}`);
       }
       return tool.handler(await parseToolInput(tool, input), context);
-    },
-    subscribeToolsActivated(listener) {
-      toolsActivatedListeners.add(listener);
-      return () => {
-        toolsActivatedListeners.delete(listener);
-      };
     },
   });
 
@@ -3417,16 +3372,6 @@ function createToolCatalog(
     },
   );
 
-  registerMainChatTools({
-    agentManager,
-    mainChatService: options.mainChatService,
-    callerAgentId,
-    scope,
-    tools,
-    builtinNames,
-    policy: options.paseoToolPolicy,
-    onToolsActivated: notifyToolsActivated,
-  });
   registerPluginTools({
     agentManager,
     callerAgentId,

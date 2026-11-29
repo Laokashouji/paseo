@@ -2,20 +2,6 @@ import type { AgentTimelinePromptIndexPayload } from "@getpaseo/client/internal/
 
 export type ChatOutlinePrompt = AgentTimelinePromptIndexPayload["prompts"][number];
 
-import { isHiddenSystemTimelinePrompt as isHiddenSystemOutlinePromptPreview } from "@getpaseo/protocol/main-chat";
-export { isHiddenSystemOutlinePromptPreview };
-
-export function filterChatOutlinePrompts(
-  prompts: readonly ChatOutlinePrompt[],
-  hiddenSeqs?: ReadonlySet<number>,
-): ChatOutlinePrompt[] {
-  return prompts.filter(
-    (entry) =>
-      !(hiddenSeqs && hiddenSeqs.has(entry.seq)) &&
-      !isHiddenSystemOutlinePromptPreview(entry.preview),
-  );
-}
-
 export function shouldAcceptPromptIndexEpoch(timelineEpoch: string, indexEpoch: string): boolean {
   return timelineEpoch === indexEpoch;
 }

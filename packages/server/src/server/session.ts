@@ -1,6 +1,4 @@
 import { DiffSession } from "./diff/index.js";
-import type { MainChatService } from "./main-chat/service.js";
-import { handleMainChatSessionMessage, isMainChatSessionMessage } from "./main-chat/session.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import { AgentDirectory, type BackgroundVisibility } from "./agent/directory.js";
@@ -517,7 +515,6 @@ export interface SessionOptions {
   workspaceBaseBranch?: WorkspaceBaseBranchService;
   directorySync?: DirectorySyncService;
   workspaceLabelService?: WorkspaceLabelService;
-  mainChatService?: MainChatService;
   interactiveCardsService?: InteractiveCardsService | null;
   filesystem?: SessionFileSystem;
   scheduleService: ScheduleService;
@@ -853,7 +850,6 @@ export class Session {
     WorkspaceUpdatesSubscriptionState
   >();
   private readonly workspaceLabelService: WorkspaceLabelService | null;
-  private readonly mainChatService: MainChatService | undefined;
   private readonly eventSubscriptions = new Map<
     string,
     { owner: OwnedSubscription; events: Set<SessionEventSubscription>; notifications: boolean }
@@ -919,7 +915,6 @@ export class Session {
       workspaceRegistry,
       directorySync,
       workspaceLabelService,
-      mainChatService,
       interactiveCardsService,
       filesystem,
       scheduleService,
@@ -1006,7 +1001,6 @@ export class Session {
     this.workspaceRegistry = workspaceRegistry;
     this.directorySync = resolveDirectorySync(directorySync);
     this.workspaceLabelService = resolveWorkspaceLabelService(workspaceLabelService);
-    this.mainChatService = mainChatService;
     this.interactiveCardsService = interactiveCardsService;
     this.filesystem = filesystem ?? nodeSessionFileSystem;
     this.github = github ?? createGitHubService();
@@ -2741,17 +2735,7 @@ export class Session {
     return (
       this.dispatchTerminalMessage(msg) ??
       this.dispatchScheduleMessage(msg) ??
-      this.dispatchMainChatMessage(msg) ??
       this.speechModelsSession.dispatch(msg)
-    );
-  }
-
-  private dispatchMainChatMessage(msg: SessionInboundMessage): Promise<void> | undefined {
-    if (!isMainChatSessionMessage(msg)) {
-      return undefined;
-    }
-    return handleMainChatSessionMessage(this.mainChatService ?? null, msg, (response) =>
-      this.emit(response),
     );
   }
 
@@ -9170,13 +9154,8 @@ export class Session {
   private async prepareForegroundUserPrompt(
     agentId: string,
     prompt: ReturnType<typeof buildAgentPrompt>,
-    onDeferredForCompaction: () => void,
   ): Promise<ReturnType<typeof buildAgentPrompt>> {
-    let effectivePrompt = this.mainChatService
-      ? await this.mainChatService.prepareUserPromptForMainChat(agentId, prompt, {
-          onDeferredForCompaction,
-        })
-      : prompt;
+    let effectivePrompt = prompt;
     if (
       this.interactiveCardsService &&
       typeof effectivePrompt === "string" &&
@@ -9249,44 +9228,26 @@ export class Session {
           await receipt.dispatched;
           return;
         }
-        const releaseForeground = this.mainChatService?.beginForegroundUserSend(agentId) ?? null;
-        try {
-          const effectivePrompt = await this.prepareForegroundUserPrompt(agentId, prompt, () => {
-            if (deliveryStatus !== "queued") {
-              deliveryStatus = "queued";
-              queued();
-            }
-          });
-          // 前台手动 /compact 或引擎自动压缩进行中时，一律走 steer 排队等待压缩完成，避免 interrupt 打断压缩。
-          const effectiveActiveTurnBehavior = this.mainChatService?.isCompacting(agentId)
-            ? "steer"
-            : (msg.activeTurnBehavior ?? "interrupt");
-          const result = await sendPromptToAgent({
-            agentManager: this.agentManager,
-            agentStorage: this.agentStorage,
+        const effectivePrompt = await this.prepareForegroundUserPrompt(agentId, prompt);
+        const result = await sendPromptToAgent({
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          agentId,
+          prompt: effectivePrompt,
+          messageId: msg.messageId,
+          activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
+          sessionMode: msg.sessionMode,
+          clearPendingPermissions: true,
+          beforeDispatch,
+          logger: this.sessionLogger,
+        });
+        if (result.disposition === "turn_started") {
+          await waitForAgentRunStartWithTimeout(
+            this.agentManager,
             agentId,
-            prompt: effectivePrompt,
-            messageId: msg.messageId,
-            activeTurnBehavior: effectiveActiveTurnBehavior,
-            sessionMode: msg.sessionMode,
-            clearPendingPermissions: true,
-            beforeDispatch,
-            logger: this.sessionLogger,
-          });
-          if (result.disposition === "turn_started") {
-            await waitForAgentRunStartWithTimeout(
-              this.agentManager,
-              agentId,
-              result.started,
-              deliveryStatus === "queued" ? undefined : this.delivery.requestSignal,
-            );
-          }
-        } catch (error) {
-          releaseForeground?.();
-          this.mainChatService?.abortForegroundUserSend(agentId);
-          throw error;
-        } finally {
-          releaseForeground?.();
+            result.started,
+            this.delivery.requestSignal,
+          );
         }
       };
       const sent = msg.messageId

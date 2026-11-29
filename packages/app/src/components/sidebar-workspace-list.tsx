@@ -2513,22 +2513,20 @@ function ProjectModeList({
           {pinnedCollapsed ? null : (
             <>
               {leadingPinnedChat ? renderPinnedChatRow(leadingPinnedChat) : null}
-              {visiblePinnedChats.length > 0 ? (
-                <DraggableList
-                  testID="sidebar-pinned-list"
-                  data={visiblePinnedChats}
-                  keyExtractor={workspaceKeyExtractor}
-                  renderItem={renderPinnedChat}
-                  onDragEnd={onPinnedWorkspaceReorder}
-                  extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
-                  scrollEnabled={false}
-                  useDragHandle
-                  nestable={platformIsNative}
-                  simultaneousGestureRef={parentGestureRef}
-                  gestureHostPresented={dragGestureHostActive}
-                  containerStyle={styles.workspaceListContainer}
-                />
-              ) : null}
+              <DraggableList
+                testID="sidebar-pinned-list"
+                data={visiblePinnedChats}
+                keyExtractor={workspaceKeyExtractor}
+                renderItem={renderPinnedChat}
+                onDragEnd={onPinnedWorkspaceReorder}
+                extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+                scrollEnabled={false}
+                useDragHandle
+                nestable={platformIsNative}
+                simultaneousGestureRef={parentGestureRef}
+                gestureHostPresented={dragGestureHostActive}
+                containerStyle={styles.workspaceListContainer}
+              />
               {canTogglePinnedChats ? (
                 <SidebarGroupToggleRow
                   expanded={pinnedChatsExpanded}
