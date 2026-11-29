@@ -115,12 +115,13 @@ git push -u origin chore/sync-upstream-vX.Y.Z
 gh pr create --base fork --head chore/sync-upstream-vX.Y.Z
 ```
 
-### 事件驱动 / 手动触发 GitHub Actions 常规合并
+### GitHub Actions 每日巡检与手动/事件触发常规合并
 
-`.github/workflows/upstream-minor-merge.yml` 支持两种无轮询触发方式：
+`.github/workflows/upstream-minor-merge.yml` 支持三种触发方式：
 
-1. **手动触发（`workflow_dispatch`）**：在 GitHub Actions 页面选择 `Fork Upstream Minor Merge` 或通过 `gh workflow run upstream-minor-merge.yml --repo Laokashouji/paseo --ref fork` 运行（可选传 `target_tag`、`dry_run`、`allow_tag_fallback`、`force`）。
-2. **事件驱动触发（`repository_dispatch`）**：向本仓库派发 `event_type: "upstream-minor-release"`（可选 `client_payload` 字段 `target_tag` / `dry_run` / `allow_tag_fallback` / `force`），可由外部事件转发器在上游 `main` 合入 `chore(release): reconcile vX.Y.Z` 提交时自动触发（若转发器监听的是 tag 创建早于 reconcile 合入，工作流会显式报错提醒而非静默丢事件，可待 reconcile 合入后重派发或在 payload 中传入 `allow_tag_fallback: true`）。
+1. **每日定时自动检测（`schedule`）**：每天 `02:17 UTC`（北京时间 `10:17`）自动检测上游是否发布更高 `major.minor` 稳定版；要求在 GitHub 将 `fork` 设为仓库默认分支（GitHub Actions 仅从默认分支注册 `schedule`；`origin/main` 仍保持干净上游镜像不动）。若恰好撞上上游刚打标签但 `reconcile` 尚未合入 `main` 的短暂窗口，定时任务会输出提示并正常退出，次日自动接续。
+2. **手动触发（`workflow_dispatch`）**：在 GitHub Actions 页面选择 `Fork Upstream Minor Merge` 或通过 `gh workflow run upstream-minor-merge.yml --repo Laokashouji/paseo --ref fork` 运行（可选传 `target_tag`、`dry_run`、`allow_tag_fallback`、`force`）。
+3. **事件驱动触发（`repository_dispatch`）**：向本仓库派发 `event_type: "upstream-minor-release"`（可选 `client_payload` 字段 `target_tag` / `dry_run` / `allow_tag_fallback` / `force`），可由外部事件转发器在上游 `main` 合入 `chore(release): reconcile vX.Y.Z` 提交时自动触发（若转发器监听的是 tag 创建早于 reconcile 合入，工作流会显式报错提醒而非静默丢事件，可待 reconcile 合入后重派发或在 payload 中传入 `allow_tag_fallback: true`）。
 
 工作流执行逻辑：
 

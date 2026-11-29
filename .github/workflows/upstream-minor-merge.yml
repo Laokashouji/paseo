@@ -1,6 +1,9 @@
 name: Fork Upstream Minor Merge
 
 on:
+  schedule:
+    # Daily at 02:17 UTC (10:17 Asia/Shanghai); active when `fork` is the repository default branch.
+    - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
       target_tag:
@@ -110,6 +113,7 @@ jobs:
         shell: bash
         env:
           TARGET_RESOLVED: ${{ steps.plan.outputs.target_tag }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           {
@@ -118,6 +122,10 @@ jobs:
             echo "Upstream tag \`${TARGET_RESOLVED}\` exists on a release branch, but its \`chore(release): reconcile ${TARGET_RESOLVED}\` commit has not landed on \`upstream/main\` yet."
             echo "Re-trigger once the reconcile PR merges into \`upstream/main\`, or re-run with \`allow_tag_fallback=true\`."
           } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$EVENT_NAME" == "schedule" ]]; then
+            echo "::notice::Upstream tag ${TARGET_RESOLVED} is waiting for its reconcile commit on upstream/main; the next daily scheduled check will pick it up automatically."
+            exit 0
+          fi
           echo "::error::Upstream tag ${TARGET_RESOLVED} is waiting for its reconcile commit on upstream/main. Re-dispatch once reconcile lands, or pass allow_tag_fallback=true."
           exit 1
 
