@@ -1,4 +1,5 @@
 import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-locales";
+import { composerStatusLineLocales } from "./composer-statusline-locales";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
@@ -6,6 +7,7 @@ import { interactiveCardsI18n } from "./interactive-cards";
 export const ptBR: TranslationResources = {
   chatQuotes: chatQuotesLocales["pt-BR"],
   interactiveCards: interactiveCardsI18n.ptBR,
+  composerStatusLine: composerStatusLineLocales["pt-BR"],
   pluginCombobox: {
     searching: "Pesquisando…",
     empty: "Nenhum resultado",

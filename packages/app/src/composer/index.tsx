@@ -76,6 +76,8 @@ import {
   DraftAgentControls,
   type DraftAgentControlsProps,
 } from "@/composer/agent-controls";
+import { ComposerStatusLine } from "@/composer/statusline";
+import { shouldHideToolbarContextRing } from "@/composer/statusline/model";
 import { ContextWindowMeter } from "@/components/context-window-meter";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import {
@@ -2397,6 +2399,11 @@ function ComposerContentImpl({
     ],
   );
 
+  const showStatusLine =
+    !isFullscreen && inputMode === "chat" && hasAgent && appSettings.composerStatusLine.enabled;
+  const hideToolbarContextRing =
+    showStatusLine && shouldHideToolbarContextRing(appSettings.composerStatusLine);
+
   const beforeVoiceContent = useMemo(
     () =>
       hasAgent ? (
@@ -2411,23 +2418,26 @@ function ComposerContentImpl({
           {mode.showAgentControls && !readOnly ? (
             <SideQuestionTriggerButton serverId={serverId} agentId={agentId} />
           ) : null}
-          <View style={styles.contextWindowMeterSlot}>
-            <ContextWindowMeter
-              serverId={serverId}
-              agentId={agentId}
-              maxTokens={agentState.contextWindowMaxTokens}
-              usedTokens={agentState.contextWindowUsedTokens}
-              totalCostUsd={agentState.totalCostUsd}
-              sessionMetrics={agentState.sessionMetrics}
-              toolbarRing={TOOLBAR_RINGS[controlSizing]}
-            />
-          </View>
+          {hideToolbarContextRing ? null : (
+            <View style={styles.contextWindowMeterSlot}>
+              <ContextWindowMeter
+                serverId={serverId}
+                agentId={agentId}
+                maxTokens={agentState.contextWindowMaxTokens}
+                usedTokens={agentState.contextWindowUsedTokens}
+                totalCostUsd={agentState.totalCostUsd}
+                sessionMetrics={agentState.sessionMetrics}
+                toolbarRing={TOOLBAR_RINGS[controlSizing]}
+              />
+            </View>
+          )}
         </View>
       ) : null,
     [
       hasAgent,
       mode.showAgentControls,
       readOnly,
+      hideToolbarContextRing,
       serverId,
       workspaceId,
       agentId,
@@ -2893,6 +2903,16 @@ function ComposerContentImpl({
               />
               {pluginAttachments.picker}
             </ComposerAutocompleteBinding>
+            {showStatusLine ? (
+              <View style={styles.statusLineContainer}>
+                <ComposerStatusLine
+                  serverId={serverId}
+                  workspaceId={workspaceId}
+                  agentId={agentId}
+                  cwd={cwd}
+                />
+              </View>
+            ) : null}
           </View>
         </View>
       </View>
@@ -2955,6 +2975,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
     position: "relative",
     width: "100%",
     gap: theme.spacing[3],
+  },
+  statusLineContainer: {
+    marginTop: -theme.spacing[1.5],
+    width: "100%",
   },
   cancelButton: {
     ...toolbarSlot(),

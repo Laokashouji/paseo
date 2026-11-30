@@ -1,4 +1,5 @@
 import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-locales";
+import { composerStatusLineLocales } from "./composer-statusline-locales";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
@@ -6,6 +7,7 @@ import { interactiveCardsI18n } from "./interactive-cards";
 export const ko: TranslationResources = {
   chatQuotes: chatQuotesLocales.ko,
   interactiveCards: interactiveCardsI18n.ko,
+  composerStatusLine: composerStatusLineLocales.ko,
   pluginCombobox: {
     searching: "검색 중…",
     empty: "결과 없음",

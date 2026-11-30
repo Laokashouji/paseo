@@ -3,7 +3,7 @@ import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labe
 import type { PrHint } from "@/git/pr-hint";
 import { DEFAULT_SIDEBAR_CHECKS_DISPLAY } from "@/components/sidebar/display-preferences/checks-display";
 import { DEFAULT_SIDEBAR_ROW_ITEMS } from "@/components/sidebar/display-preferences/row-items";
-import { selectMetaRowItems } from "./meta-items";
+import { selectMetaRowItems, splitMetaRowTiers } from "./meta-items";
 import type { WorkspaceServiceSummary } from "./service-summary";
 
 const PR_HINT: PrHint = {
@@ -141,5 +141,32 @@ describe("selectMetaRowItems", () => {
   it("keeps a change request whose forge reports no checks", () => {
     const items = select({ prHint: { ...PR_HINT, checksStatus: undefined } });
     expect(kinds(items)).toEqual(["host", "changeRequest", "services", "labels"]);
+  });
+
+  it("deduplicates project when it matches the workspace title ignoring case and whitespace", () => {
+    const visible = { ...DEFAULT_SIDEBAR_ROW_ITEMS, project: true };
+    expect(
+      kinds(
+        select({
+          projectName: "commensia-workspace",
+          workspaceTitle: " commensia-workspace ",
+          visible,
+        }),
+      ),
+    ).toEqual(["host", "changeRequest", "checks", "services", "labels"]);
+    expect(
+      kinds(
+        select({ projectName: "commensia-workspace", workspaceTitle: "Work mode launch", visible }),
+      ),
+    ).toEqual(["project", "host", "changeRequest", "checks", "services", "labels"]);
+  });
+});
+
+describe("splitMetaRowTiers", () => {
+  it("separates static identity items from dynamic delivery items", () => {
+    const visible = { ...DEFAULT_SIDEBAR_ROW_ITEMS, branch: true, project: true };
+    const tiers = splitMetaRowTiers(select({ visible }));
+    expect(kinds(tiers.identity)).toEqual(["branch", "project", "host"]);
+    expect(kinds(tiers.delivery)).toEqual(["changeRequest", "checks", "services", "labels"]);
   });
 });

@@ -15,6 +15,7 @@ import { useToast } from "@/contexts/toast-context";
 import { useAppSettings, type ChatDisplay } from "@/hooks/use-settings";
 import { DEFAULT_ARCHIVE_COMMAND } from "@/session-archive/constants";
 import { settingsStyles } from "@/styles/settings";
+import { StatusLineSection } from "./statusline-section";
 
 const CHAT_DISPLAYS: readonly ChatDisplay[] = ["full", "collapseToolCalls", "collapseTurns"];
 
@@ -114,6 +115,8 @@ export function ChatSection() {
           )}
         </SettingsCard>
       </SettingsSection>
+
+      <StatusLineSection />
 
       <SettingsSection title={t("sessionArchive.settings.sectionTitle")}>
         <SettingsCard>

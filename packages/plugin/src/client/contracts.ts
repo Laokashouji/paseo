@@ -150,6 +150,26 @@ export interface PluginWorkspaceRowBadgeItemContribution<Text extends PluginText
   Component: ComponentType<PluginWorkspaceRowBadgeItemProps>;
 }
 
+export interface PluginComposerStatusItemProps extends PluginHostProps {
+  workspaceId: string;
+  agentId: string;
+  cwd: string;
+}
+
+/**
+ * One segment in the status line below the chat composer.
+ * Render `ComposerStatusItem`, or nothing when there is nothing to report for this agent.
+ */
+export interface PluginComposerStatusItemContribution<Text extends PluginText = string> {
+  id: string;
+  /** Label shown in the StatusLine settings order and visibility list. */
+  title: Text;
+  icon: PluginIcon;
+  /** Default row when StatusLine is configured to 2 lines (1 or 2). Defaults to 1. */
+  defaultLine?: 1 | 2;
+  Component: ComponentType<PluginComposerStatusItemProps>;
+}
+
 /**
  * A Lucide icon name, inline SVG markup, or a component. Components receive the surface's size
  * and color; buttons widen the props with their host and target context.
@@ -245,6 +265,9 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addAgentPanel(contribution: PluginAgentPanelContribution<PluginText>): PluginCleanup;
   addWorkspaceRowBadgeItem(
     contribution: PluginWorkspaceRowBadgeItemContribution<PluginText>,
+  ): PluginCleanup;
+  addComposerStatusItem(
+    contribution: PluginComposerStatusItemContribution<PluginText>,
   ): PluginCleanup;
   addWorkspacePanel(contribution: PluginWorkspacePanelContribution<PluginText>): PluginCleanup;
   addCommandCenterItem(

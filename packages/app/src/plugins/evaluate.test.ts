@@ -335,6 +335,55 @@ describe("evaluatePluginClientBundle", () => {
     ).toThrow("Workspace row badge item status is not a component");
   });
 
+  it("collects composer status items and rejects duplicate and malformed ones", () => {
+    const plugin = evaluatePluginClientBundle(
+      "example",
+      bundle(`
+        function Item() { return null; }
+        plugin.addComposerStatusItem({ id: "lane", title: " PPE Lane ", icon: "Blocks", defaultLine: 2, Component: Item });
+      `),
+    );
+    expect(
+      plugin.composerStatusItems.map(({ id, title, icon, defaultLine }) => ({
+        id,
+        title,
+        icon,
+        defaultLine,
+      })),
+    ).toEqual([{ id: "lane", title: "PPE Lane", icon: "Blocks", defaultLine: 2 }]);
+
+    const row = (fields: string) =>
+      bundle(`function Item() { return null; } plugin.addComposerStatusItem({ ${fields} });`);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        bundle(`
+          function Item() { return null; }
+          plugin.addComposerStatusItem({ id: "lane", title: "One", icon: "Blocks", Component: Item });
+          plugin.addComposerStatusItem({ id: "lane", title: "Two", icon: "Blocks", Component: Item });
+        `),
+      ),
+    ).toThrow("Duplicate composer status item: lane");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        row(`id: "lane", title: " ", icon: "Blocks", Component: Item`),
+      ),
+    ).toThrow("Composer status item lane has no title");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        row(`id: "lane", title: "Lane", icon: "Blocks", defaultLine: 3, Component: Item`),
+      ),
+    ).toThrow("Composer status item lane defaultLine must be 1 or 2");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        row(`id: "lane", title: "Lane", icon: "Blocks", Component: "Item"`),
+      ),
+    ).toThrow("Composer status item lane is not a component");
+  });
+
   it("expands the addSurface and addSidebarItem aliases to a screen and a legacy header item", () => {
     const plugin = evaluatePluginClientBundle(
       "example",

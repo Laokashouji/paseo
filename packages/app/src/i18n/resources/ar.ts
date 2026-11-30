@@ -1,4 +1,5 @@
 import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-locales";
+import { composerStatusLineLocales } from "./composer-statusline-locales";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
@@ -6,6 +7,7 @@ import { interactiveCardsI18n } from "./interactive-cards";
 export const ar: TranslationResources = {
   chatQuotes: chatQuotesLocales.ar,
   interactiveCards: interactiveCardsI18n.ar,
+  composerStatusLine: composerStatusLineLocales.ar,
   pluginCombobox: {
     searching: "جارٍ البحث…",
     empty: "لا توجد نتائج",

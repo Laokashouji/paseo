@@ -186,6 +186,21 @@ export interface WorkspaceRowBadgeProps {
 /** One item on a sidebar workspace row's meta line. Render it from a workspace row badge item's `Component`. */
 export declare const WorkspaceRowBadge: ComponentType<WorkspaceRowBadgeProps>;
 
+export type ComposerStatusItemTone = "muted" | "success" | "warning" | "danger" | "info";
+export interface ComposerStatusItemProps {
+  /** A Lucide icon name, inline SVG, or a component. */
+  icon?: SidebarIcon;
+  label?: string;
+  /** Default "muted". */
+  tone?: ComposerStatusItemTone;
+  /** Optional press action (e.g. open panel, copy value, open link). */
+  onPress?: () => void;
+  /** Defaults to `label`, then the item's `title`. */
+  accessibilityLabel?: string;
+}
+/** One item in the status line below the chat composer. Render it from a composer status item's `Component`. */
+export declare const ComposerStatusItem: ComponentType<ComposerStatusItemProps>;
+
 /** Paseo's loading state. Fills the panel; the panel decides when to show it. */
 export declare const Loading: ComponentType;
 

@@ -1,4 +1,5 @@
 import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-locales";
+import { composerStatusLineLocales } from "./composer-statusline-locales";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
@@ -6,6 +7,7 @@ import { interactiveCardsI18n } from "./interactive-cards";
 export const zhCN: TranslationResources = {
   interactiveCards: interactiveCardsI18n.zhCN,
   chatQuotes: chatQuotesLocales["zh-CN"],
+  composerStatusLine: composerStatusLineLocales["zh-CN"],
   pluginCombobox: {
     searching: "搜索中…",
     empty: "无结果",
