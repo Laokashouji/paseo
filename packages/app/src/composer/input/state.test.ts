@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   applyDictationTranscript,
   computeCanStartDictation,
+  hasSendableComposerContent,
   type MessageInputEnterContext,
   resolveActiveSendBehavior,
   resolveComposerSurfacePresentation,
@@ -13,6 +14,7 @@ import {
   runAlternateSendAction,
   runDefaultSendAction,
   runMessageInputKeyboardAction,
+  runQueueMessage,
   stopRealtimeVoice,
 } from "./state";
 
@@ -612,5 +614,107 @@ describe("fullscreen glyph rail", () => {
     const inkInset =
       (geometry.controlSize - geometry.glyphIconSize) / 2 + (geometry.glyphIconSize * 2) / 24;
     expect(offset + inkInset).toBeCloseTo(0);
+  });
+});
+
+describe("hasSendableComposerContent", () => {
+  it("treats text, attachments, or external content such as draft comments as sendable", () => {
+    expect(
+      hasSendableComposerContent({ hasText: false, attachments: [], hasExternalContent: false }),
+    ).toBe(false);
+    expect(
+      hasSendableComposerContent({ hasText: true, attachments: [], hasExternalContent: false }),
+    ).toBe(true);
+    expect(
+      hasSendableComposerContent({ hasText: false, attachments: [], hasExternalContent: true }),
+    ).toBe(true);
+  });
+});
+
+describe("runQueueMessage", () => {
+  it("queues when the text input is empty but external content (e.g. comments) is present", () => {
+    const events: string[] = [];
+    const payloads: Array<{ text: string; attachmentCount: number; cwd: string }> = [];
+
+    const queued = runQueueMessage({
+      value: "   ",
+      attachments: [],
+      hasExternalContent: true,
+      cwd: "/repo",
+      onQueue: (payload) => {
+        events.push("queue");
+        payloads.push({
+          text: payload.text,
+          attachmentCount: payload.attachments.length,
+          cwd: payload.cwd,
+        });
+      },
+      replaceText: (text) => events.push(`replace:${text}`),
+      onMinimizeHeight: () => events.push("minimize"),
+      exitFullscreen: () => events.push("exit-fullscreen"),
+    });
+
+    expect(queued).toBe(true);
+    expect(payloads).toEqual([{ text: "", attachmentCount: 0, cwd: "/repo" }]);
+    expect(events).toEqual(["exit-fullscreen", "queue", "replace:", "minimize"]);
+  });
+
+  it("ignores empty input when there are no attachments or external content", () => {
+    const onQueue = vi.fn();
+    const replaceText = vi.fn();
+    const onMinimizeHeight = vi.fn();
+    const exitFullscreen = vi.fn();
+
+    const queued = runQueueMessage({
+      value: "   ",
+      attachments: [],
+      hasExternalContent: false,
+      cwd: "/repo",
+      onQueue,
+      replaceText,
+      onMinimizeHeight,
+      exitFullscreen,
+    });
+
+    expect(queued).toBe(false);
+    expect(onQueue).not.toHaveBeenCalled();
+    expect(replaceText).not.toHaveBeenCalled();
+    expect(onMinimizeHeight).not.toHaveBeenCalled();
+    expect(exitFullscreen).not.toHaveBeenCalled();
+  });
+
+  it("returns false when no queue handler is provided", () => {
+    const replaceText = vi.fn();
+    const queued = runQueueMessage({
+      value: "follow up",
+      attachments: [],
+      hasExternalContent: true,
+      cwd: "/repo",
+      onQueue: undefined,
+      replaceText,
+      onMinimizeHeight: vi.fn(),
+      exitFullscreen: vi.fn(),
+    });
+
+    expect(queued).toBe(false);
+    expect(replaceText).not.toHaveBeenCalled();
+  });
+
+  it("trims text and forwards attachments when queuing text messages", () => {
+    const payloads: Array<{ text: string; cwd: string }> = [];
+
+    const queued = runQueueMessage({
+      value: "  queue this  ",
+      attachments: [],
+      hasExternalContent: false,
+      cwd: "/repo",
+      onQueue: (payload) => payloads.push({ text: payload.text, cwd: payload.cwd }),
+      replaceText: () => undefined,
+      onMinimizeHeight: () => undefined,
+      exitFullscreen: () => undefined,
+    });
+
+    expect(queued).toBe(true);
+    expect(payloads).toEqual([{ text: "queue this", cwd: "/repo" }]);
   });
 });

@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
 import { MessageSquareQuote, Quote, X } from "lucide-react-native";
@@ -226,6 +226,23 @@ export interface ChatQuoteTrayProps {
   onRequestComposerFocus?: () => void;
 }
 
+interface QuoteListSnapshot {
+  draftKey: string;
+  ids: ReadonlySet<string>;
+}
+
+function hasNewTrailingQuote(
+  previous: QuoteListSnapshot,
+  draftKey: string,
+  quotes: readonly DraftQuote[],
+): boolean {
+  if (previous.draftKey !== draftKey || quotes.length === 0) {
+    return false;
+  }
+  const latestQuote = quotes[quotes.length - 1];
+  return latestQuote !== undefined && !previous.ids.has(latestQuote.id);
+}
+
 /**
  * Bounded, vertically scrollable stack of queued message quotes and selection comments
  * rendered directly above the composer input.
@@ -238,6 +255,12 @@ export const ChatQuoteTray = memo(function ChatQuoteTray({
   const quotes = useChatQuoteStore((state) => selectDraftQuotes(state, draftKey));
   const editingQuoteId = useChatQuoteStore((state) => selectEditingQuoteId(state, draftKey));
   const removeQuote = useChatQuoteStore((state) => state.removeQuote);
+  const scrollViewRef = useRef<ScrollView>(null);
+  const previousQuotesRef = useRef<QuoteListSnapshot>({
+    draftKey,
+    ids: new Set(quotes.map((quote) => quote.id)),
+  });
+  const pendingScrollToEndRef = useRef(false);
 
   const handleRemove = useCallback(
     (id: string) => {
@@ -245,6 +268,56 @@ export const ChatQuoteTray = memo(function ChatQuoteTray({
     },
     [draftKey, removeQuote],
   );
+
+  const scrollToLatest = useCallback(() => {
+    scrollViewRef.current?.scrollToEnd({ animated: false });
+  }, []);
+
+  const handleContentSizeChange = useCallback(() => {
+    if (!pendingScrollToEndRef.current) return;
+    pendingScrollToEndRef.current = false;
+    scrollToLatest();
+  }, [scrollToLatest]);
+
+  const handleScrollBeginDrag = useCallback(() => {
+    pendingScrollToEndRef.current = false;
+  }, []);
+
+  useLayoutEffect(() => {
+    const didAppendQuote = hasNewTrailingQuote(previousQuotesRef.current, draftKey, quotes);
+    previousQuotesRef.current = {
+      draftKey,
+      ids: new Set(quotes.map((quote) => quote.id)),
+    };
+
+    if (!didAppendQuote) {
+      pendingScrollToEndRef.current = false;
+      return;
+    }
+
+    pendingScrollToEndRef.current = true;
+    scrollToLatest();
+
+    if (typeof requestAnimationFrame !== "function") {
+      if (isWeb) pendingScrollToEndRef.current = false;
+      return;
+    }
+    const frameId = requestAnimationFrame(() => {
+      if (!pendingScrollToEndRef.current) return;
+      if (isWeb) pendingScrollToEndRef.current = false;
+      scrollToLatest();
+    });
+    return () => {
+      cancelAnimationFrame(frameId);
+    };
+  }, [draftKey, quotes, scrollToLatest]);
+
+  useEffect(() => {
+    const latestQuoteId = quotes[quotes.length - 1]?.id ?? null;
+    if (editingQuoteId !== null && editingQuoteId !== latestQuoteId) {
+      pendingScrollToEndRef.current = false;
+    }
+  }, [editingQuoteId, quotes]);
 
   if (quotes.length === 0) {
     return null;
@@ -259,8 +332,11 @@ export const ChatQuoteTray = memo(function ChatQuoteTray({
       accessibilityLabel={t("chatQuotes.trayLabel")}
     >
       <ScrollView
+        ref={scrollViewRef}
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
+        onContentSizeChange={handleContentSizeChange}
+        onScrollBeginDrag={handleScrollBeginDrag}
         nestedScrollEnabled
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator
