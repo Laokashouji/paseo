@@ -126,7 +126,23 @@ def:
         - "packages/app/src/screens/settings/chat/statusline-section.tsx"
         - "packages/app/src/i18n/resources/composer-statusline-locales.ts"
 
-    - title: "11. 协议 AOT 分片、主链路接入点与多语种文案"
+    - title: "11. 桌面端整窗缩放持久化（Desktop Zoom）"
+      description: |
+        支持 Electron 桌面端在 75% 至 200% 间等比缩放整个窗口并持久化至本机 `desktop-settings.json`，打通菜单快捷键（`⌘=` / `⌘-` / `⌘0`）、**设置 → 外观** 下拉选项与命令中心快捷入口，多窗口实时同步并反向补偿 macOS 原生窗口按钮预留区域。
+      globs:
+        - "packages/desktop/src/features/zoom*"
+        - "packages/desktop/src/features/menu.ts"
+        - "packages/desktop/src/main.ts"
+        - "packages/desktop/src/daemon/daemon-manager.ts"
+        - "packages/desktop/src/settings/desktop-settings*"
+        - "packages/app/src/desktop/settings/desktop-settings*"
+        - "packages/app/src/utils/desktop-window*"
+        - "packages/app/src/app/_layout.tsx"
+        - "packages/app/src/command-center/root-registration.tsx"
+        - "packages/app/src/screens/settings/appearance/appearance-section.tsx"
+        - "packages/app/src/i18n/resources/desktop-zoom-locales.ts"
+
+    - title: "12. 协议 AOT 分片、主链路接入点与多语种文案"
       description: |
         将协议出站 AOT 校验器按体积分片以彻底避免 Metro 打包 OOM，并在 Protocol / Client / Server / App 核心主链路与 9 语种词典中挂载上述各模块扩展点。
       globs:
@@ -163,7 +179,7 @@ def:
         - "packages/app/src/utils/agent-snapshots.ts"
         - "packages/app/test-stubs/**"
 
-    - title: "12. Fork 自更新、双源更新日志、发版与上游同步工程化"
+    - title: "13. Fork 自更新、双源更新日志、发版与上游同步工程化"
       description: |
         包含 Fork 专属版本体系（`X.Y.50x`）、Linux Daemon 自更新、应用内双源更新日志混排、macOS 公证与 iOS TestFlight 发版流水线、上游 minor 自动巡检合并及本 Fork Diff 展示页基础设施。
       globs:

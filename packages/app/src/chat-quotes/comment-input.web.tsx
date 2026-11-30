@@ -20,6 +20,7 @@ interface ThemedCommentTextareaProps extends QuoteCommentInputProps {
   surfaceColor: string;
   foregroundColor: string;
   fontFamily: string;
+  fontSize: number;
 }
 
 const CommentTextareaInner = memo(function CommentTextareaInner({
@@ -34,6 +35,7 @@ const CommentTextareaInner = memo(function CommentTextareaInner({
   surfaceColor,
   foregroundColor,
   fontFamily,
+  fontSize,
 }: ThemedCommentTextareaProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
@@ -112,13 +114,13 @@ const CommentTextareaInner = memo(function CommentTextareaInner({
       backgroundColor: surfaceColor,
       color: foregroundColor,
       fontFamily,
-      fontSize: 13,
-      lineHeight: "19px",
+      fontSize,
+      lineHeight: `${Math.round(fontSize * 1.5)}px`,
       padding: "5px 8px",
       outline: "none",
       display: "block",
     }),
-    [accentColor, fontFamily, foregroundColor, surfaceColor],
+    [accentColor, fontFamily, fontSize, foregroundColor, surfaceColor],
   );
 
   return (
@@ -145,6 +147,7 @@ const ThemedCommentTextarea = withUnistyles(CommentTextareaInner, (theme: Theme)
   surfaceColor: theme.colors.surface0,
   foregroundColor: theme.colors.foreground,
   fontFamily: theme.fontFamily.ui,
+  fontSize: theme.fontSize.sm,
 }));
 
 /**

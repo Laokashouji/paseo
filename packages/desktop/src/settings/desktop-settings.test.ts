@@ -87,6 +87,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
       },
+      display: { zoomFactor: 1 },
     });
   });
 
@@ -100,6 +101,7 @@ describe("desktop-settings", () => {
       releaseChannel: "beta",
       updates: { mode: "notify" },
       daemon: { keepRunningAfterQuit: false },
+      display: { zoomFactor: 1.25 },
     });
     const files = await readdir(userDataPath);
 
@@ -111,8 +113,27 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
       },
+      display: { zoomFactor: 1.25 },
     });
     expect(files).toEqual(["desktop-settings.json"]);
+  });
+
+  it("clamps and persists display zoom factor across restarts", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+
+    const clampedHigh = await createDesktopSettingsStore({ userDataPath }).patch({
+      display: { zoomFactor: 4 },
+    });
+    expect(clampedHigh.display.zoomFactor).toBe(2);
+
+    const saved = await createDesktopSettingsStore({ userDataPath }).patch({
+      display: { zoomFactor: 1.4 },
+    });
+    expect(saved.display.zoomFactor).toBe(1.4);
+
+    const reloaded = await createDesktopSettingsStore({ userDataPath }).get();
+    expect(reloaded.display.zoomFactor).toBe(1.4);
   });
 
   it("defaults updates.mode to automatic and persists explicit choices across restarts", async () => {
@@ -338,6 +359,7 @@ describe("desktop-settings", () => {
         manageBuiltInDaemon: false,
         keepRunningAfterQuit: false,
       },
+      display: { zoomFactor: 1 },
     });
     expect(ignoredSecondMigration).toEqual(migrated);
   });
@@ -381,6 +403,7 @@ describe("desktop-settings", () => {
       updates: { mode: "automatic" },
       notifications: { playSound: false },
       daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false },
+      display: { zoomFactor: 1 },
     });
   });
 

@@ -63,7 +63,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
-    lineHeight: 18,
+    lineHeight: Math.round(theme.fontSize.sm * 1.5),
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
   },

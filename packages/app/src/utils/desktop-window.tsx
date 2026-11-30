@@ -7,6 +7,7 @@ import {
 } from "@/constants/layout";
 import { getDesktopWindow } from "@/desktop/electron/window";
 import { getDesktopWindowChromeMode, type DesktopWindowChromeMode } from "@/desktop/host";
+import { clampDesktopZoomFactor, useDesktopZoomFactor } from "@/desktop/settings/desktop-settings";
 import {
   getDesktopWindowControlsPresentation,
   getDesktopWindowControlsWidth,
@@ -111,14 +112,21 @@ export function resolveWindowChromeObstruction(input: {
   mode: DesktopWindowChromeMode | null;
   isFullscreen: boolean;
   topBand: TopBand | null;
+  zoomFactor?: number;
 }): WindowChromeObstruction {
   if (input.topBand?.trailingObstruction) {
     return { topLeft: null, topRight: input.topBand.trailingObstruction };
   }
   if (!input.mode || input.isFullscreen) return EMPTY_OBSTRUCTION;
   if (input.mode === "native-mac") {
+    // Native macOS traffic lights stay in physical window DIPs while web CSS pixels scale
+    // with Electron zoomFactor, so divide their clearance to avoid overlap or extra gaps.
+    const zoomFactor = clampDesktopZoomFactor(input.zoomFactor ?? 1);
     return {
-      topLeft: { width: DESKTOP_TRAFFIC_LIGHT_WIDTH, height: DESKTOP_TRAFFIC_LIGHT_HEIGHT },
+      topLeft: {
+        width: Math.ceil(DESKTOP_TRAFFIC_LIGHT_WIDTH / zoomFactor),
+        height: Math.ceil(DESKTOP_TRAFFIC_LIGHT_HEIGHT / zoomFactor),
+      },
       topRight: null,
     };
   }
@@ -224,14 +232,16 @@ export function WindowChromeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const topBand = useTopBand();
+  const zoomFactor = useDesktopZoomFactor();
   const obstruction = useMemo(
     () =>
       resolveWindowChromeObstruction({
         mode: isElectronReady ? getDesktopWindowChromeMode() : null,
         isFullscreen: windowState.isFullscreen,
         topBand,
+        zoomFactor,
       }),
-    [isElectronReady, windowState.isFullscreen, topBand],
+    [isElectronReady, windowState.isFullscreen, topBand, zoomFactor],
   );
   const desktopWindowChrome = useMemo(
     () => ({

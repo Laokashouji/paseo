@@ -238,7 +238,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   quietText: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 12,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
 }));

@@ -45,6 +45,39 @@ describe("window chrome", () => {
     });
   });
 
+  it("compensates native macOS traffic light clearance for desktop zoom factor", () => {
+    expect(
+      resolveWindowChromeObstruction({
+        mode: "native-mac",
+        isFullscreen: false,
+        topBand: null,
+        zoomFactor: 1.5,
+      }),
+    ).toEqual({
+      topLeft: { width: 52, height: 30 },
+      topRight: null,
+    });
+    expect(
+      resolveWindowChromeObstruction({
+        mode: "native-mac",
+        isFullscreen: false,
+        topBand: null,
+        zoomFactor: 0.75,
+      }),
+    ).toEqual({
+      topLeft: { width: 104, height: 60 },
+      topRight: null,
+    });
+    expect(
+      resolveWindowChromeObstruction({
+        mode: "custom-windows",
+        isFullscreen: false,
+        topBand: null,
+        zoomFactor: 1.5,
+      }),
+    ).toEqual({ topLeft: null, topRight: { width: 138, height: 36 } });
+  });
+
   // Measured: iPhone Duo inner screen, portrait. The top bar ends at x 525, where the status
   // region (0..82) starts; the band starts at y 26.
   it("treats the status region beside a native top band as top-right window controls", () => {

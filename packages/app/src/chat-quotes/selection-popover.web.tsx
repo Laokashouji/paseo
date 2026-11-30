@@ -152,6 +152,7 @@ interface FloatingToolbarProps {
   foregroundColor: string;
   accentColor: string;
   fontFamily: string;
+  fontSize: number;
 }
 
 const FloatingToolbarInner = memo(function FloatingToolbarInner({
@@ -170,6 +171,7 @@ const FloatingToolbarInner = memo(function FloatingToolbarInner({
   foregroundColor,
   accentColor,
   fontFamily,
+  fontSize,
 }: FloatingToolbarProps) {
   const containerStyle = useMemo<CSSProperties>(
     () => ({
@@ -200,9 +202,9 @@ const FloatingToolbarInner = memo(function FloatingToolbarInner({
       background: "transparent",
       color: foregroundColor,
       fontFamily,
-      fontSize: 12,
+      fontSize,
       fontWeight: 500,
-      lineHeight: "16px",
+      lineHeight: `${Math.round(fontSize * 1.35)}px`,
       padding: "5px 10px",
       borderRadius: 999,
       cursor: "pointer",
@@ -210,7 +212,7 @@ const FloatingToolbarInner = memo(function FloatingToolbarInner({
       alignItems: "center",
       gap: 5,
     }),
-    [fontFamily, foregroundColor],
+    [fontFamily, fontSize, foregroundColor],
   );
 
   const accentDotStyle = useMemo<CSSProperties>(
@@ -274,6 +276,7 @@ const ThemedFloatingToolbar = withUnistyles(FloatingToolbarInner, (theme: Theme)
   foregroundColor: theme.colors.foreground,
   accentColor: theme.colors.accent,
   fontFamily: theme.fontFamily.ui,
+  fontSize: theme.fontSize.sm,
 }));
 
 /**

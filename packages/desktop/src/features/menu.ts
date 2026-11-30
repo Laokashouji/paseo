@@ -8,6 +8,9 @@ interface ShowContextMenuInput {
 
 interface ApplicationMenuOptions {
   onNewWindow: () => void;
+  onZoomIn?: () => void;
+  onZoomOut?: () => void;
+  onZoomReset?: () => void;
 }
 
 function withBrowserWindow(
@@ -122,6 +125,10 @@ function buildApplicationMenuTemplate(
           accelerator: "CmdOrCtrl+=",
           enabled: zoomEnabled,
           click: withBrowserWindow((win) => {
+            if (options.onZoomIn) {
+              options.onZoomIn();
+              return;
+            }
             win.webContents.setZoomLevel(win.webContents.getZoomLevel() + 0.5);
           }),
         },
@@ -130,6 +137,10 @@ function buildApplicationMenuTemplate(
           accelerator: "CmdOrCtrl+-",
           enabled: zoomEnabled,
           click: withBrowserWindow((win) => {
+            if (options.onZoomOut) {
+              options.onZoomOut();
+              return;
+            }
             win.webContents.setZoomLevel(win.webContents.getZoomLevel() - 0.5);
           }),
         },
@@ -138,6 +149,10 @@ function buildApplicationMenuTemplate(
           accelerator: "CmdOrCtrl+0",
           enabled: zoomEnabled,
           click: withBrowserWindow((win) => {
+            if (options.onZoomReset) {
+              options.onZoomReset();
+              return;
+            }
             win.webContents.setZoomLevel(0);
           }),
         },

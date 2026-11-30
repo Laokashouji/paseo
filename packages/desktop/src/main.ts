@@ -61,6 +61,7 @@ import { createBrowserCaptureService } from "./features/browser-capture.js";
 import { registerEditorTargetHandlers } from "./features/editor-targets/ipc.js";
 import { resolveAppIconPath } from "./features/stamped-icon.js";
 import { setupApplicationMenu } from "./features/menu.js";
+import { createDesktopZoomController, type DesktopZoomController } from "./features/zoom.js";
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
   buildBrowserPopupWebPreferences,
@@ -685,6 +686,15 @@ const browserHostComputerName =
     .slice(0, 120) || "Desktop";
 const browserHostSessionCode = randomBytes(3).toString("hex").toUpperCase();
 let browserHostWindowNumber = 0;
+let desktopZoomController: DesktopZoomController | null = null;
+
+function getDesktopZoomController(): DesktopZoomController {
+  desktopZoomController ??= createDesktopZoomController({
+    settingsStore: getDesktopSettingsStore(),
+    getAllWindows: () => BrowserWindow.getAllWindows(),
+  });
+  return desktopZoomController;
+}
 
 async function createWindow(
   options: {
@@ -734,6 +744,14 @@ async function createWindow(
     },
   });
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
+  const zoomController = getDesktopZoomController();
+  zoomController.applyToWindow(mainWindow);
+  mainWindow.webContents.on("dom-ready", () => {
+    zoomController.applyToWindow(mainWindow);
+  });
+  mainWindow.webContents.on("did-finish-load", () => {
+    zoomController.applyToWindow(mainWindow);
+  });
 
   const webContentsId = mainWindow.webContents.id;
   options.onCreated?.(webContentsId);
@@ -991,15 +1009,36 @@ async function bootstrap(): Promise<void> {
   });
 
   await applyAppIcon();
+  const zoomController = getDesktopZoomController();
+  await zoomController.hydrate();
   setupApplicationMenu({
     onNewWindow: () => {
       void desktopWindowOwner.openAdditional().catch((error) => {
         log.error("[window] failed to create window from menu", error);
       });
     },
+    onZoomIn: () => {
+      void zoomController.step("in").catch((error) => {
+        log.error("[zoom] failed to zoom in from menu", error);
+      });
+    },
+    onZoomOut: () => {
+      void zoomController.step("out").catch((error) => {
+        log.error("[zoom] failed to zoom out from menu", error);
+      });
+    },
+    onZoomReset: () => {
+      void zoomController.reset().catch((error) => {
+        log.error("[zoom] failed to reset zoom from menu", error);
+      });
+    },
   });
   ensureNotificationCenterRegistration();
-  registerDaemonManager();
+  registerDaemonManager({
+    onDesktopSettingsChanged: (settings) => {
+      zoomController.syncFromSettings(settings);
+    },
+  });
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
   registerDialogHandlers();
   registerNotificationHandlers();

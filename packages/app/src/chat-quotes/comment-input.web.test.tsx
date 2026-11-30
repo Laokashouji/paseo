@@ -18,6 +18,10 @@ vi.mock("react-native-unistyles", () => ({
       fontFamily: {
         ui: "system-ui",
       },
+      fontSize: {
+        sm: 12,
+        base: 14,
+      },
     };
     return function MockedWithUnistyles(props: Record<string, unknown>) {
       const mapped = mapTheme ? mapTheme(theme) : {};

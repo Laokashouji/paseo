@@ -24,7 +24,11 @@ function createStoreMock(): DesktopSettingsStore {
 describe("desktop-settings-commands", () => {
   it("exposes get and patch handlers through the desktop command bus shape", async () => {
     const store = createStoreMock();
-    const handlers = createDesktopSettingsCommandHandlers({ settingsStore: store });
+    const onSettingsChanged = vi.fn();
+    const handlers = createDesktopSettingsCommandHandlers({
+      settingsStore: store,
+      onSettingsChanged,
+    });
 
     await expect(handlers.get_desktop_settings()).resolves.toEqual(DEFAULT_DESKTOP_SETTINGS);
     await expect(
@@ -39,6 +43,10 @@ describe("desktop-settings-commands", () => {
     expect(store.get).toHaveBeenCalledTimes(1);
     expect(store.patch).toHaveBeenCalledWith({
       daemon: { keepRunningAfterQuit: false },
+    });
+    expect(onSettingsChanged).toHaveBeenCalledWith({
+      ...DEFAULT_DESKTOP_SETTINGS,
+      releaseChannel: "beta",
     });
   });
 

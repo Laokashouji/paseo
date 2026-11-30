@@ -802,7 +802,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   dividerLabel: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 11,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   loadingRow: {
@@ -839,17 +839,17 @@ const styles = StyleSheet.create((theme) => ({
   },
   textBase: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13.5,
-    lineHeight: 20,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.45),
     color: theme.colors.foreground,
   },
   textSm: {
     fontSize: theme.fontSize.sm,
-    lineHeight: 18,
+    lineHeight: Math.round(theme.fontSize.sm * 1.5),
   },
   textLg: {
     fontSize: theme.fontSize.lg,
-    lineHeight: 23,
+    lineHeight: Math.round(theme.fontSize.lg * 1.45),
     fontWeight: theme.fontWeight.medium,
   },
   textMono: {
@@ -904,7 +904,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   metricDelta: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 11.5,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   statGrid: {
@@ -932,7 +932,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   progressLabel: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13,
+    fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
     flex: 1,
   },
@@ -987,7 +987,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   checklistLabel: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13.5,
+    fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
   },
   checklistSkipped: {
@@ -1052,13 +1052,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   tableHeaderText: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 12,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foregroundMuted,
   },
   tableCellText: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13,
+    fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
   },
   alignLeft: { textAlign: "left" },
@@ -1102,12 +1102,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   fileTreePath: {
     fontFamily: theme.fontFamily.mono,
-    fontSize: 12.5,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
   },
   fileTreeDetail: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 11.5,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   imageFrame: {
@@ -1173,7 +1173,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   carouselTitle: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13.5,
+    fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foreground,
     flex: 1,
@@ -1185,7 +1185,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   carouselValue: {
     fontFamily: theme.fontFamily.mono,
-    fontSize: 13,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.accent,
     marginTop: 2,

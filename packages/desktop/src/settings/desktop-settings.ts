@@ -5,6 +5,11 @@ import path from "node:path";
 import { z } from "zod";
 
 import type { AppReleaseChannel } from "../features/auto-updater.js";
+import {
+  DEFAULT_DESKTOP_ZOOM_FACTOR,
+  clampDesktopZoomFactor,
+  coerceDesktopZoomFactor,
+} from "../features/zoom.js";
 
 export type DesktopUpdateMode = "automatic" | "notify" | "off";
 
@@ -20,6 +25,9 @@ export interface DesktopSettings {
     manageBuiltInDaemon: boolean;
     keepRunningAfterQuit: boolean;
   };
+  display: {
+    zoomFactor: number;
+  };
 }
 
 interface DesktopSettingsPatch {
@@ -27,6 +35,7 @@ interface DesktopSettingsPatch {
   updates?: Partial<DesktopSettings["updates"]>;
   notifications?: Partial<DesktopSettings["notifications"]>;
   daemon?: Partial<DesktopSettings["daemon"]>;
+  display?: Partial<DesktopSettings["display"]>;
 }
 
 export interface DesktopSettingsStore {
@@ -46,6 +55,9 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   daemon: {
     manageBuiltInDaemon: true,
     keepRunningAfterQuit: false,
+  },
+  display: {
+    zoomFactor: DEFAULT_DESKTOP_ZOOM_FACTOR,
   },
 };
 
@@ -73,12 +85,23 @@ const DaemonSchema = z
   })
   .catch(() => ({ ...DEFAULT_DESKTOP_SETTINGS.daemon }));
 
+const DisplaySchema = z
+  .looseObject({
+    zoomFactor: z
+      .number()
+      .refine(Number.isFinite)
+      .transform(clampDesktopZoomFactor)
+      .catch(DEFAULT_DESKTOP_SETTINGS.display.zoomFactor),
+  })
+  .catch(() => ({ ...DEFAULT_DESKTOP_SETTINGS.display }));
+
 const DesktopSettingsSchema = z
   .looseObject({
     releaseChannel: ReleaseChannelSchema.catch(DEFAULT_DESKTOP_SETTINGS.releaseChannel),
     updates: UpdatesSchema,
     notifications: NotificationsSchema,
     daemon: DaemonSchema,
+    display: DisplaySchema,
   })
   .catch(() => buildDefaultSettings());
 
@@ -131,6 +154,7 @@ function buildDefaultSettings(): StoredDesktopSettings {
     updates: { ...DEFAULT_DESKTOP_SETTINGS.updates },
     notifications: { ...DEFAULT_DESKTOP_SETTINGS.notifications },
     daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon },
+    display: { ...DEFAULT_DESKTOP_SETTINGS.display },
   };
 }
 
@@ -153,6 +177,9 @@ function toDesktopSettings(stored: StoredDesktopSettings): DesktopSettings {
     daemon: {
       manageBuiltInDaemon: stored.daemon.manageBuiltInDaemon,
       keepRunningAfterQuit: stored.daemon.keepRunningAfterQuit,
+    },
+    display: {
+      zoomFactor: stored.display.zoomFactor,
     },
   };
 }
@@ -197,6 +224,13 @@ function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
     }
   }
 
+  if (isRecord(input.display)) {
+    const zoomFactor = coerceDesktopZoomFactor(input.display.zoomFactor);
+    if (zoomFactor !== null) {
+      patch.display = { zoomFactor };
+    }
+  }
+
   return patch;
 }
 
@@ -231,6 +265,7 @@ function mergeDesktopSettings(
     updates: { ...current.updates, ...patch.updates },
     notifications: { ...current.notifications, ...patch.notifications },
     daemon: { ...current.daemon, ...patch.daemon },
+    display: { ...current.display, ...patch.display },
   };
 }
 

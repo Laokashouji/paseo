@@ -660,6 +660,7 @@ describe("loadSettingsFromStorage", () => {
         updates: { mode: "automatic" },
         notifications: { playSound: true },
         daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
+        display: { zoomFactor: 1 },
       },
     });
     const deps = makeDeps({
