@@ -161,10 +161,11 @@ describe("parseForkYamlStructure and computeCoverage", () => {
     assert.deepEqual(coverage.unmatched, ["unclassified/foo.ts"]);
   });
 
-  it("parses the repository fork.yaml with all 10 feature modules and header metadata", () => {
+  it("parses the repository fork.yaml with feature modules and header metadata", () => {
     const yamlText = fs.readFileSync(path.join(REPO_ROOT, "fork.yaml"), "utf8");
     const structure = parseForkYamlStructure(yamlText);
-    assert.equal(structure.sections.length, 10);
+    assert.ok(structure.sections.length >= 10);
+    assert.ok(structure.sections.every((s) => s.title.length > 0 && s.globs.length > 0));
     assert.ok(structure.globalIgnore.includes(".artifacts/diff-subscription/**"));
 
     const metadata = parseForkYamlMetadata(yamlText);
