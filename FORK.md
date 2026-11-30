@@ -4,7 +4,7 @@
 
 ## 1. 设计原则与分支拓扑
 
-- **低侵入上游文件**：所有 fork 基础设施文件全部放在新增路径（`.github/workflows/fork-release.yml`、`.github/workflows/upstream-minor-merge.yml`、`scripts/fork/*`、`FORK.md`、`FORK_CHANGELOG.md`），业务增强尽量隔离到独立目录与明确扩展点，减小每次同步上游时的合并冲突面。
+- **低侵入上游文件**：所有 fork 基础设施文件全部放在新增路径（`.github/workflows/fork-release.yml`、`.github/workflows/fork-diff-pages.yml`、`.github/workflows/upstream-minor-merge.yml`、`scripts/fork/*`、`fork.yaml`、`FORK.md`、`FORK_CHANGELOG.md`），业务增强尽量隔离到独立目录与明确扩展点，减小每次同步上游时的合并冲突面。
 - **常规合并优先（每逢上游 minor 版本对齐）**：长期演进的 `fork` 分支采用标准 `git merge --no-ff` 通过同步 PR 分支（`chore/sync-upstream-vX.Y.Z`）合入上游，不强推改写 `fork` 历史；自动优先对齐上游 `upstream/main` 上对应的 `chore(release): reconcile vX.Y.Z` 提交，避免直接合并上游短命发布分支导致后续版本反复冲突 `CHANGELOG.md` 与 `package-lock.json`。
 - **推荐分支结构**：
 
@@ -300,3 +300,21 @@ gh workflow run fork-release.yml \
 4. **内容风格与验收底线**
    - **视觉优先、精炼克制**：优先用结构清晰、重点明确的飞书原生可编辑画板（`<whiteboard type="svg">`）和脱敏实机界面截图配少数说明文字，避免大段纯文字堆砌或粘贴大段源码。
    - **写后必验**：所有飞书写操作显式使用 `--as user`；写完必须用 `lark-cli docs +fetch --as user --doc <doc_id>` 回读确认内容和链接未降级；新增或改动画板必须执行 `lark-cli whiteboard +export --whiteboard-token <token> --output-type preview` 导出预览图并肉眼核验无文字截断或重叠。
+
+## 7. Fork 差异可视化展示页（`protolambda/forkdiff` + GitHub Pages）
+
+仓库根目录的 `fork.yaml` 将所有相对上游 `getpaseo/paseo` 的改动按功能模块分组并附中文说明，配合 `.github/workflows/fork-diff-pages.yml` 在每次推送 `fork` 分支时自动生成交互式静态差异站并发布至 GitHub Pages（`https://laokashouji.github.io/paseo/`）。
+
+- **自动基线对齐**：构建脚本 `scripts/fork/forkdiff.mjs` 自动计算 `git merge-base upstream/main HEAD` 并写入临时解析配置，页面只展示 Fork 净改动，不会把上游新提交误算作删除行。
+- **本地核查与生成**：
+
+```bash
+# 仅校验 fork.yaml 覆盖率（零外部依赖，不需要安装 Go）
+./scripts/fork/build-forkdiff.sh --check-coverage --strict-coverage
+
+# 本地生成静态展示页到 .dev/forkdiff/index.html（需本机安装 Go 或 forkdiff）
+./scripts/fork/build-forkdiff.sh
+open .dev/forkdiff/index.html
+```
+
+> 新增或重构 Fork 特性目录后，同步更新 `fork.yaml` 中对应模块的 `globs`，即可避免改动落入 `Other changes`。
