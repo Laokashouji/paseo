@@ -134,6 +134,19 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 
+function resolveIdleRecapWrapperStyle(hasTurnFooter: boolean, hasPendingPermissions: boolean) {
+  if (hasTurnFooter && hasPendingPermissions) {
+    return stylesheet.idleRecapAfterFooterBeforePermissions;
+  }
+  if (hasTurnFooter) {
+    return stylesheet.idleRecapAfterFooter;
+  }
+  if (hasPendingPermissions) {
+    return stylesheet.idleRecapBeforePermissions;
+  }
+  return stylesheet.listHeaderContent;
+}
+
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
@@ -148,12 +161,16 @@ function renderLiveAuxiliaryNode(input: {
   ) {
     return null;
   }
+  const idleRecapStyle = resolveIdleRecapWrapperStyle(
+    Boolean(input.turnFooter),
+    Boolean(input.pendingPermissions),
+  );
   return (
     <>
       {input.turnFooter}
       {input.idleRecap ? (
         <View style={stylesheet.contentWrapper}>
-          <View style={stylesheet.listHeaderContent}>{input.idleRecap}</View>
+          <View style={idleRecapStyle}>{input.idleRecap}</View>
         </View>
       ) : null}
       {input.pendingPermissions ? (
@@ -2044,6 +2061,20 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
   listHeaderContent: {
     gap: theme.spacing[3],
+  },
+  idleRecapAfterFooter: {
+    gap: theme.spacing[3],
+    // TurnFooter reserves TURN_FOOTER_BOTTOM_SPACING (32px); pull the card up so it sits 12px below.
+    marginTop: -(TURN_FOOTER_BOTTOM_SPACING - theme.spacing[3]),
+  },
+  idleRecapBeforePermissions: {
+    gap: theme.spacing[3],
+    marginBottom: theme.spacing[3],
+  },
+  idleRecapAfterFooterBeforePermissions: {
+    gap: theme.spacing[3],
+    marginTop: -(TURN_FOOTER_BOTTOM_SPACING - theme.spacing[3]),
+    marginBottom: theme.spacing[3],
   },
   syncingIndicator: {
     flexDirection: "row",
