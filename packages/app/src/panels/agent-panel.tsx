@@ -143,6 +143,7 @@ interface ChatAgentStateShape {
   options?: Agent["options"];
   controls?: Agent["controls"];
   lastError?: Agent["lastError"] | null;
+  idleRecap?: Agent["idleRecap"] | null;
 }
 
 interface ChatAgentSelectedState extends ChatAgentStateShape {
@@ -176,6 +177,7 @@ const EMPTY_CHAT_AGENT_STATE: ChatAgentSelectedState = {
   status: null,
   cwd: null,
   lastError: null,
+  idleRecap: null,
   archivedAt: null,
   requiresAttention: false,
   attentionReason: null,
@@ -203,6 +205,7 @@ function selectChatAgentState(
     options: agent.options,
     controls: agent.controls,
     lastError: agent.lastError ?? null,
+    idleRecap: agent.idleRecap ?? null,
     archivedAt: agent.archivedAt ?? null,
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
@@ -231,6 +234,7 @@ function buildChatAgentFromState(
     options: state.options,
     controls: state.controls,
     lastError: state.lastError ?? null,
+    idleRecap: state.idleRecap ?? null,
     projectPlacement,
   };
 }
@@ -654,6 +658,7 @@ function AgentPanelBody({
           options: agentState.options,
           controls: agentState.controls,
           lastError: agentState.lastError ?? null,
+          idleRecap: agentState.idleRecap ?? null,
           projectPlacement,
         }
       : null;

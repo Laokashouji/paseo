@@ -685,4 +685,157 @@ describe("Interactive cards (browser)", () => {
     const row = queries.getByTestId("interactive-live-card-view_update");
     expect(row.textContent).toContain("v2");
   });
+
+  it("renders numbered one-per-row options with a built-in custom free-text option for choice and multichoice fields", async () => {
+    const view: InteractiveCardView = {
+      version: 1,
+      title: "Pick Your Options",
+      fallback: "Pick options",
+      sections: [
+        {
+          items: [
+            {
+              type: "field",
+              name: "strategy",
+              label: "Deployment strategy",
+              kind: "choice",
+              options: [
+                { value: "canary", label: "Canary rollout", description: "Gradual traffic shift" },
+                { value: "blue_green", label: "Blue-green cutover" },
+              ],
+            },
+            {
+              type: "field",
+              name: "strict_env",
+              label: "Target environment",
+              kind: "choice",
+              allowCustom: false,
+              options: [
+                { value: "staging", label: "Staging" },
+                { value: "prod", label: "Production" },
+              ],
+            },
+            {
+              type: "field",
+              name: "checks",
+              label: "Extra checks",
+              kind: "multichoice",
+              options: [
+                { value: "lint", label: "Lint" },
+                { value: "e2e", label: "E2E" },
+              ],
+            },
+            {
+              type: "button",
+              label: "Submit choices",
+              variant: "primary",
+              action: { kind: "reply", id: "submit-choices", reply: "Submitted", submit: true },
+            },
+          ],
+        },
+      ],
+    };
+
+    const submitMock = vi.fn<DaemonClient["submitAgentCard"]>(async (req) => ({
+      requestId: "req-choice-custom",
+      agentId: req.agentId,
+      cardKey: req.cardKey,
+      ok: true,
+      action: {
+        cardKey: req.cardKey,
+        actionId: req.actionId,
+        version: req.expectedVersion ?? 1,
+        clientMessageId: req.clientMessageId,
+        text: "Submitted",
+        status: "sent",
+        revision: 1,
+        createdAt: "2026-11-30T00:00:00.000Z",
+        updatedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }));
+    const client = { submitAgentCard: submitMock } as unknown as DaemonClient;
+
+    const cardId = "view_998877665544";
+    applyAgentCardsSnapshot("srv-1", "ag-choices", {
+      views: [
+        {
+          id: cardId,
+          agentId: "ag-choices",
+          version: 1,
+          view,
+          createdAt: "2026-11-30T00:00:00.000Z",
+          updatedAt: "2026-11-30T00:00:00.000Z",
+        },
+      ],
+      inlineBlockKeys: [],
+      actions: [],
+    });
+
+    const node = renderInteractiveToolCard({
+      serverId: "srv-1",
+      agentId: "ag-choices",
+      client,
+      interactive: true,
+      toolName: "paseo.view_show",
+      toolStatus: "completed",
+      toolInput: { view },
+      toolOutput: `Created live card ${cardId} (version 1).`,
+    });
+    expect(node).not.toBeNull();
+    const { queries } = mount(node!);
+
+    // Predefined choice rows carry numbered prefixes and description
+    const firstOpt = queries.getByTestId("interactive-card-choice-strategy-canary");
+    const secondOpt = queries.getByTestId("interactive-card-choice-strategy-blue_green");
+    const customOpt = queries.getByTestId("interactive-card-choice-custom-strategy");
+    expect(firstOpt.textContent).toContain("1.");
+    expect(firstOpt.textContent).toContain("Canary rollout");
+    expect(firstOpt.textContent).toContain("Gradual traffic shift");
+    expect(secondOpt.textContent).toContain("2.");
+    expect(customOpt.textContent).toContain("3.");
+
+    // allowCustom: false hides the custom free-text option
+    expect(queries.queryByTestId("interactive-card-choice-custom-strict_env")).toBeNull();
+
+    // Activate custom choice and type through a predefined option prefix without losing custom state
+    act(() => {
+      fireEvent.click(customOpt);
+    });
+    const customInput = queries.getByTestId("interactive-card-choice-custom-input-strategy");
+    act(() => {
+      fireEvent.change(customInput, { target: { value: "canary" } });
+    });
+    act(() => {
+      fireEvent.change(customInput, { target: { value: "Shadow traffic first" } });
+    });
+
+    // Type through predefined prefix "lint" -> "lint rules " in multichoice without falsely selecting Lint or eating trailing spaces
+    act(() => {
+      fireEvent.click(queries.getByTestId("interactive-card-multi-custom-checks"));
+    });
+    const multiCustomInput = queries.getByTestId(
+      "interactive-card-multi-custom-input-checks",
+    ) as HTMLInputElement;
+    act(() => {
+      fireEvent.change(multiCustomInput, { target: { value: "lint" } });
+    });
+    act(() => {
+      fireEvent.change(multiCustomInput, { target: { value: "lint rules " } });
+    });
+    expect(multiCustomInput.value).toBe("lint rules ");
+    act(() => {
+      fireEvent.click(queries.getByTestId("interactive-card-multi-checks-e2e"));
+    });
+
+    await act(async () => {
+      fireEvent.click(queries.getByTestId("interactive-card-button-submit-choices"));
+      await Promise.resolve();
+    });
+
+    expect(submitMock).toHaveBeenCalledTimes(1);
+    expect(submitMock.mock.calls[0]?.[0]?.values).toMatchObject({
+      strategy: "Shadow traffic first",
+      checks: JSON.stringify(["e2e", "lint rules"]),
+    });
+  });
 });

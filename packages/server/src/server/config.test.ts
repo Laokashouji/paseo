@@ -275,3 +275,55 @@ test("loads private plugin registry settings through the configuration boundary"
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("resolves defaults and persisted overrides for autoAgentTitle and idleRecap", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "paseo-automation-config-"));
+  try {
+    const defaults = loadConfig(home, { env: {} });
+    expect(defaults.autoAgentTitle).toEqual({
+      enabled: true,
+      renameOnIdleRecap: true,
+      allowOverwriteManualTitle: false,
+      includeAgentCreated: false,
+    });
+    expect(defaults.idleRecap).toEqual({
+      enabled: true,
+      idleHours: 4,
+      includeAgentCreated: false,
+    });
+
+    await writeFile(
+      path.join(home, "config.json"),
+      JSON.stringify({
+        agents: {
+          autoAgentTitle: {
+            enabled: true,
+            renameOnIdleRecap: false,
+            allowOverwriteManualTitle: true,
+            includeAgentCreated: true,
+          },
+          idleRecap: {
+            enabled: false,
+            idleHours: 8,
+            includeAgentCreated: true,
+          },
+        },
+      }),
+    );
+
+    const custom = loadConfig(home, { env: {} });
+    expect(custom.autoAgentTitle).toEqual({
+      enabled: true,
+      renameOnIdleRecap: false,
+      allowOverwriteManualTitle: true,
+      includeAgentCreated: true,
+    });
+    expect(custom.idleRecap).toEqual({
+      enabled: false,
+      idleHours: 8,
+      includeAgentCreated: true,
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

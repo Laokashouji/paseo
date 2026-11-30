@@ -195,6 +195,23 @@ const AgentMetadataGenerationSchema = z
   })
   .strict();
 
+const AgentAutoAgentTitleSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    renameOnIdleRecap: z.boolean().optional(),
+    allowOverwriteManualTitle: z.boolean().optional(),
+    includeAgentCreated: z.boolean().optional(),
+  })
+  .strict();
+
+const AgentIdleRecapSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    idleHours: z.number().finite().positive().max(720).optional(),
+    includeAgentCreated: z.boolean().optional(),
+  })
+  .strict();
+
 const BUILTIN_PROVIDER_IDS = ["claude", "codex", "copilot", "opencode", "pi", "omp"] as const;
 
 function isLegacyProviderEntry(value: unknown): boolean {
@@ -386,6 +403,8 @@ export const PersistedConfigSchema = z
         resumePrompt: z.string().optional(),
         catalogRefreshTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
         metadataGeneration: AgentMetadataGenerationSchema.optional(),
+        autoAgentTitle: AgentAutoAgentTitleSchema.optional(),
+        idleRecap: AgentIdleRecapSchema.optional(),
         skills: z
           .object({ selection: ConfigAgentSkillSelectionSchema.optional() })
           .strict()

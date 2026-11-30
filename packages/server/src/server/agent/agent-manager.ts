@@ -86,7 +86,13 @@ import {
   foldHookFeatureValues,
   type ProviderOptionsPatch,
 } from "./option-controls.js";
-import type { StoredAgentRecord, AgentStorage } from "./agent-storage.js";
+import type {
+  AgentCreatorKind,
+  AgentStorage,
+  StoredAgentAutoTitle,
+  StoredAgentIdleRecap,
+  StoredAgentRecord,
+} from "./agent-storage.js";
 import type { AgentOwner } from "./agent-owner.js";
 import {
   buildUnattendedHubPermissionDenyResponse,
@@ -228,6 +234,9 @@ interface ResumeAgentOptions {
   metadata?: AgentMetadata;
   workspaceId?: string;
   owner?: AgentOwner;
+  createdBy?: AgentCreatorKind;
+  autoTitle?: StoredAgentAutoTitle;
+  idleRecap?: StoredAgentIdleRecap | null;
   background?: boolean;
   attention?: AttentionState;
 }
@@ -423,6 +432,9 @@ export interface CreateAgentOptions {
   // undefined is an explicit decision: the agent never appears in the sidebar.
   workspaceId: string | undefined;
   owner?: AgentOwner;
+  createdBy?: AgentCreatorKind;
+  autoTitle?: StoredAgentAutoTitle;
+  idleRecap?: StoredAgentIdleRecap | null;
   /** Background agents stay out of discovery, tabs, tracks and attention. Fixed at creation. */
   background?: boolean;
 }
@@ -557,6 +569,9 @@ interface ManagedAgentBase {
    */
   workspaceId?: string;
   owner?: AgentOwner;
+  createdBy?: AgentCreatorKind;
+  autoTitle?: StoredAgentAutoTitle;
+  idleRecap?: StoredAgentIdleRecap | null;
   capabilities: AgentCapabilityFlags;
   config: AgentSessionConfig;
   /** Explicit launch overrides, before per-opening hooks and daemon-owned variables. */
@@ -811,6 +826,111 @@ function createAbortError(signal: AbortSignal | undefined, fallbackMessage: stri
 /** The user labels and plugin metadata an agent carries; both default to empty. */
 function agentEntityData(source?: { labels?: Record<string, string>; metadata?: AgentMetadata }) {
   return { labels: source?.labels ?? {}, metadata: source?.metadata ?? {} };
+}
+
+function agentAutomationData(source?: {
+  createdBy?: AgentCreatorKind;
+  autoTitle?: StoredAgentAutoTitle;
+  idleRecap?: StoredAgentIdleRecap | null;
+}) {
+  return {
+    ...(source?.createdBy ? { createdBy: source.createdBy } : {}),
+    ...(source?.autoTitle ? { autoTitle: source.autoTitle } : {}),
+    ...(source?.idleRecap !== undefined ? { idleRecap: source.idleRecap } : {}),
+  };
+}
+
+function buildNextAutoTitleState(params: {
+  currentAutoTitle: StoredAgentAutoTitle | undefined;
+  normalizedTitle: string;
+  stage: "initial" | "refined" | "idle_recap";
+  userTurnCount: number;
+  firstUserPrompt?: string | null;
+}): StoredAgentAutoTitle {
+  const initialTitle =
+    params.currentAutoTitle?.initialTitle ??
+    (params.firstUserPrompt
+      ? resolveCreateAgentTitles({ initialPrompt: params.firstUserPrompt }).provisionalTitle
+      : null);
+  return {
+    state: params.stage === "initial" ? "initial" : "refined",
+    initialTitle,
+    generatedTitle: params.normalizedTitle,
+    userTurnCount: params.userTurnCount,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function mergeResumeAutomationData(
+  options: ResumeAgentOptions | undefined,
+  record: StoredAgentRecord | null,
+) {
+  return {
+    createdBy: options?.createdBy ?? record?.createdBy,
+    autoTitle: options?.autoTitle ?? record?.autoTitle,
+    idleRecap: options?.idleRecap !== undefined ? options.idleRecap : record?.idleRecap,
+  };
+}
+
+function resolveIdleRecapRejectionReason(params: {
+  liveAgent: LiveManagedAgent | undefined;
+  storedRecord: StoredAgentRecord | null;
+  hasRegistry: boolean;
+  basedOnActivityAt: string;
+}): string | null {
+  const { liveAgent, storedRecord, hasRegistry, basedOnActivityAt } = params;
+  if (liveAgent && (liveAgent.lifecycle === "running" || liveAgent.lifecycle === "initializing")) {
+    return "agent_active";
+  }
+  if (hasRegistry && !storedRecord) {
+    return "not_found";
+  }
+  if (
+    storedRecord &&
+    (storedRecord.internal || storedRecord.background || storedRecord.archivedAt)
+  ) {
+    return "ineligible";
+  }
+  const storedActive =
+    !liveAgent &&
+    storedRecord &&
+    (storedRecord.lastStatus === "running" || storedRecord.lastStatus === "initializing");
+  if (storedActive) {
+    return "agent_active";
+  }
+  const currentActivityAt =
+    storedRecord?.lastActivityAt ?? storedRecord?.updatedAt ?? liveAgent?.updatedAt.toISOString();
+  return currentActivityAt === basedOnActivityAt ? null : "activity_changed";
+}
+
+function isAgentTitleLocked(params: {
+  autoTitle: StoredAgentAutoTitle | undefined;
+  currentTitle: string | null;
+  firstUserPrompt?: string | null;
+}): boolean {
+  const { autoTitle, currentTitle, firstUserPrompt } = params;
+  if (autoTitle?.state === "locked") {
+    return true;
+  }
+  const normalizedCurrent = currentTitle?.trim() || null;
+  if (!normalizedCurrent) {
+    return false;
+  }
+  if (autoTitle?.state === "initial" || autoTitle?.state === "refined") {
+    const generated = autoTitle.generatedTitle?.trim() || null;
+    return generated !== null && normalizedCurrent !== generated;
+  }
+  if (autoTitle?.state === "pending") {
+    const initialTitle = autoTitle.initialTitle?.trim() || null;
+    if (initialTitle !== null) {
+      return normalizedCurrent !== initialTitle;
+    }
+  }
+  if (firstUserPrompt) {
+    const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: firstUserPrompt });
+    return normalizedCurrent !== provisionalTitle;
+  }
+  return false;
 }
 
 // PASEO_WORKSPACE_ID lets an agent rename or archive its own workspace; several workspaces can
@@ -1772,6 +1892,9 @@ export class AgentManager {
           metadata: record.metadata,
           workspaceId: record.workspaceId,
           owner: record.owner,
+          createdBy: record.createdBy,
+          autoTitle: record.autoTitle,
+          idleRecap: record.idleRecap,
           background: record.background,
           env: record.launchEnv,
         });
@@ -1856,6 +1979,9 @@ export class AgentManager {
       initialTitle: options.initialTitle,
       workspaceId: options.workspaceId,
       owner: options.owner,
+      createdBy: options.createdBy,
+      autoTitle: options.autoTitle,
+      idleRecap: options.idleRecap,
       background: options.background,
       launchEnv: options.env ? { ...options.env } : undefined,
       historyPrimed: true,
@@ -1890,6 +2016,9 @@ export class AgentManager {
       metadata?: AgentMetadata;
       workspaceId?: string;
       owner?: AgentOwner;
+      createdBy?: AgentCreatorKind;
+      autoTitle?: StoredAgentAutoTitle;
+      idleRecap?: StoredAgentIdleRecap | null;
       background?: boolean;
       attention?: AttentionState;
     },
@@ -1936,6 +2065,9 @@ export class AgentManager {
       metadata?: AgentMetadata;
       workspaceId?: string;
       owner?: AgentOwner;
+      createdBy?: AgentCreatorKind;
+      autoTitle?: StoredAgentAutoTitle;
+      idleRecap?: StoredAgentIdleRecap | null;
       background?: boolean;
       attention?: AttentionState;
     },
@@ -2004,6 +2136,7 @@ export class AgentManager {
     return this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
       ...options,
+      ...mergeResumeAutomationData(options, record),
       // The caller read its metadata and attention before this turn in the lane; a setMetadata
       // or attention clear queued ahead of it has saved a newer record, the one the open hooks saw.
       ...(record
@@ -2106,6 +2239,7 @@ export class AgentManager {
         launchedOptions,
         labels: input.labels,
         workspaceId: input.workspaceId,
+        createdBy: "human",
         timelineRows,
         timelineNextSeq: timelineRows.length + 1,
         sessionMetrics: imported.sessionMetrics,
@@ -2263,6 +2397,9 @@ export class AgentManager {
         metadata: existing.metadata,
         workspaceId: existing.workspaceId,
         owner: existing.owner,
+        createdBy: existing.createdBy,
+        autoTitle: existing.autoTitle,
+        idleRecap: existing.idleRecap,
         background: existing.background,
         launchEnv: existing.launchEnv,
         createdAt: existing.createdAt,
@@ -2728,6 +2865,9 @@ export class AgentManager {
         cwd: record.cwd,
         workspaceId: record.workspaceId,
         owner: record.owner,
+        ...(record.createdBy ? { createdBy: record.createdBy } : {}),
+        ...(record.autoTitle ? { autoTitle: record.autoTitle } : {}),
+        ...(record.idleRecap ? { idleRecap: record.idleRecap } : {}),
         session: null,
         capabilities: STORED_AGENT_CAPABILITIES,
         config: buildStoredAgentConfig(record),
@@ -2984,7 +3124,11 @@ export class AgentManager {
     }
   }
 
-  async setTitle(agentId: string, title: string): Promise<void> {
+  async setTitle(
+    agentId: string,
+    title: string,
+    options?: { source?: "manual" | "provisional"; touchUpdatedAt?: boolean },
+  ): Promise<void> {
     const agent = this.requireAgent(agentId);
     const normalizedTitle = title.trim();
     if (!normalizedTitle) {
@@ -2997,9 +3141,199 @@ export class AgentManager {
     ) {
       return;
     }
-    this.touchUpdatedAt(agent);
-    await this.persistSnapshot(agent, { title: normalizedTitle });
+    const nowIso = new Date().toISOString();
+    const nextAutoTitle: StoredAgentAutoTitle =
+      options?.source === "provisional"
+        ? (agent.autoTitle ?? {
+            state: "pending",
+            initialTitle: normalizedTitle,
+            updatedAt: nowIso,
+          })
+        : {
+            ...agent.autoTitle,
+            state: "locked",
+            updatedAt: nowIso,
+          };
+    agent.autoTitle = nextAutoTitle;
+    if (options?.touchUpdatedAt !== false) {
+      this.touchUpdatedAt(agent);
+    }
+    await this.persistSnapshot(agent, { title: normalizedTitle, autoTitle: nextAutoTitle });
     this.emitState(agent, { persist: false });
+  }
+
+  async readTimelineItemsForSummary(agentId: string): Promise<AgentTimelineItem[]> {
+    if (this.timelineStore.has(agentId)) {
+      return this.timelineStore.getItems(agentId);
+    }
+    if (!this.durableTimelineStore) {
+      return [];
+    }
+    const rows = await this.durableTimelineStore.getCommittedRows(agentId);
+    return rows.map((row) => row.item);
+  }
+
+  async applyAutoGeneratedTitle(
+    agentId: string,
+    candidateTitle: string,
+    options: {
+      stage: "initial" | "refined" | "idle_recap";
+      userTurnCount: number;
+      allowOverwriteManualTitle: boolean;
+      firstUserPrompt?: string | null;
+    },
+  ): Promise<{ applied: boolean; reason?: string }> {
+    const normalizedTitle = candidateTitle.trim();
+    if (!normalizedTitle) {
+      return { applied: false, reason: "empty" };
+    }
+    return this.runLifecycleMutation(agentId, () =>
+      this.applyAutoGeneratedTitleUnlocked(agentId, normalizedTitle, options),
+    );
+  }
+
+  private async applyAutoGeneratedTitleUnlocked(
+    agentId: string,
+    normalizedTitle: string,
+    options: {
+      stage: "initial" | "refined" | "idle_recap";
+      userTurnCount: number;
+      allowOverwriteManualTitle: boolean;
+      firstUserPrompt?: string | null;
+    },
+  ): Promise<{ applied: boolean; reason?: string }> {
+    const storedRecord = this.registry ? await this.registry.get(agentId) : null;
+    if (this.agentsAwaitingInitialSnapshotPersist.has(agentId) && this.registry && !storedRecord) {
+      return { applied: false, reason: "not_persisted" };
+    }
+    const liveAgent = this.agents.get(agentId);
+    if ((this.registry && !storedRecord) || (!this.registry && !liveAgent)) {
+      return { applied: false, reason: "not_found" };
+    }
+    const currentAutoTitle = liveAgent?.autoTitle ?? storedRecord?.autoTitle;
+    const currentTitle = storedRecord?.title ?? liveAgent?.config.title ?? null;
+    if (
+      isAgentTitleLocked({
+        autoTitle: currentAutoTitle,
+        currentTitle,
+        firstUserPrompt: options.firstUserPrompt,
+      }) &&
+      !options.allowOverwriteManualTitle
+    ) {
+      return { applied: false, reason: "manual_locked" };
+    }
+    const nextAutoTitle = buildNextAutoTitleState({
+      currentAutoTitle,
+      normalizedTitle,
+      stage: options.stage,
+      userTurnCount: options.userTurnCount,
+      firstUserPrompt: options.firstUserPrompt,
+    });
+    const updatedRecord = this.registry
+      ? await this.registry.setTitle(agentId, normalizedTitle, {
+          touchUpdatedAt: false,
+          autoTitle: nextAutoTitle,
+        })
+      : null;
+    this.publishUpdatedAgentAutomationState(liveAgent, updatedRecord, { autoTitle: nextAutoTitle });
+    return { applied: true };
+  }
+
+  private publishUpdatedAgentAutomationState(
+    liveAgent: LiveManagedAgent | undefined,
+    updatedRecord: StoredAgentRecord | null,
+    patch: { autoTitle?: StoredAgentAutoTitle },
+  ): void {
+    if (liveAgent) {
+      if (patch.autoTitle) {
+        liveAgent.autoTitle = patch.autoTitle;
+      }
+      this.emitState(liveAgent, { persist: false });
+      return;
+    }
+    if (updatedRecord && !updatedRecord.internal) {
+      this.dispatchStoredAgentState(updatedRecord);
+    }
+  }
+
+  async applyIdleRecap(
+    agentId: string,
+    recap: {
+      summary: string;
+      nextSteps: string[];
+      generatedAt: string;
+      basedOnActivityAt: string;
+    },
+  ): Promise<{ applied: boolean; reason?: string }> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const liveAgent = this.agents.get(agentId);
+      const storedRecord = this.registry ? await this.registry.get(agentId) : null;
+      const rejection = resolveIdleRecapRejectionReason({
+        liveAgent,
+        storedRecord,
+        hasRegistry: Boolean(this.registry),
+        basedOnActivityAt: recap.basedOnActivityAt,
+      });
+      if (rejection) {
+        return { applied: false, reason: rejection };
+      }
+      const nextRecap: StoredAgentIdleRecap = {
+        summary: recap.summary,
+        nextSteps: recap.nextSteps,
+        generatedAt: recap.generatedAt,
+        basedOnActivityAt: recap.basedOnActivityAt,
+      };
+      const updatedRecord = this.registry
+        ? await this.registry.setIdleRecap(agentId, nextRecap)
+        : null;
+      if (liveAgent) {
+        liveAgent.idleRecap = nextRecap;
+        this.emitState(liveAgent, { persist: false });
+      } else if (updatedRecord && !updatedRecord.internal) {
+        this.dispatchStoredAgentState(updatedRecord);
+      }
+      return { applied: true };
+    });
+  }
+
+  async dismissIdleRecap(agentId: string): Promise<void> {
+    await this.runLifecycleMutation(agentId, async () => {
+      const liveAgent = this.agents.get(agentId);
+      const nowIso = new Date().toISOString();
+      if (this.registry) {
+        const storedRecord = await this.registry.get(agentId);
+        if (!storedRecord) {
+          throw new Error(`Agent not found: ${agentId}`);
+        }
+        if (!storedRecord.idleRecap) {
+          return;
+        }
+        const nextRecap: StoredAgentIdleRecap = {
+          ...storedRecord.idleRecap,
+          dismissedAt: nowIso,
+          dismissedForActivityAt: storedRecord.idleRecap.basedOnActivityAt,
+        };
+        const updatedRecord = await this.registry.setIdleRecap(agentId, nextRecap);
+        if (liveAgent) {
+          liveAgent.idleRecap = nextRecap;
+          this.emitState(liveAgent, { persist: false });
+        } else if (updatedRecord && !updatedRecord.internal) {
+          this.dispatchStoredAgentState(updatedRecord);
+        }
+        return;
+      }
+      if (!liveAgent) {
+        throw new Error(`Agent not found: ${agentId}`);
+      }
+      if (liveAgent.idleRecap) {
+        liveAgent.idleRecap = {
+          ...liveAgent.idleRecap,
+          dismissedAt: nowIso,
+          dismissedForActivityAt: liveAgent.idleRecap.basedOnActivityAt,
+        };
+        this.emitState(liveAgent, { persist: false });
+      }
+    });
   }
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
@@ -3054,12 +3388,18 @@ export class AgentManager {
       throw new Error(`Agent not found: ${agentId}`);
     }
 
-    const nextRecord = {
+    const nextUpdatedAt = this.nextStoredUpdatedAt(record);
+    const nextRecord: StoredAgentRecord = {
       ...record,
-      ...(patch.title ? { title: patch.title } : {}),
+      ...(patch.title
+        ? {
+            title: patch.title,
+            autoTitle: { ...record.autoTitle, state: "locked" as const, updatedAt: nextUpdatedAt },
+          }
+        : {}),
       ...(patch.labels ? { labels: applyRecordPatch(record.labels, patch.labels) } : {}),
       ...(patch.metadata ? { metadata: applyRecordPatch(record.metadata, patch.metadata) } : {}),
-      updatedAt: this.nextStoredUpdatedAt(record),
+      updatedAt: nextUpdatedAt,
     };
     await registry.upsert(nextRecord);
     return nextRecord;
@@ -4647,6 +4987,7 @@ export class AgentManager {
         lastUserMessageAt: now,
         labels,
         workspaceId: targetWorkspaceId,
+        createdBy: source.createdBy,
       },
     );
 
@@ -4970,6 +5311,9 @@ export class AgentManager {
     agentId: string,
     options: {
       createdAt?: Date;
+      createdBy?: AgentCreatorKind;
+      autoTitle?: StoredAgentAutoTitle;
+      idleRecap?: StoredAgentIdleRecap | null;
       updatedAt?: Date;
       lastUserMessageAt?: Date | null;
       labels?: Record<string, string>;
@@ -5199,6 +5543,9 @@ export class AgentManager {
           persistence?: AgentPersistenceHandle;
           workspaceId?: string;
           owner?: AgentOwner;
+          createdBy?: AgentCreatorKind;
+          autoTitle?: StoredAgentAutoTitle;
+          idleRecap?: StoredAgentIdleRecap | null;
           launchEnv?: Record<string, string>;
         }
       | undefined;
@@ -5253,6 +5600,7 @@ export class AgentManager {
       internal: config.internal ?? false,
       background: params.background,
       ...agentEntityData(options),
+      ...agentAutomationData(options),
     } as ActiveManagedAgent;
   }
 
@@ -5498,7 +5846,7 @@ export class AgentManager {
 
   private async persistSnapshot(
     agent: ManagedAgent,
-    options?: { title?: string | null; internal?: boolean },
+    options?: { title?: string | null; internal?: boolean; autoTitle?: StoredAgentAutoTitle },
   ): Promise<void> {
     if (!this.registry) {
       return;
@@ -6452,7 +6800,13 @@ export class AgentManager {
     )
       return;
     this.touchUpdatedAt(agent);
-    if (item.type === "user_message") agent.lastUserMessageAt = new Date();
+    if (item.type === "user_message") {
+      agent.lastUserMessageAt = new Date();
+      if (agent.idleRecap !== undefined && agent.idleRecap !== null) {
+        agent.idleRecap = null;
+        void this.registry?.setIdleRecap(agent.id, null).catch(() => undefined);
+      }
+    }
     this.recordAndDispatchTimelineItem(agent.id, item, agent.provider, options?.turnId, options);
   }
 

@@ -29,6 +29,7 @@ import {
   measureAntigravityToolBytes,
 } from "./antigravity-mcp-compaction.js";
 import { createAgentMcpServer as createAgentMcpServerWithDependencies } from "./mcp-server.js";
+import { InteractiveCardsService } from "../interactive-cards/service.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import type { AttachedAgentTool } from "../plugins/agent-tools.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
@@ -8843,6 +8844,50 @@ describe("Antigravity MCP tools/list budget compaction", () => {
     } finally {
       await client.close();
       await server.close();
+    }
+  });
+
+  it("advertises concise interactive-card MCP instructions only when view_show is enabled for a foreground agent", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-cards-instructions-"));
+    const cardsService = new InteractiveCardsService({
+      paseoHome: workdir,
+      logger,
+      deliverUserReply: async () => {},
+    });
+
+    const serverWithCards = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake({ provider: "claude" }) as unknown as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      interactiveCardsService: cardsService,
+      callerAgentId: "agent-1",
+      logger,
+    });
+    const clientWithCards = await connectInMemoryMcpClient(serverWithCards);
+
+    const serverWithoutCards = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake({ provider: "claude" }) as unknown as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      callerAgentId: "agent-1",
+      logger,
+    });
+    const clientWithoutCards = await connectInMemoryMcpClient(serverWithoutCards);
+
+    try {
+      const instructions = clientWithCards.getInstructions();
+      expect(instructions).toContain("view_show");
+      expect(instructions).toContain("paseo-cards");
+      expect(clientWithoutCards.getInstructions()).toBeUndefined();
+    } finally {
+      await clientWithCards.close();
+      await serverWithCards.close();
+      await clientWithoutCards.close();
+      await serverWithoutCards.close();
+      cardsService.dispose();
+      await rm(workdir, { recursive: true, force: true });
     }
   });
 });

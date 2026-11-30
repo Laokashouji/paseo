@@ -1,3 +1,4 @@
+import { INTERACTIVE_CARD_TOOL_NAMES } from "@getpaseo/protocol/interactive-cards";
 import { McpServer } from "@modelcontextprotocol/server";
 import type {
   CallToolResult,
@@ -63,12 +64,19 @@ function toWireTool(tool: PaseoToolDefinition): Tool {
   };
 }
 
+const INTERACTIVE_CARDS_MCP_INSTRUCTIONS =
+  "When presenting multi-option decisions, structured comparisons/charts, multi-field forms, or status dashboards in Paseo, prefer rendering an interactive declarative card via view_show or a fenced paseo-view block alongside a concise text summary. Read the paseo-cards skill for the schema; choice/multichoice fields automatically render numbered one-per-row options with a built-in custom free-text option.";
+
 export async function createAgentMcpServer(options: AgentMcpServerOptions): Promise<McpServer> {
   const catalog = await createPaseoToolCatalog(options);
-  const server = new McpServer({
-    name: "agent-mcp",
-    version: "2.0.0",
-  });
+  const hasInteractiveCards = catalog.tools.has(INTERACTIVE_CARD_TOOL_NAMES.show);
+  const server = new McpServer(
+    {
+      name: "agent-mcp",
+      version: "2.0.0",
+    },
+    hasInteractiveCards ? { instructions: INTERACTIVE_CARDS_MCP_INSTRUCTIONS } : undefined,
+  );
 
   let callerProviderAdapter: string | undefined;
   if (options.callerAgentId) {

@@ -153,7 +153,11 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent/agent-projections.js";
+import {
+  buildStoredAgentPayload,
+  projectIdleRecapPayload,
+  toAgentPayload,
+} from "./agent/agent-projections.js";
 import {
   assertPluginTimelineDataSize,
   assertPluginTimelineKind,
@@ -2482,6 +2486,12 @@ export class Session {
     const storedRecord = await this.agentStorage.get(payload.id);
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
+    const idleRecap = projectIdleRecapPayload(storedRecord?.idleRecap);
+    if (idleRecap) {
+      payload.idleRecap = idleRecap;
+    } else {
+      delete payload.idleRecap;
+    }
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
       payload.backgroundWork = this.agentManager.getAgentBackgroundWorkSummary(payload.id);
     }
@@ -2885,6 +2895,8 @@ export class Session {
     switch (msg.type) {
       case "agent.metadata.update.request":
         return this.handleAgentMetadataUpdateRequest(msg);
+      case "agent.idle_recap.dismiss.request":
+        return this.handleAgentIdleRecapDismissRequest(msg);
       case "workspace.metadata.update.request":
         return this.handleWorkspaceMetadataUpdateRequest(msg);
       default:
@@ -4554,6 +4566,34 @@ export class Session {
     }
   }
 
+  private async handleAgentIdleRecapDismissRequest(
+    request: Extract<SessionInboundMessage, { type: "agent.idle_recap.dismiss.request" }>,
+  ): Promise<void> {
+    const { agentId, requestId } = request;
+    this.sessionLogger.info({ agentId, requestId }, "session: agent.idle_recap.dismiss.request");
+    try {
+      await this.agentManager.dismissIdleRecap(agentId);
+      this.emit({
+        type: "agent.idle_recap.dismiss.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, agentId, requestId },
+        "session: agent.idle_recap.dismiss.request error",
+      );
+      this.emit({
+        type: "agent.idle_recap.dismiss.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to dismiss agent idle recap"),
+        },
+      });
+    }
+  }
+
   private async handleWorkspaceMetadataUpdateRequest(
     request: Extract<SessionInboundMessage, { type: "workspace.metadata.update.request" }>,
   ): Promise<void> {
@@ -5194,6 +5234,7 @@ export class Session {
           images,
           attachments,
           labels: resolvedIntent.intent.labels,
+          createdBy: this.resolveCreatedAgentCreator(msg, resolvedIntent.intent.labels),
           metadata: msg.metadata,
           env,
           provisionalTitle,
@@ -5232,6 +5273,21 @@ export class Session {
       });
       throw error;
     }
+  }
+
+  private resolveCreatedAgentCreator(
+    msg: CreateAgentRequestMessage,
+    labels: Record<string, string>,
+  ): "human" | "agent" {
+    if (
+      msg.callerAgentId ||
+      parsePluginClientId(this.clientId) ||
+      labels["paseo.parent-agent-id"] ||
+      labels["paseo.schedule-id"]
+    ) {
+      return "agent";
+    }
+    return "human";
   }
 
   private async resolveSessionCreateAgentIntent(input: {
@@ -9660,7 +9716,9 @@ export class Session {
     const stored = await this.agentStorage.get(agentId);
     if (stored && !stored.title && !stored.lastUserMessageAt) {
       const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: text });
-      if (provisionalTitle) await this.agentManager.setTitle(agentId, provisionalTitle);
+      if (provisionalTitle) {
+        await this.agentManager.setTitle(agentId, provisionalTitle, { source: "provisional" });
+      }
     }
   }
 

@@ -1,10 +1,15 @@
 import { isSameOrDescendantPath } from "../path-utils.js";
 import type {
+  AgentIdleRecapPayload,
   AgentListItemPayload,
   AgentSnapshotPayload,
   RecentProviderSessionDescriptorPayload,
 } from "../messages.js";
-import type { SerializableAgentConfig, StoredAgentRecord } from "./agent-storage.js";
+import type {
+  SerializableAgentConfig,
+  StoredAgentIdleRecap,
+  StoredAgentRecord,
+} from "./agent-storage.js";
 import type {
   AgentCapabilityFlags,
   AgentOptionControl,
@@ -64,6 +69,27 @@ function normalizeLabels(labels: Record<string, unknown> | undefined): Record<st
   );
 }
 
+export function projectIdleRecapPayload(
+  idleRecap: StoredAgentIdleRecap | null | undefined,
+): AgentIdleRecapPayload | undefined {
+  if (!idleRecap || idleRecap.dismissedAt) {
+    return undefined;
+  }
+  const summary = idleRecap.summary.trim();
+  if (!summary) {
+    return undefined;
+  }
+  const nextSteps = (idleRecap.nextSteps ?? [])
+    .map((step) => step.trim())
+    .filter((step) => step.length > 0);
+  return {
+    summary,
+    ...(nextSteps.length > 0 ? { nextSteps } : {}),
+    generatedAt: idleRecap.generatedAt,
+    basedOnActivityAt: idleRecap.basedOnActivityAt,
+  };
+}
+
 export function resolveEffectiveThinkingOptionId(options: {
   runtimeInfo?: AgentRuntimeInfo | null;
   configuredThinkingOptionId?: string | null;
@@ -113,6 +139,9 @@ export function toStoredAgentRecord(
     internal: options?.internal,
     ...(agent.background ? { background: true } : {}),
     owner: agent.owner,
+    ...(agent.createdBy ? { createdBy: agent.createdBy } : {}),
+    ...(agent.autoTitle ? { autoTitle: agent.autoTitle } : {}),
+    ...(agent.idleRecap ? { idleRecap: agent.idleRecap } : {}),
   } satisfies StoredAgentRecord;
 }
 
@@ -132,6 +161,8 @@ export function toAgentPayload(
     runtimeInfo,
     configuredThinkingOptionId: thinkingOptionId,
   });
+
+  const idleRecap = projectIdleRecapPayload(agent.idleRecap);
 
   const payload: AgentSnapshotPayload = {
     id: agent.id,
@@ -164,6 +195,7 @@ export function toAgentPayload(
     pendingPermissions: sanitizePendingPermissions(agent.pendingPermissions),
     persistence: projectPersistenceHandleForWire(agent.persistence),
     title: options?.title ?? null,
+    ...(idleRecap ? { idleRecap } : {}),
     labels: agent.labels,
     metadata: agent.metadata,
     archivedAt: options?.archivedAt ?? null,
@@ -299,6 +331,8 @@ export function buildStoredAgentPayload(
     buildStoredPersistenceHandle(record, validProviders),
   );
 
+  const idleRecap = projectIdleRecapPayload(record.idleRecap);
+
   return {
     id: record.id,
     provider: record.provider,
@@ -323,6 +357,7 @@ export function buildStoredAgentPayload(
     pendingPermissions: [],
     persistence,
     title: record.title ?? null,
+    ...(idleRecap ? { idleRecap } : {}),
     requiresAttention: record.requiresAttention ?? false,
     attentionReason: record.attentionReason ?? null,
     attentionTimestamp: record.attentionTimestamp ?? null,

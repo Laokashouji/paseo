@@ -8,7 +8,7 @@ import {
   applyMutableProviderConfigToOverrides,
   toWireDaemonConfig,
 } from "./daemon-config-store.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, resolveAutoAgentTitleConfig, resolveIdleRecapConfig } from "./config.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { readSpeechSettings } from "./speech/speech-settings.js";
 import type { PersistedConfig } from "./persisted-config.js";
@@ -2108,6 +2108,85 @@ test("usage policy persists across restart and live reload", async () => {
     );
     await store.reload();
     expect(store.get().usage).toEqual({ enabled: true });
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("autoAgentTitle and idleRecap support partial patches, persistence, and live reload", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "automation-config-"));
+  const resolveWithAutomation = (persisted: PersistedConfig): MutableDaemonConfig => ({
+    ...reloadableConfig(persisted),
+    autoAgentTitle: resolveAutoAgentTitleConfig(persisted.agents?.autoAgentTitle),
+    idleRecap: resolveIdleRecapConfig(persisted.agents?.idleRecap),
+  });
+  try {
+    const initial = resolveWithAutomation({});
+    const store = new DaemonConfigStore(paseoHome, initial, undefined, {
+      reloadSource: {
+        resolve: (persisted) => ({
+          mutable: resolveWithAutomation(persisted),
+          overrideControlledPaths: [],
+        }),
+      },
+    });
+    const autoTitleChanges: unknown[] = [];
+    const idleRecapChanges: unknown[] = [];
+    store.onFieldChange("autoAgentTitle", (value) => autoTitleChanges.push(value));
+    store.onFieldChange("idleRecap", (value) => idleRecapChanges.push(value));
+
+    await store.patch({
+      autoAgentTitle: { allowOverwriteManualTitle: true },
+      idleRecap: { idleHours: 6 },
+    });
+
+    expect(store.get().autoAgentTitle).toEqual({
+      enabled: true,
+      renameOnIdleRecap: true,
+      allowOverwriteManualTitle: true,
+      includeAgentCreated: false,
+    });
+    expect(store.get().idleRecap).toEqual({
+      enabled: true,
+      idleHours: 6,
+      includeAgentCreated: false,
+    });
+
+    await store.patch({ idleRecap: { enabled: false } });
+    expect(store.get().idleRecap).toEqual({
+      enabled: false,
+      idleHours: 6,
+      includeAgentCreated: false,
+    });
+
+    const persisted = loadPersistedConfig(paseoHome);
+    expect(persisted.agents?.autoAgentTitle).toEqual({ allowOverwriteManualTitle: true });
+    expect(persisted.agents?.idleRecap).toEqual({ enabled: false, idleHours: 6 });
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        agents: {
+          autoAgentTitle: { enabled: false, includeAgentCreated: true },
+          idleRecap: { enabled: true, idleHours: 2, includeAgentCreated: true },
+        },
+      }),
+    );
+    const reloaded = await store.reload();
+    expect(reloaded.appliedPaths).toEqual(["agents.autoAgentTitle", "agents.idleRecap"]);
+    expect(store.get().autoAgentTitle).toEqual({
+      enabled: false,
+      renameOnIdleRecap: true,
+      allowOverwriteManualTitle: false,
+      includeAgentCreated: true,
+    });
+    expect(store.get().idleRecap).toEqual({
+      enabled: true,
+      idleHours: 2,
+      includeAgentCreated: true,
+    });
+    expect(autoTitleChanges).toHaveLength(2);
+    expect(idleRecapChanges).toHaveLength(3);
   } finally {
     rmSync(paseoHome, { recursive: true, force: true });
   }

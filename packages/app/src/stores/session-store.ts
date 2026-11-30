@@ -39,6 +39,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type {
   AgentBackgroundWorkSummary,
+  AgentIdleRecapPayload,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
   ServerCapabilities,
@@ -99,6 +100,7 @@ export interface Agent {
   sessionMetrics?: AgentMetric[];
   lastError?: string | null;
   title: string | null;
+  idleRecap?: AgentIdleRecapPayload | null;
   cwd: string;
   workspaceId?: string;
   model: string | null;

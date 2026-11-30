@@ -443,4 +443,111 @@ describe("InteractiveCardsService & MCP tools", () => {
 
     service.dispose();
   });
+
+  it("accepts custom free-text answers on choice and multichoice fields by default and rejects them when allowCustom is false", async () => {
+    const home = await createTempHome();
+    const delivered: Array<{ agentId: string; text: string; clientMessageId: string }> = [];
+    const service = new InteractiveCardsService({
+      paseoHome: home,
+      logger,
+      updateBroadcastCoalesceMs: 0,
+      deliverUserReply: async (input) => {
+        delivered.push(input);
+      },
+    });
+
+    const created = await service.showLiveCard({
+      agentId: "agent-custom",
+      view: {
+        title: "Custom Choices",
+        fallback: "Choose an option",
+        sections: [
+          {
+            items: [
+              {
+                type: "field",
+                name: "approach",
+                label: "Approach",
+                kind: "choice",
+                required: true,
+                options: [
+                  { value: "fast", label: "Fast" },
+                  { value: "safe", label: "Safe" },
+                ],
+              },
+              {
+                type: "field",
+                name: "env",
+                label: "Environment",
+                kind: "choice",
+                allowCustom: false,
+                options: [{ value: "prod", label: "Prod" }],
+              },
+              {
+                type: "field",
+                name: "checks",
+                label: "Checks",
+                kind: "multichoice",
+                options: [{ value: "lint", label: "Lint" }],
+              },
+              {
+                type: "field",
+                name: "strict_checks",
+                label: "Strict Checks",
+                kind: "multichoice",
+                allowCustom: false,
+                options: [{ value: "lint", label: "Lint" }],
+              },
+              {
+                type: "button",
+                label: "Apply",
+                action: { kind: "reply", id: "apply", reply: "Apply choices", submit: true },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    // allowCustom: false still rejects unlisted values for choice & multichoice, and whitespace fails required
+    const strictRejected = await service.submitCardAction({
+      agentId: "agent-custom",
+      cardKey: created.card.id,
+      actionId: "apply",
+      values: {
+        approach: "   ",
+        env: "dev-custom",
+        strict_checks: JSON.stringify(["unlisted"]),
+      },
+      expectedVersion: 1,
+      clientMessageId: "cmsg-strict-fail",
+    });
+    expect(strictRejected.ok).toBe(false);
+    expect(strictRejected.fieldErrors?.approach).toBe("Required");
+    expect(strictRejected.fieldErrors?.env).toBe("Selected value is not in allowed options");
+    expect(strictRejected.fieldErrors?.strict_checks).toBe('Option "unlisted" is not allowed');
+
+    // Default allowCustom accepts custom text for both choice and multichoice
+    const accepted = await service.submitCardAction({
+      agentId: "agent-custom",
+      cardKey: created.card.id,
+      actionId: "apply",
+      values: {
+        approach: "Hybrid rollout",
+        env: "prod",
+        checks: JSON.stringify(["lint", "Load test"]),
+      },
+      expectedVersion: 1,
+      clientMessageId: "cmsg-custom-ok",
+    });
+    expect(accepted.ok).toBe(true);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.text).toContain("- Approach: Hybrid rollout");
+    expect(delivered[0]?.text).toContain("- Environment: Prod (prod)");
+    expect(delivered[0]?.text).toContain("- Checks: Lint, Load test");
+
+    service.dispose();
+  });
 });

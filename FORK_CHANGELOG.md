@@ -2,6 +2,21 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。
 
+## 0.18.503 - 2026-11-30
+
+- **自动对话命名**：后台轻量模型在首轮与后续轮次自动总结更新对话标题，默认保护手动修改后的名称且仅对人手动发起的对话生效。
+- **闲置会话总结**：对话闲置超过设定时长后，在对话底部展示近期进展与后续步骤摘要卡片，支持顺带优化标题与手动关闭。
+
+### 修复
+
+- 修复 Antigravity 与通用 ACP 会话下 MCP 活卡片不显示及轮次折叠后被隐藏的问题
+- 修复仅有评论草稿时无法加入等候队列的问题
+- 修复新增评论或引用时评论托盘未自动滚动到底部的问题
+
+### 变更
+
+- 新增 `forkdiff` 差异展示页配置与 GitHub Pages 自动发布工作流
+
 ## 0.18.502 - 2026-11-30
 
 - **修复原生 Antigravity（`agy` CLI）遗漏 `create_agent` 等大型 MCP 工具的问题**：针对 `agy` CLI 1.5.20 对所有 ACP 注入 MCP 工具施加约 40 KiB 全局 Eager 声明预算并在超限时从大到小静默丢弃工具的行为，在服务端仅对 Antigravity 调用方（含原生 `antigravity`、衍生自定义 Provider 及 `antigravity-client`）启用 `tools/list` 预算压缩，先剔除 `agy` 转换时本就忽略的冗余 JSON Schema 关键字，再按 32 KiB 目标预算逐级精简描述并完整保留参数结构与服务端 Zod 校验，确保 `create_agent`、`progress_question_ask`、`create_workspace`、`task_plan` 等全量工具稳定暴露，同时保持非 Antigravity 调用方零改动。

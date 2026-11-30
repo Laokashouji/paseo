@@ -240,4 +240,46 @@ describe("resolveStructuredGenerationProviders", () => {
     expect(providers).toEqual([{ provider: "current-provider", model: "configured-model" }]);
     expect(snapshots.calls).toEqual([{ cwd: "/tmp/repo", wait: true }]);
   });
+
+  test("includes flash-lite and flash defaults with low thinking when matched automatically", async () => {
+    const snapshots = new ProviderSnapshots([
+      {
+        provider: "antigravity",
+        status: READY,
+        enabled: true,
+        models: [
+          {
+            provider: "antigravity",
+            id: "gemini-3.8-flash",
+            label: "Gemini 3.8 Flash",
+            isDefault: true,
+            thinkingOptions: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High", isDefault: true },
+            ],
+            defaultThinkingOptionId: "high",
+          },
+          {
+            provider: "antigravity",
+            id: "gemini-flash-lite",
+            label: "Gemini Flash Lite",
+            thinkingOptions: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium" },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    const providers = await resolveStructuredGenerationProviders({
+      cwd: "/tmp/repo",
+      providerSnapshotManager: snapshots,
+    });
+
+    expect(providers).toEqual([
+      { provider: "antigravity", model: "gemini-flash-lite", thinkingOptionId: "low" },
+      { provider: "antigravity", model: "gemini-3.8-flash", thinkingOptionId: "low" },
+    ]);
+  });
 });

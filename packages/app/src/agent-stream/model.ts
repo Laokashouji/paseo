@@ -24,6 +24,7 @@ export interface StreamHistoryBoundary {
 export interface StreamRenderAuxiliary {
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
+  idleRecap: ReactNode;
 }
 
 export interface AgentStreamRenderModel {
@@ -48,6 +49,7 @@ const EMPTY_STREAM_ITEMS: StreamItem[] = [];
 const EMPTY_AUXILIARY: StreamRenderAuxiliary = {
   pendingPermissions: null,
   turnFooter: null,
+  idleRecap: null,
 };
 
 const orderedTailCache = new WeakMap<StreamItem[], Map<string, StreamItem[]>>();

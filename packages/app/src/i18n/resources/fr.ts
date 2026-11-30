@@ -267,6 +267,11 @@ export const fr: TranslationResources = {
     scrollToBottom: "Faire défiler vers le bas",
     historyLoadFailed: "Impossible de charger l’historique de l’agent",
     messageCapped: "Ce message a été tronqué ({{bytes}} octets).",
+    idleRecap: {
+      title: "Résumé de session",
+      dismiss: "Masquer le résumé",
+      dismissError: "Impossible de masquer le résumé",
+    },
     permission: {
       rejectedPlan: "Plan refusé",
       approvedPlan: "Plan approuvé",
@@ -2708,6 +2713,36 @@ export const fr: TranslationResources = {
         "Exemple : Écrire en français. Garder une formulation cohérente entre les titres et les commits. Ne pas utiliser de tirets cadratins.",
       docs: "Documentation",
       saveError: "Impossible de mettre à jour la génération de métadonnées",
+      autoAgentTitle: {
+        title: "Nommage automatique des conversations",
+        description:
+          "Utilise le modèle de métadonnées en arrière-plan pour donner aux conversations un titre court et explicite",
+        enabled: "Nommer automatiquement les conversations",
+        enabledHint: "Génère un titre concis après le premier tour et l’affine si nécessaire",
+        renameOnIdleRecap: "Affiner le titre lors du résumé d’inactivité",
+        renameOnIdleRecapHint:
+          "Réévalue et met à jour le titre lors de la génération d’un résumé d’inactivité",
+        allowOverwriteManualTitle: "Autoriser le remplacement des titres manuels",
+        allowOverwriteManualTitleHint:
+          "Désactivé par défaut afin de préserver les titres modifiés manuellement",
+        includeAgentCreated: "Inclure les conversations lancées par un agent",
+        includeAgentCreatedHint:
+          "Désactivé par défaut pour ne renommer que les conversations démarrées par une personne",
+      },
+      idleRecap: {
+        title: "Résumé de session inactive",
+        description:
+          "Résume ce que faisait une conversation inactive pour reprendre rapidement le fil",
+        enabled: "Résumer les conversations inactives",
+        enabledHint:
+          "Affiche un bref résumé au-dessus de la zone de saisie après une période d’inactivité",
+        idleHours: "Seuil d’inactivité",
+        idleHoursHint: "Durée d’inactivité requise avant de générer un résumé",
+        hoursOption: "{{hours}} h",
+        includeAgentCreated: "Inclure les conversations lancées par un agent",
+        includeAgentCreatedHint:
+          "Désactivé par défaut pour ne résumer que les conversations démarrées par une personne",
+      },
     },
     voice: {
       offline: "Connectez-vous à cet hôte pour configurer la voix.",

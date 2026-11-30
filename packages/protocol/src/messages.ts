@@ -259,6 +259,23 @@ const MutableMetadataGenerationConfigPatchSchema = z
   })
   .passthrough();
 
+const MutableAutoAgentTitleConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    renameOnIdleRecap: z.boolean(),
+    allowOverwriteManualTitle: z.boolean(),
+    includeAgentCreated: z.boolean(),
+  })
+  .passthrough();
+
+const MutableIdleRecapConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    idleHours: z.number().finite().positive().max(720),
+    includeAgentCreated: z.boolean(),
+  })
+  .passthrough();
+
 const MutableBrowserToolsConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
@@ -304,6 +321,10 @@ export const MutableDaemonConfigSchema = z
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
+    // COMPAT(agentAutoTitleAndIdleRecap): added in v0.18.1, keep optional while older daemons omit it.
+    autoAgentTitle: MutableAutoAgentTitleConfigSchema.optional(),
+    // COMPAT(agentAutoTitleAndIdleRecap): added in v0.18.1, keep optional while older daemons omit it.
+    idleRecap: MutableIdleRecapConfigSchema.optional(),
     autoArchiveAfterMerge: z.boolean().default(false),
     enableTerminalAgentHooks: z.boolean().default(false),
     // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, keep optional while old daemons are supported.
@@ -335,6 +356,10 @@ export const MutableDaemonConfigPatchSchema = z
       .optional(),
     removeProviders: z.array(z.string().min(1)).optional(),
     metadataGeneration: MutableMetadataGenerationConfigPatchSchema.optional(),
+    // COMPAT(agentAutoTitleAndIdleRecap): added in v0.18.1, keep optional while older daemons omit it.
+    autoAgentTitle: MutableAutoAgentTitleConfigSchema.partial().passthrough().optional(),
+    // COMPAT(agentAutoTitleAndIdleRecap): added in v0.18.1, keep optional while older daemons omit it.
+    idleRecap: MutableIdleRecapConfigSchema.partial().passthrough().optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
     enableTerminalAgentHooks: z.boolean().optional(),
     idleRuntimeCleanup: z.boolean().optional(),
@@ -994,6 +1019,15 @@ export const AgentBackgroundWorkSummarySchema = z.object({
 
 export type AgentBackgroundWorkSummary = z.infer<typeof AgentBackgroundWorkSummarySchema>;
 
+export const AgentIdleRecapPayloadSchema = z.object({
+  summary: z.string(),
+  nextSteps: z.array(z.string()).optional(),
+  generatedAt: z.string(),
+  basedOnActivityAt: z.string(),
+});
+
+export type AgentIdleRecapPayload = z.infer<typeof AgentIdleRecapPayloadSchema>;
+
 export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   provider: AgentProviderSchema,
@@ -1025,6 +1059,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().optional(),
   title: z.string().nullable(),
+  // COMPAT(agentAutoTitleAndIdleRecap): added in v0.18.1, omit when empty/dismissed.
+  idleRecap: AgentIdleRecapPayloadSchema.nullable().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: EntityMetadataSchema.optional(),
   requiresAttention: z.boolean().optional(),
@@ -1182,6 +1218,12 @@ export const AgentMetadataUpdateRequestSchema = z.object({
   agentId: z.string(),
   // Top-level keys replace; null removes the key.
   patch: EntityMetadataSchema,
+  requestId: z.string(),
+});
+
+export const AgentIdleRecapDismissRequestSchema = z.object({
+  type: z.literal("agent.idle_recap.dismiss.request"),
+  agentId: z.string(),
   requestId: z.string(),
 });
 
@@ -2467,6 +2509,16 @@ export const AgentMetadataUpdateResponseSchema = z.object({
   }),
 });
 
+export const AgentIdleRecapDismissResponseSchema = z.object({
+  type: z.literal("agent.idle_recap.dismiss.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    accepted: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const WorkspaceMetadataUpdateResponseSchema = z.object({
   type: z.literal("workspace.metadata.update.response"),
   payload: z.object({
@@ -3744,6 +3796,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectRemoveRequestSchema,
   WorkspaceTitleSetRequestSchema,
   AgentMetadataUpdateRequestSchema,
+  AgentIdleRecapDismissRequestSchema,
   WorkspaceMetadataUpdateRequestSchema,
   WorkspacePinSetRequestSchema,
   WorkspaceBaseBranchSetRequestSchema,
@@ -4234,6 +4287,8 @@ export const ServerInfoStatusPayloadSchema = z
         resumeOnStartupSetting: z.boolean().optional(),
         // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
         metadataGenerationInstructions: z.boolean().optional(),
+        // COMPAT(agentAutoTitleAndIdleRecap): added in v0.18.1, remove gate after 2027-06-01.
+        agentAutoTitleAndIdleRecap: z.boolean().optional(),
         // COMPAT(terminalRestoreModes): added in v0.1.81, remove gate after 2026-11-23.
         "terminal-restore-modes": z.boolean().optional(),
         // COMPAT(terminalInputModeReplay): added in v0.2.6, remove gate after 2027-02-02.
@@ -8113,6 +8168,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectRemoveResponseSchema,
   WorkspaceTitleSetResponseSchema,
   AgentMetadataUpdateResponseSchema,
+  AgentIdleRecapDismissResponseSchema,
   WorkspaceMetadataUpdateResponseSchema,
   WorkspacePinSetResponseSchema,
   WorkspaceBaseBranchSetResponseSchema,
@@ -8530,6 +8586,8 @@ export type AgentMetadataUpdateRequest = z.infer<typeof AgentMetadataUpdateReque
 export type WorkspaceMetadataUpdateRequest = z.infer<typeof WorkspaceMetadataUpdateRequestSchema>;
 export type AgentMetadataUpdateResponse = z.infer<typeof AgentMetadataUpdateResponseSchema>;
 export type WorkspaceMetadataUpdateResponse = z.infer<typeof WorkspaceMetadataUpdateResponseSchema>;
+export type AgentIdleRecapDismissRequest = z.infer<typeof AgentIdleRecapDismissRequestSchema>;
+export type AgentIdleRecapDismissResponse = z.infer<typeof AgentIdleRecapDismissResponseSchema>;
 export type WorkspaceBaseBranchSetRequest = z.infer<typeof WorkspaceBaseBranchSetRequestSchema>;
 export type WorkspaceRecoveryInspectRequest = z.infer<typeof WorkspaceRecoveryInspectRequestSchema>;
 export type WorkspaceRecoveryRestoreRequest = z.infer<typeof WorkspaceRecoveryRestoreRequestSchema>;
