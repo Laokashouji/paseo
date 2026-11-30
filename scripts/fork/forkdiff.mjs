@@ -290,6 +290,61 @@ export function computeCoverage(changedFiles, structure) {
 }
 
 /**
+ * Extract top-level page metadata (`title`, `logo`, `base.{name,url}`, `fork.{name,url}`)
+ * directly from `fork.yaml` so the HTML enhancement layer shares a single source of truth.
+ */
+const TOP_LEVEL_META_FIELDS = {
+  title: "title",
+  logo: "logo",
+};
+
+const NESTED_META_FIELDS = {
+  "base.name": "baseName",
+  "base.url": "baseUrl",
+  "fork.name": "forkName",
+  "fork.url": "forkUrl",
+};
+
+export function parseForkYamlMetadata(yamlText) {
+  const meta = {
+    title: "",
+    logo: "",
+    baseName: "",
+    baseUrl: "",
+    forkName: "",
+    forkUrl: "",
+  };
+
+  let section = null;
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (indent === 0) {
+      const topMatch = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(trimmed);
+      section = topMatch ? topMatch[1] : null;
+      const topField = section ? TOP_LEVEL_META_FIELDS[section] : undefined;
+      if (topField && topMatch[2]) {
+        meta[topField] = unquoteYamlScalar(topMatch[2]);
+      }
+      continue;
+    }
+
+    if (indent === 2 && section) {
+      const fieldMatch = /^(name|url):\s*(.+)$/.exec(trimmed);
+      const targetKey = fieldMatch ? NESTED_META_FIELDS[`${section}.${fieldMatch[1]}`] : undefined;
+      if (targetKey) {
+        meta[targetKey] = unquoteYamlScalar(fieldMatch[2]);
+      }
+    }
+  }
+
+  return meta;
+}
+
+/**
  * Produce a resolved copy of `fork.yaml` with `base.hash` and `fork.hash`
  * pinned to exact commit SHAs (replacing any `ref:` or `hash:` lines).
  */
@@ -616,15 +671,11 @@ function main(argv) {
   }
 
   const rawHtml = fs.readFileSync(outPath, "utf8");
+  const pageMeta = parseForkYamlMetadata(yamlText);
   const styledHtml = enhanceForkDiffHtml(rawHtml, {
-    title: "Paseo Fork Diff — Laokashouji/paseo vs getpaseo/paseo",
-    baseName: "getpaseo/paseo",
-    baseUrl: "https://github.com/getpaseo/paseo",
+    ...pageMeta,
     baseHash,
-    forkName: "Laokashouji/paseo",
-    forkUrl: "https://github.com/Laokashouji/paseo",
     forkHash,
-    logo: "logo.png",
   });
   fs.writeFileSync(outPath, styledHtml, "utf8");
 

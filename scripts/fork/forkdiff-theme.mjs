@@ -5,7 +5,65 @@ function escapeInlineJson(value) {
   return JSON.stringify(value)
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026");
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function sanitizeHttpUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return "";
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "";
+    }
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function sanitizeLogoPath(rawLogo) {
+  if (typeof rawLogo !== "string" || !rawLogo.trim()) {
+    return "";
+  }
+  const trimmed = rawLogo.trim();
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    return sanitizeHttpUrl(trimmed);
+  }
+  return trimmed;
+}
+
+export function buildGitHubCompareUrl({ baseUrl, baseHash, forkUrl, forkName, forkHash }) {
+  const safeBaseUrl = sanitizeHttpUrl(baseUrl);
+  if (!safeBaseUrl || !baseHash || !forkHash) {
+    return "";
+  }
+
+  let forkSlug = "";
+  const safeForkUrl = sanitizeHttpUrl(forkUrl);
+  if (safeForkUrl) {
+    try {
+      const segments = new URL(safeForkUrl).pathname.split("/").filter(Boolean);
+      if (segments.length >= 2) {
+        forkSlug = `${segments[0]}:${segments[1]}`;
+      }
+    } catch {
+      forkSlug = "";
+    }
+  }
+  if (!forkSlug && typeof forkName === "string") {
+    const parts = forkName.split("/").filter(Boolean);
+    if (parts.length === 2) {
+      forkSlug = `${parts[0]}:${parts[1]}`;
+    }
+  }
+  if (!forkSlug) {
+    return "";
+  }
+  return `${safeBaseUrl}/compare/${baseHash}...${forkSlug}:${forkHash}`;
 }
 
 const MODERN_THEME_CSS = `
@@ -26,7 +84,6 @@ const MODERN_THEME_CSS = `
     --pf-add-bg: #dafbe1;
     --pf-del-fg: #cf222e;
     --pf-del-bg: #ffebe9;
-    --pf-code-bg: #f6f8fa;
     --pf-diff-bg: #fcfdff;
     --pf-diff-fg: #24292f;
     --pf-diff-hunk: #0550ae;
@@ -45,10 +102,9 @@ const MODERN_THEME_CSS = `
     --pf-accent: #58a6ff;
     --pf-accent-soft: rgba(88, 166, 255, 0.14);
     --pf-add-fg: #3fb950;
-    --pf-add-bg: rgba(46, 160, 67, 0.18);
+    --pf-add-bg: rgba(46, 160, 67, 0.22);
     --pf-del-fg: #f85149;
-    --pf-del-bg: rgba(248, 81, 73, 0.18);
-    --pf-code-bg: #0d1117;
+    --pf-del-bg: rgba(248, 81, 73, 0.22);
     --pf-diff-bg: #0d1117;
     --pf-diff-fg: #c9d1d9;
     --pf-diff-hunk: #79c0ff;
@@ -75,12 +131,10 @@ const MODERN_THEME_CSS = `
       monospace;
   }
 
-  /* Hide raw bootstrap top toggle row once enhanced header takes over */
   body.pf-enhanced .pf-original-toggle-row {
     display: none !important;
   }
 
-  /* Layout shell */
   body.pf-enhanced > div:first-of-type {
     max-width: 1440px;
     width: 100%;
@@ -207,7 +261,6 @@ const MODERN_THEME_CSS = `
     color: var(--pf-text);
   }
 
-  /* Two-column workspace */
   .pf-layout {
     display: grid;
     grid-template-columns: 280px minmax(0, 1fr);
@@ -266,7 +319,7 @@ const MODERN_THEME_CSS = `
     transition: background-color 0.12s ease, border-color 0.12s ease;
   }
 
-  .pf-toc-link:hover {
+  .pf-toc-link:hover:not(:disabled) {
     background: var(--pf-surface-hover);
   }
 
@@ -277,8 +330,10 @@ const MODERN_THEME_CSS = `
     font-weight: 600;
   }
 
-  .pf-toc-link.is-dimmed {
+  .pf-toc-link.is-dimmed,
+  .pf-toc-link:disabled {
     opacity: 0.42;
+    cursor: not-allowed;
   }
 
   .pf-toc-count {
@@ -292,7 +347,6 @@ const MODERN_THEME_CSS = `
     border-radius: 999px;
   }
 
-  /* Filter toolbar */
   .pf-toolbar {
     position: sticky;
     top: 12px;
@@ -348,7 +402,7 @@ const MODERN_THEME_CSS = `
     border: 1px solid var(--pf-border-subtle);
   }
 
-  /* Root & module cards */
+  /* Normalize Bootstrap row gutters inside main content */
   .pf-main-content > .row {
     margin: 0;
   }
@@ -358,8 +412,8 @@ const MODERN_THEME_CSS = `
     margin: 0 !important;
   }
 
-  /* Level-1 root intro box */
-  .pf-main-content > .row > .forkdef > .row:first-child {
+  /* Level-1 root intro box only (:first-child so Ignored changes is not affected) */
+  .pf-main-content > .row > .forkdef:first-child > .row:first-child {
     background: var(--pf-surface);
     border: 1px solid var(--pf-border) !important;
     border-radius: 14px 14px 0 0;
@@ -368,34 +422,48 @@ const MODERN_THEME_CSS = `
     align-items: center;
   }
 
-  .pf-main-content > .row > .forkdef > .row:first-child h1 {
-    font-size: 1.15rem;
+  .pf-main-content > .row > .forkdef:first-child > .row:first-child h1 {
+    font-size: 1.12rem;
     font-weight: 700;
     margin: 0;
   }
 
-  .pf-main-content > .row > .forkdef > .forkdef-content {
+  /* Overall diff stats are already promoted to the hero header; hide redundant 2-row root stat columns */
+  .pf-main-content > .row > .forkdef:first-child > .row:first-child > div:nth-child(n + 2) {
+    display: none;
+  }
+
+  .pf-main-content > .row > .forkdef:first-child > .forkdef-content {
     margin: 0 !important;
     padding: 0 !important;
   }
 
-  .pf-main-content > .row > .forkdef > .forkdef-content > div:first-child {
+  .pf-main-content > .row > .forkdef:first-child > .forkdef-content > * {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .pf-main-content > .row > .forkdef:first-child > .forkdef-content > div:first-child {
     background: var(--pf-surface);
     border: 1px solid var(--pf-border);
     border-top: none;
     border-radius: 0 0 14px 14px;
-    padding: 14px 20px 6px;
+    padding: 14px 20px 8px;
     margin-bottom: 18px;
     font-size: 0.9rem;
     line-height: 1.65;
     color: var(--pf-muted);
   }
 
-  .pf-main-content > .row > .forkdef > .forkdef-content > div:first-child p {
+  .pf-main-content > .row > .forkdef:first-child > .forkdef-content > div:first-child p {
     margin-bottom: 8px;
   }
 
-  /* Module cards (level >= 2 and Ignored block) */
+  /* Module cards (Level >= 2 nested modules + Ignored changes sibling) */
+  .forkdef[id] {
+    scroll-margin-top: 88px;
+  }
+
   .forkdef .forkdef,
   .pf-main-content > .row > .forkdef:nth-child(n + 2) {
     background: var(--pf-surface);
@@ -411,6 +479,7 @@ const MODERN_THEME_CSS = `
   .pf-main-content > .row > .forkdef:nth-child(n + 2) > .row:first-child {
     margin: 0;
     padding: 14px 18px;
+    border: none !important;
     border-bottom: 1px solid transparent !important;
     align-items: center;
     transition: background-color 0.14s ease;
@@ -428,7 +497,9 @@ const MODERN_THEME_CSS = `
     background: var(--pf-surface-hover);
   }
 
-  .forkdef h2 {
+  .forkdef h2,
+  .forkdef h3,
+  .forkdef h4 {
     font-size: 1.02rem;
     font-weight: 650;
     margin: 0;
@@ -438,7 +509,9 @@ const MODERN_THEME_CSS = `
     color: var(--pf-text);
   }
 
-  .forkdef .row[data-bs-toggle="collapse"] h2::before {
+  .forkdef .row[data-bs-toggle="collapse"] h2::before,
+  .forkdef .row[data-bs-toggle="collapse"] h3::before,
+  .forkdef .row[data-bs-toggle="collapse"] h4::before {
     content: "▸";
     display: inline-block;
     font-size: 0.85rem;
@@ -446,7 +519,9 @@ const MODERN_THEME_CSS = `
     transition: transform 0.16s ease;
   }
 
-  .forkdef .row[data-bs-toggle="collapse"][aria-expanded="true"] h2::before {
+  .forkdef .row[data-bs-toggle="collapse"][aria-expanded="true"] h2::before,
+  .forkdef .row[data-bs-toggle="collapse"][aria-expanded="true"] h3::before,
+  .forkdef .row[data-bs-toggle="collapse"][aria-expanded="true"] h4::before {
     transform: rotate(90deg);
     color: var(--pf-accent);
   }
@@ -457,11 +532,24 @@ const MODERN_THEME_CSS = `
     padding: 14px 18px 16px !important;
   }
 
-  .forkdef .forkdef > .forkdef-content > div:first-child {
+  .forkdef .forkdef > .forkdef-content.collapsing,
+  .pf-main-content > .row > .forkdef:nth-child(n + 2) > .forkdef-content.collapsing {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
+  .forkdef .forkdef > .forkdef-content > div:first-child,
+  .pf-main-content > .row > .forkdef:nth-child(n + 2) > .forkdef-content > div:first-child {
     font-size: 0.88rem;
     line-height: 1.65;
     color: var(--pf-muted);
     margin-bottom: 12px;
+  }
+
+  .forkdef .forkdef > .forkdef-content > div:first-child:empty,
+  .pf-main-content > .row > .forkdef:nth-child(n + 2) > .forkdef-content > div:first-child:empty {
+    display: none;
+    margin-bottom: 0;
   }
 
   .forkdef .forkdef > .forkdef-content > div:first-child p:last-child {
@@ -484,7 +572,8 @@ const MODERN_THEME_CSS = `
     padding: 0 !important;
   }
 
-  .line-stat .text-success {
+  .line-stat .text-success,
+  .line-stat .text-add-ignored {
     display: inline-block;
     padding: 2px 7px;
     border-radius: 6px;
@@ -495,7 +584,8 @@ const MODERN_THEME_CSS = `
     font-weight: 600;
   }
 
-  .line-stat .text-danger {
+  .line-stat .text-danger,
+  .line-stat .text-delete-ignored {
     display: inline-block;
     padding: 2px 7px;
     border-radius: 6px;
@@ -504,6 +594,11 @@ const MODERN_THEME_CSS = `
     font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
     font-size: 0.78rem;
     font-weight: 600;
+  }
+
+  .line-stat .text-add-ignored,
+  .line-stat .text-delete-ignored {
+    opacity: 0.72;
   }
 
   /* Patch file rows */
@@ -549,43 +644,39 @@ const MODERN_THEME_CSS = `
     color: var(--pf-accent);
   }
 
-  /* Diff code blocks */
-  .patch-content {
+  /* Diff code blocks (note: .patch-content and .term-container are on the same element in forkdiff) */
+  .patch-content.term-container {
     margin: 0 !important;
-    padding: 0 !important;
-    border-top: 1px solid var(--pf-border-subtle);
-    background: var(--pf-diff-bg);
-  }
-
-  .term-container {
+    padding: 12px 14px !important;
+    border: none !important;
+    border-top: 1px solid var(--pf-border-subtle) !important;
+    border-radius: 0 !important;
     background: var(--pf-diff-bg) !important;
     color: var(--pf-diff-fg) !important;
-    border: none !important;
-    border-radius: 0 !important;
-    padding: 12px 14px !important;
-    margin: 0 !important;
     font-size: 12.5px !important;
     line-height: 1.55 !important;
+    white-space: pre !important;
+    word-break: normal !important;
+    overflow-wrap: normal !important;
     overflow-x: auto;
   }
 
-  /* Replace harsh ANSI terminal green/red/cyan with crisp GitHub-style diff contrast */
+  .patch-content.term-container.collapsing {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
+  /* Readable inline GitHub-style diff contrast without splitting multi-span lines or shifting alignment */
   .term-container .term-fg32 {
     color: var(--pf-add-fg) !important;
     background: var(--pf-add-bg);
-    display: inline-block;
-    min-width: 100%;
-    padding: 0 4px;
-    border-radius: 3px;
+    border-radius: 2px;
   }
 
   .term-container .term-fg31 {
     color: var(--pf-del-fg) !important;
     background: var(--pf-del-bg);
-    display: inline-block;
-    min-width: 100%;
-    padding: 0 4px;
-    border-radius: 3px;
+    border-radius: 2px;
   }
 
   .term-container .term-fg36 {
@@ -594,6 +685,7 @@ const MODERN_THEME_CSS = `
   }
 
   footer {
+    width: 100% !important;
     max-width: 1440px;
     padding: 24px 24px 40px !important;
     margin: 16px auto 0 !important;
@@ -640,15 +732,26 @@ const MODERN_THEME_CSS = `
 </style>`;
 
 function buildEnhancementScript(meta) {
+  const safeBaseUrl = sanitizeHttpUrl(meta.baseUrl);
+  const safeForkUrl = sanitizeHttpUrl(meta.forkUrl);
+  const compareUrl = buildGitHubCompareUrl({
+    baseUrl: safeBaseUrl,
+    baseHash: meta.baseHash,
+    forkUrl: safeForkUrl,
+    forkName: meta.forkName,
+    forkHash: meta.forkHash,
+  });
+
   const payload = escapeInlineJson({
-    title: meta.title ?? "Paseo Fork Diff",
-    baseName: meta.baseName ?? "getpaseo/paseo",
-    baseUrl: meta.baseUrl ?? "https://github.com/getpaseo/paseo",
-    baseHash: meta.baseHash ?? "",
-    forkName: meta.forkName ?? "Laokashouji/paseo",
-    forkUrl: meta.forkUrl ?? "https://github.com/Laokashouji/paseo",
-    forkHash: meta.forkHash ?? "",
-    logo: meta.logo ?? "logo.png",
+    title: meta.title || "Fork Diff Overview",
+    baseName: meta.baseName || "upstream",
+    baseUrl: safeBaseUrl,
+    baseHash: meta.baseHash || "",
+    forkName: meta.forkName || "fork",
+    forkUrl: safeForkUrl,
+    forkHash: meta.forkHash || "",
+    compareUrl,
+    logo: sanitizeLogoPath(meta.logo),
   });
 
   return `<script id="${THEME_SCRIPT_ID}">
@@ -660,6 +763,20 @@ function buildEnhancementScript(meta) {
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function resolvePreferredTheme() {
+    var stored = localStorage.getItem("theme");
+    if (stored === "dark" || stored === "light") return stored;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-bs-theme", theme);
+    var toggle = document.getElementById("dark-mode-toggle");
+    if (toggle) toggle.checked = theme === "dark";
   }
 
   function enhance() {
@@ -678,7 +795,10 @@ function buildEnhancementScript(meta) {
     toggleRow.classList.add("pf-original-toggle-row");
     document.body.classList.add("pf-enhanced");
 
-    // Extract overall diff stats from root forkdef
+    // Apply initial theme synchronously to avoid header flicker
+    var initialTheme = resolvePreferredTheme();
+    applyTheme(initialTheme);
+
     var rootForkdef = contentRow.querySelector(":scope > .forkdef");
     var totalAdded = "";
     var totalDeleted = "";
@@ -693,18 +813,19 @@ function buildEnhancementScript(meta) {
     // Build top Hero bar
     var hero = el("header", "pf-hero");
     var brand = el("div", "pf-hero-brand");
-    var logoImg = el("img", "pf-hero-logo");
-    logoImg.src = META.logo;
-    logoImg.alt = "Paseo Logo";
-    logoImg.onerror = function () { logoImg.style.display = "none"; };
-    brand.appendChild(logoImg);
+    if (META.logo) {
+      var logoImg = el("img", "pf-hero-logo");
+      logoImg.src = META.logo;
+      logoImg.alt = "Logo";
+      logoImg.onerror = function () { logoImg.style.display = "none"; };
+      brand.appendChild(logoImg);
+    }
 
     var brandText = el("div");
-    var titleEl = el("h1", "pf-hero-title", META.title);
-    brandText.appendChild(titleEl);
+    brandText.appendChild(el("h1", "pf-hero-title", META.title));
 
     var metaRow = el("div", "pf-hero-meta");
-    if (META.baseHash) {
+    if (META.baseHash && META.baseUrl) {
       var basePill = el("a", "pf-commit-pill", META.baseName + "@" + META.baseHash.slice(0, 7));
       basePill.href = META.baseUrl + "/commit/" + META.baseHash;
       basePill.target = "_blank";
@@ -712,21 +833,23 @@ function buildEnhancementScript(meta) {
       metaRow.appendChild(basePill);
       metaRow.appendChild(el("span", "", "→"));
     }
-    if (META.forkHash) {
+    if (META.forkHash && META.forkUrl) {
       var forkPill = el("a", "pf-commit-pill", META.forkName + "@" + META.forkHash.slice(0, 7));
       forkPill.href = META.forkUrl + "/commit/" + META.forkHash;
       forkPill.target = "_blank";
       forkPill.rel = "noreferrer";
       metaRow.appendChild(forkPill);
     }
-    if (META.baseHash && META.forkHash) {
+    if (META.compareUrl) {
       var compareLink = el("a", "pf-commit-pill", "GitHub Compare ↗");
-      compareLink.href = META.baseUrl + "/compare/" + META.baseHash + "..." + META.forkName.split("/")[0] + ":" + META.forkName.split("/")[1] + ":" + META.forkHash;
+      compareLink.href = META.compareUrl;
       compareLink.target = "_blank";
       compareLink.rel = "noreferrer";
       metaRow.appendChild(compareLink);
     }
-    brandText.appendChild(metaRow);
+    if (metaRow.childNodes.length > 0) {
+      brandText.appendChild(metaRow);
+    }
     brand.appendChild(brandText);
     hero.appendChild(brand);
 
@@ -735,25 +858,29 @@ function buildEnhancementScript(meta) {
     if (totalAdded) heroActions.appendChild(el("span", "pf-stat-chip is-add", totalAdded));
     if (totalDeleted) heroActions.appendChild(el("span", "pf-stat-chip is-del", totalDeleted));
 
-    var themeBtn = el("button", "pf-btn", "");
+    var themeBtn = el("button", "pf-btn");
     themeBtn.type = "button";
     function syncThemeButton() {
       var dark = document.documentElement.getAttribute("data-bs-theme") === "dark";
       themeBtn.textContent = dark ? "☀️ 浅色模式" : "🌙 深色模式";
     }
+    syncThemeButton();
     themeBtn.addEventListener("click", function () {
-      var origToggle = document.getElementById("dark-mode-toggle");
-      if (origToggle) {
-        origToggle.click();
-      } else {
-        var next = document.documentElement.getAttribute("data-bs-theme") === "dark" ? "light" : "dark";
-        document.documentElement.setAttribute("data-bs-theme", next);
-        localStorage.setItem("theme", next);
-      }
-      setTimeout(syncThemeButton, 0);
+      var next = document.documentElement.getAttribute("data-bs-theme") === "dark" ? "light" : "dark";
+      localStorage.setItem("theme", next);
+      applyTheme(next);
+      syncThemeButton();
     });
     heroActions.appendChild(themeBtn);
     hero.appendChild(heroActions);
+
+    // Reconcile if page.gohtml's window.onload overwrote a pre-load theme toggle
+    window.addEventListener("load", function () {
+      setTimeout(function () {
+        applyTheme(resolvePreferredTheme());
+        syncThemeButton();
+      }, 0);
+    });
 
     // Build two-column layout: sticky sidebar + right workspace
     var layout = el("div", "pf-layout");
@@ -766,7 +893,6 @@ function buildEnhancementScript(meta) {
 
     var rightCol = el("div", "pf-main-content");
 
-    // Restyle filter toolbar
     var toolbar = el("div", "pf-toolbar");
     var filterInputs = el("div", "pf-filter-inputs");
     var fileFilter = document.getElementById("file-filter");
@@ -803,9 +929,9 @@ function buildEnhancementScript(meta) {
     main.insertBefore(hero, toggleRow);
     main.appendChild(layout);
 
-    // Collect collapsible section cards (h2 modules + ignored section)
+    // Collect collapsible section cards (h2/h3 modules + h4 Ignored changes)
     var sections = Array.from(contentRow.querySelectorAll(".forkdef")).filter(function (node) {
-      return node !== rootForkdef && node.querySelector(":scope > .row:first-child h2");
+      return node !== rootForkdef && node.querySelector(":scope > .row:first-child h2, :scope > .row:first-child h3, :scope > .row:first-child h4");
     });
 
     function setSectionOpen(section, open) {
@@ -834,13 +960,11 @@ function buildEnhancementScript(meta) {
       });
     });
 
-    // Populate sidebar TOC
     var tocItems = [];
     sections.forEach(function (section, idx) {
-      var heading = section.querySelector(":scope > .row:first-child h2");
+      var heading = section.querySelector(":scope > .row:first-child h2, :scope > .row:first-child h3, :scope > .row:first-child h4");
       if (!heading) return;
-      var sectionId = "pf-sec-" + idx;
-      section.id = sectionId;
+      section.id = "pf-sec-" + idx;
       var patchNodes = Array.from(section.querySelectorAll(".patch"));
 
       var li = el("li");
@@ -851,6 +975,7 @@ function buildEnhancementScript(meta) {
       linkBtn.appendChild(countBadge);
 
       linkBtn.addEventListener("click", function () {
+        if (section.style.display === "none") return;
         setSectionOpen(section, true);
         section.scrollIntoView({ behavior: "smooth", block: "start" });
         tocItems.forEach(function (item) {
@@ -863,7 +988,6 @@ function buildEnhancementScript(meta) {
       tocItems.push({ section: section, btn: linkBtn, countBadge: countBadge, patches: patchNodes });
     });
 
-    // Sync match counter and sidebar counts on filter input
     function updateFilterMeta() {
       var visibleTotal = allPatches.filter(function (p) { return p.style.display !== "none"; }).length;
       matchPill.textContent = "显示 " + visibleTotal + " / " + allPatches.length + " 文件";
@@ -871,15 +995,15 @@ function buildEnhancementScript(meta) {
         var visibleInSec = item.patches.filter(function (p) { return p.style.display !== "none"; }).length;
         item.countBadge.textContent = String(visibleInSec);
         item.btn.classList.toggle("is-dimmed", visibleInSec === 0);
+        item.btn.disabled = visibleInSec === 0;
+        if (visibleInSec === 0) {
+          item.btn.classList.remove("is-active");
+        }
       });
     }
 
     if (fileFilter) fileFilter.addEventListener("input", function () { setTimeout(updateFilterMeta, 0); });
     if (contentFilter) contentFilter.addEventListener("input", function () { setTimeout(updateFilterMeta, 0); });
-
-    // Sync initial theme label after original window.onload runs
-    setTimeout(syncThemeButton, 50);
-    window.addEventListener("load", function () { setTimeout(syncThemeButton, 0); });
   }
 
   if (document.readyState === "loading") {
@@ -896,7 +1020,7 @@ function buildEnhancementScript(meta) {
  * into the standalone HTML produced by `protolambda/forkdiff`.
  */
 export function enhanceForkDiffHtml(html, meta = {}) {
-  if (html.includes(`id="${THEME_STYLE_ID}"`)) {
+  if (html.includes(`<style id="${THEME_STYLE_ID}">`)) {
     return html;
   }
 
