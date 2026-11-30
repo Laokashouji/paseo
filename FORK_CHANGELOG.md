@@ -2,6 +2,12 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.18.507 - 2026-11-30
+
+### 修复
+
+- 修复多主机互联时直连或中继连接被多跳中转路线抢占导致的明显卡顿问题，优先选用直连或中继路线、避免重复探活并自动清理已失效的中转候选连接
+
 ## 0.18.506 - 2026-11-30
 
 - **桌面端界面缩放持久化**：桌面端支持通过 `⌘=` / `⌘-` / `⌘0`（Windows/Linux 为 `Ctrl`）、**设置 → 外观** 与命令中心在 75% 至 200% 间等比缩放窗口，自动保存至本机并在重启和多窗口间保持同步。
