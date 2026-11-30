@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   computeCoverage,
   matchGlob,
+  parseCliArgs,
   parseForkYamlStructure,
   renderResolvedForkYaml,
 } from "./forkdiff.mjs";
@@ -50,6 +51,29 @@ describe("matchGlob", () => {
   });
 });
 
+describe("parseCliArgs", () => {
+  it("parses space-separated and inline flag values", () => {
+    const parsed = parseCliArgs([
+      "--out",
+      "_site/index.html",
+      "--fork-ref=fork-v0.18.502",
+      "--check-coverage",
+      "--strict-coverage",
+    ]);
+    assert.equal(parsed.out, "_site/index.html");
+    assert.equal(parsed.forkRef, "fork-v0.18.502");
+    assert.equal(parsed.checkCoverage, true);
+    assert.equal(parsed.strictCoverage, true);
+  });
+
+  it("rejects missing option values and flags consumed as values", () => {
+    assert.throws(() => parseCliArgs(["--out"]), /Missing value for --out/);
+    assert.throws(() => parseCliArgs(["--out", "--check-coverage"]), /Missing value for --out/);
+    assert.throws(() => parseCliArgs(["--fork-yaml="]), /Missing value for --fork-yaml/);
+    assert.throws(() => parseCliArgs(["--unknown-flag"]), /Unknown argument: --unknown-flag/);
+  });
+});
+
 describe("renderResolvedForkYaml", () => {
   it("replaces base.ref and fork.ref with pinned commit hashes", () => {
     const sample = [
@@ -84,7 +108,7 @@ describe("renderResolvedForkYaml", () => {
 });
 
 describe("parseForkYamlStructure and computeCoverage", () => {
-  it("respects global ignore and ordered subsection matching", () => {
+  it("ignores markdown bullets inside block scalars, strips inline comments, and respects ordered subsections", () => {
     const sample = [
       'title: "Demo"',
       "base:",
@@ -97,18 +121,26 @@ describe("parseForkYamlStructure and computeCoverage", () => {
       "  ref: refs/heads/fork",
       "def:",
       '  title: "Root"',
+      "  description: |",
+      "    - title: not a real section",
+      "    globs:",
+      '      - "not/a/glob.ts"',
       "  sub:",
       '    - title: "Cards"',
+      "      description: |",
+      "        - bullet inside prose",
       "      globs:",
-      '        - "packages/app/src/i18n/resources/interactive-cards.ts"',
+      '        - "packages/app/src/i18n/resources/interactive-cards.ts" # inline comment',
       '    - title: "Other i18n"',
       "      globs:",
       '        - "packages/app/src/i18n/resources/**"',
       "ignore:",
-      '  - ".artifacts/**"',
+      '- ".artifacts/**"',
     ].join("\n");
 
     const structure = parseForkYamlStructure(sample);
+    assert.equal(structure.sections.length, 2);
+
     const coverage = computeCoverage(
       [
         ".artifacts/metrics.json",

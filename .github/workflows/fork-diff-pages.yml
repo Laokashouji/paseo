@@ -18,8 +18,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: fork-diff-pages
-  cancel-in-progress: true
+  group: pages
+  cancel-in-progress: false
 
 env:
   UPSTREAM_URL: https://github.com/getpaseo/paseo.git
@@ -40,7 +40,7 @@ jobs:
         run: |
           git remote remove upstream 2>/dev/null || true
           git remote add upstream "$UPSTREAM_URL"
-          git fetch --no-tags upstream "$UPSTREAM_REF:refs/remotes/upstream/target"
+          git fetch --no-tags upstream "+$UPSTREAM_REF:refs/remotes/upstream/target"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -51,12 +51,21 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.22"
-          cache: true
+          cache: false
+
+      - name: Restore cached protolambda/forkdiff binary
+        id: forkdiff-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin/forkdiff
+          key: ${{ runner.os }}-forkdiff-${{ env.FORKDIFF_MODULE }}
 
       - name: Install protolambda/forkdiff
-        run: |
-          go install "$FORKDIFF_MODULE"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+        if: steps.forkdiff-cache.outputs.cache-hit != 'true'
+        run: go install "$FORKDIFF_MODULE"
+
+      - name: Add Go bin to PATH
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Build Fork Diff HTML report
         run: |

@@ -20,7 +20,7 @@ def:
   sub:
     - title: "1. 对话交互式声明式卡片（Interactive Cards）"
       description: |
-        支持正文围栏（` ```paseo-view `）与 MCP 活卡片（`view_show` / `view_update` / `view_get`）双轨渲染，内置 22 类声明式组件、原生 SVG 图表、可排序表格、多页下钻与服务端持久化乐观锁。
+        支持正文 `paseo-view` 代码围栏与 MCP 活卡片（`view_show` / `view_update` / `view_get`）双轨渲染，内置 22 类声明式组件、原生 SVG 图表、可排序表格、多页下钻与服务端持久化乐观锁。
       globs:
         - "packages/protocol/src/interactive-cards*"
         - "packages/server/src/server/interactive-cards/**"
@@ -79,7 +79,7 @@ def:
         - "packages/app/src/plugins/session-archive.test.ts"
         - "packages/server/src/server/plugins/builtin/**"
 
-    - title: "7. 跨端 Markdown 表格 <br> 换行与渲染增强"
+    - title: "7. 跨端 Markdown 表格换行与渲染增强"
       description: |
         修复 GFM 表格单元格内 `<br>` 与块级 HTML 导致的裂行/断表错乱，在 Web / iOS / Android 渲染器保留真正换行与选区复制兼容，并同步增强 Mermaid 围栏与代码高亮解析。
       globs:

@@ -22,20 +22,20 @@ export function globToRegExp(pattern) {
   let index = 0;
 
   while (index < pattern.length) {
-    const ch = pattern[index];
+    if (pattern.startsWith("**/", index)) {
+      regex += "(?:.*/)?";
+      index += 3;
+      continue;
+    }
 
+    if (pattern.startsWith("**", index)) {
+      regex += ".*";
+      index += 2;
+      continue;
+    }
+
+    const ch = pattern[index];
     if (ch === "*") {
-      if (pattern[index + 1] === "*") {
-        const nextAfterDouble = pattern[index + 2];
-        if (nextAfterDouble === "/") {
-          regex += "(?:.*/)?";
-          index += 3;
-          continue;
-        }
-        regex += ".*";
-        index += 2;
-        continue;
-      }
       regex += "[^/]*";
       index += 1;
       continue;
@@ -50,21 +50,15 @@ export function globToRegExp(pattern) {
     if (ch === "[") {
       const closeIndex = pattern.indexOf("]", index + 1);
       if (closeIndex > index + 1) {
-        let body = pattern.slice(index + 1, closeIndex);
-        if (body.startsWith("!")) {
-          body = `^${body.slice(1)}`;
-        }
+        const rawBody = pattern.slice(index + 1, closeIndex);
+        const body = rawBody.startsWith("!") ? `^${rawBody.slice(1)}` : rawBody;
         regex += `[${body}]`;
         index = closeIndex + 1;
         continue;
       }
     }
 
-    if ("\\^$+?.()|{}[]".includes(ch)) {
-      regex += `\\${ch}`;
-    } else {
-      regex += ch;
-    }
+    regex += "\\^$+?.()|{}[]".includes(ch) ? `\\${ch}` : ch;
     index += 1;
   }
 
@@ -80,13 +74,24 @@ export function matchGlob(pattern, filePath) {
 
 function unquoteYamlScalar(raw) {
   const trimmed = raw.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
+  if (trimmed.startsWith('"')) {
+    const endQuote = trimmed.indexOf('"', 1);
+    if (endQuote > 0) {
+      return trimmed.slice(1, endQuote);
+    }
   }
-  return trimmed;
+  if (trimmed.startsWith("'")) {
+    const endQuote = trimmed.indexOf("'", 1);
+    if (endQuote > 0) {
+      return trimmed.slice(1, endQuote);
+    }
+  }
+  const commentIndex = trimmed.indexOf(" #");
+  return commentIndex >= 0 ? trimmed.slice(0, commentIndex).trim() : trimmed;
+}
+
+function isBlockScalarStart(trimmed) {
+  return /:\s*[|>][+-]?\s*(#.*)?$/.test(trimmed);
 }
 
 function appendListItem(state, value) {
@@ -144,6 +149,7 @@ function updateDefSectionState(state, indent, trimmed) {
 
 /**
  * Parse the `ignore` and `def.sub` sections from `fork.yaml` without external YAML deps.
+ * Tracks multiline block scalars (`description: |`) so Markdown bullets inside prose are skipped.
  */
 export function parseForkYamlStructure(yamlText) {
   const state = {
@@ -155,21 +161,36 @@ export function parseForkYamlStructure(yamlText) {
     currentSection: null,
     listMode: null,
     listIndent: -1,
+    blockScalarIndent: null,
   };
 
   for (const rawLine of yamlText.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) {
+    if (!trimmed) {
       continue;
     }
 
     const indent = rawLine.length - rawLine.trimStart().length;
-    if (indent === 0) {
+    if (state.blockScalarIndent !== null) {
+      if (indent > state.blockScalarIndent) {
+        continue;
+      }
+      state.blockScalarIndent = null;
+    }
+
+    if (trimmed.startsWith("#")) {
+      continue;
+    }
+
+    if (indent === 0 && !trimmed.startsWith("- ")) {
       state.currentSection = null;
       state.listMode = null;
       state.listIndent = -1;
       const keyMatch = /^([a-zA-Z0-9_-]+):/.exec(trimmed);
       state.topKey = keyMatch ? keyMatch[1] : null;
+      if (isBlockScalarStart(trimmed)) {
+        state.blockScalarIndent = indent;
+      }
       continue;
     }
 
@@ -179,6 +200,13 @@ export function parseForkYamlStructure(yamlText) {
     }
 
     if (state.topKey !== "def") {
+      continue;
+    }
+
+    if (isBlockScalarStart(trimmed)) {
+      state.blockScalarIndent = indent;
+      state.listMode = null;
+      state.listIndent = -1;
       continue;
     }
 
@@ -202,7 +230,7 @@ export function parseForkYamlStructure(yamlText) {
 /**
  * Simulate `protolambda/forkdiff`'s exact file assignment order:
  * 1. global `ignore`
- * 2. `def.sub` in order (`ignore` then `globs` per subsection)
+ * 2. `def.sub` in order (`ignore` then `globs` per subsection, each consuming from `remaining`)
  * 3. root `def.ignore` then `def.globs`
  * 4. remaining unmatched files ("Other changes")
  */
@@ -316,6 +344,9 @@ function runGit(repoRoot, args, { allowFailure = false } = {}) {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
   });
+  if (result.error && !allowFailure) {
+    throw new Error(`git ${args.join(" ")} failed to spawn: ${result.error.message}`);
+  }
   if (result.status !== 0 && !allowFailure) {
     const stderr = (result.stderr ?? "").trim();
     throw new Error(`git ${args.join(" ")} failed: ${stderr || `exit ${result.status}`}`);
@@ -323,18 +354,22 @@ function runGit(repoRoot, args, { allowFailure = false } = {}) {
   return result;
 }
 
+function resolveCommitRef(repoRoot, ref) {
+  return runGit(repoRoot, ["rev-parse", "--verify", `${ref}^{commit}`]).stdout.trim();
+}
+
 function resolveUpstreamRef(repoRoot, explicitRef) {
   if (explicitRef) {
-    runGit(repoRoot, ["rev-parse", "--verify", explicitRef]);
+    resolveCommitRef(repoRoot, explicitRef);
     return explicitRef;
   }
 
   const candidates = ["refs/remotes/upstream/main", "refs/heads/main", "refs/remotes/origin/main"];
   for (const candidate of candidates) {
-    const check = runGit(repoRoot, ["rev-parse", "--verify", "--quiet", candidate], {
+    const check = runGit(repoRoot, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`], {
       allowFailure: true,
     });
-    if (check.status === 0) {
+    if (!check.error && check.status === 0) {
       return candidate;
     }
   }
@@ -344,7 +379,23 @@ function resolveUpstreamRef(repoRoot, explicitRef) {
   );
 }
 
-function parseCliArgs(argv) {
+function requireOptionValue(flag, inlineValue, argv, nextIndex) {
+  const value = inlineValue !== undefined ? inlineValue : argv[nextIndex];
+  if (value === undefined || value === "" || (inlineValue === undefined && value.startsWith("-"))) {
+    throw new Error(`Missing value for ${flag}`);
+  }
+  return value;
+}
+
+const VALUE_FLAG_TO_KEY = {
+  "--out": "out",
+  "--fork-yaml": "forkYaml",
+  "--upstream-ref": "upstreamRef",
+  "--fork-ref": "forkRef",
+  "--forkdiff-bin": "forkdiffBin",
+};
+
+export function parseCliArgs(argv) {
   const args = {
     out: DEFAULT_OUT_RELATIVE,
     forkYaml: DEFAULT_FORK_YAML,
@@ -358,35 +409,33 @@ function parseCliArgs(argv) {
 
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
-    switch (token) {
-      case "--out":
-        args.out = argv[++index] ?? "";
-        break;
-      case "--fork-yaml":
-        args.forkYaml = argv[++index] ?? "";
-        break;
-      case "--upstream-ref":
-        args.upstreamRef = argv[++index] ?? "";
-        break;
-      case "--fork-ref":
-        args.forkRef = argv[++index] ?? "";
-        break;
-      case "--forkdiff-bin":
-        args.forkdiffBin = argv[++index] ?? "";
-        break;
-      case "--check-coverage":
-        args.checkCoverage = true;
-        break;
-      case "--strict-coverage":
-        args.strictCoverage = true;
-        break;
-      case "-h":
-      case "--help":
-        args.help = true;
-        break;
-      default:
-        throw new Error(`Unknown argument: ${token}`);
+    const eqIndex = token.indexOf("=");
+    const flag = eqIndex > 0 ? token.slice(0, eqIndex) : token;
+    const inlineValue = eqIndex > 0 ? token.slice(eqIndex + 1) : undefined;
+
+    const valueKey = VALUE_FLAG_TO_KEY[flag];
+    if (valueKey) {
+      args[valueKey] = requireOptionValue(flag, inlineValue, argv, index + 1);
+      if (inlineValue === undefined) {
+        index += 1;
+      }
+      continue;
     }
+
+    if (token === "--check-coverage") {
+      args.checkCoverage = true;
+      continue;
+    }
+    if (token === "--strict-coverage") {
+      args.strictCoverage = true;
+      continue;
+    }
+    if (token === "-h" || token === "--help") {
+      args.help = true;
+      continue;
+    }
+
+    throw new Error(`Unknown argument: ${token}`);
   }
 
   return args;
@@ -408,7 +457,7 @@ Options:
 
 function findCommandInPath(commandName) {
   const result = spawnSync("which", [commandName], { encoding: "utf8" });
-  if (result.status === 0) {
+  if (!result.error && result.status === 0) {
     const found = (result.stdout ?? "").trim();
     if (found) {
       return found;
@@ -444,21 +493,27 @@ function printCoverageSummary(coverage, { baseHash, forkHash, upstreamRef, forkR
   const totalMatched =
     coverage.grouped.reduce((sum, section) => sum + section.files.length, 0) +
     coverage.rootFiles.length;
-  const totalFiles = totalMatched + coverage.ignored.length + coverage.unmatched.length;
+  const totalSectionIgnored = coverage.grouped.reduce(
+    (sum, section) => sum + section.ignored.length,
+    0,
+  );
+  const totalIgnored = coverage.ignored.length + totalSectionIgnored;
+  const totalFiles = totalMatched + totalIgnored + coverage.unmatched.length;
 
   console.log("=== Paseo Fork Diff Summary ===");
   console.log(`  Upstream ref : ${upstreamRef}`);
   console.log(`  Merge-base   : ${baseHash.slice(0, 12)}`);
   console.log(`  Fork ref     : ${forkRef} (${forkHash.slice(0, 12)})`);
   console.log(
-    `  Files        : ${totalFiles} total (${totalMatched} categorized, ${coverage.ignored.length} ignored, ${coverage.unmatched.length} unmatched)`,
+    `  Files        : ${totalFiles} total (${totalMatched} categorized, ${totalIgnored} ignored, ${coverage.unmatched.length} unmatched)`,
   );
   console.log("");
   for (const section of coverage.grouped) {
-    console.log(`  - ${section.title}: ${section.files.length} files`);
+    const ignoredSuffix = section.ignored.length > 0 ? ` (${section.ignored.length} ignored)` : "";
+    console.log(`  - ${section.title}: ${section.files.length} files${ignoredSuffix}`);
   }
-  if (coverage.ignored.length > 0) {
-    console.log(`  - Ignored: ${coverage.ignored.length} files`);
+  if (totalIgnored > 0) {
+    console.log(`  - Ignored (total): ${totalIgnored} files`);
   }
   if (coverage.unmatched.length > 0) {
     console.log("");
@@ -482,13 +537,17 @@ function main(argv) {
   const outPath = path.resolve(repoRoot, args.out);
 
   const upstreamRef = resolveUpstreamRef(repoRoot, args.upstreamRef);
-  const forkHash = runGit(repoRoot, ["rev-parse", args.forkRef]).stdout.trim();
-  const baseHash = runGit(repoRoot, ["merge-base", upstreamRef, forkHash]).stdout.trim();
+  const forkHash = resolveCommitRef(repoRoot, args.forkRef);
+  const upstreamHash = resolveCommitRef(repoRoot, upstreamRef);
+  const baseHash = runGit(repoRoot, ["merge-base", upstreamHash, forkHash]).stdout.trim();
 
   const yamlText = fs.readFileSync(forkYamlPath, "utf8");
   const structure = parseForkYamlStructure(yamlText);
   const changedOutput = runGit(repoRoot, [
+    "-c",
+    "core.quotepath=false",
     "diff",
+    "--no-renames",
     "--name-only",
     `${baseHash}..${forkHash}`,
   ]).stdout.trim();
@@ -544,6 +603,9 @@ function main(argv) {
         stdio: "inherit",
       },
     );
+    if (runResult.error) {
+      throw new Error(`Failed to run ${runner.command}: ${runResult.error.message}`);
+    }
     if (runResult.status !== 0) {
       throw new Error(`forkdiff exited with code ${runResult.status ?? 1}`);
     }
