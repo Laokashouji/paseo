@@ -51,6 +51,28 @@ const PERSISTENCE_HANDLE_SCHEMA = z
   .nullable()
   .optional();
 
+export const AgentCreatorKindSchema = z.enum(["human", "agent"]);
+export type AgentCreatorKind = z.infer<typeof AgentCreatorKindSchema>;
+
+export const StoredAgentAutoTitleSchema = z.object({
+  state: z.enum(["pending", "initial", "refined", "locked"]),
+  initialTitle: z.string().nullable().optional(),
+  generatedTitle: z.string().nullable().optional(),
+  userTurnCount: z.number().int().nonnegative().optional(),
+  updatedAt: z.string().optional(),
+});
+export type StoredAgentAutoTitle = z.infer<typeof StoredAgentAutoTitleSchema>;
+
+export const StoredAgentIdleRecapSchema = z.object({
+  summary: z.string(),
+  nextSteps: z.array(z.string()).default([]),
+  generatedAt: z.string(),
+  basedOnActivityAt: z.string(),
+  dismissedAt: z.string().nullable().optional(),
+  dismissedForActivityAt: z.string().nullable().optional(),
+});
+export type StoredAgentIdleRecap = z.infer<typeof StoredAgentIdleRecapSchema>;
+
 const RAW_STORED_AGENT_SCHEMA = z.object({
   id: z.string(),
   provider: z.string(),
@@ -91,6 +113,9 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   background: z.boolean().optional(),
   archivedAt: z.string().nullable().optional(),
   owner: AgentOwnerSchema.optional(),
+  createdBy: AgentCreatorKindSchema.optional(),
+  autoTitle: StoredAgentAutoTitleSchema.optional(),
+  idleRecap: StoredAgentIdleRecapSchema.nullable().optional(),
 });
 
 export type SerializableAgentConfig = Pick<
@@ -401,7 +426,11 @@ export class AgentStorage {
 
   async applySnapshot(
     agent: ManagedAgent,
-    options?: { title?: string | null; internal?: boolean },
+    options?: {
+      title?: string | null;
+      internal?: boolean;
+      autoTitle?: StoredAgentAutoTitle;
+    },
   ): Promise<void> {
     await this.load();
     const hasTitleOverride =
@@ -418,25 +447,54 @@ export class AgentStorage {
       // Preserve soft-delete/archive status across snapshot flushes. The
       // projection runs inside the per-agent write queue so it cannot commit a
       // stale pre-archive record after the archive mutation.
-      if (existing && existing.archivedAt !== undefined) {
-        record.archivedAt = existing.archivedAt;
-      }
-      // Background is fixed at creation; a runtime opened without it cannot clear it.
-      if (existing?.background) record.background = true;
-      record.resumeOnStartup =
-        existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
+      preserveExistingSnapshotFields(record, existing, agent, options);
       return record;
     });
   }
 
-  async setTitle(agentId: string, title: string): Promise<void> {
+  async setTitle(
+    agentId: string,
+    title: string,
+    options?: { touchUpdatedAt?: boolean; autoTitle?: StoredAgentAutoTitle },
+  ): Promise<StoredAgentRecord> {
     await this.load();
-    await this.waitForPendingWrite(agentId);
-    const record = await this.get(agentId);
-    if (!record) {
-      throw new Error(`Agent ${agentId} not found`);
-    }
-    await this.upsert({ ...record, title });
+    let updatedRecord: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) {
+        throw new Error(`Agent ${agentId} not found`);
+      }
+      const nextRecord: StoredAgentRecord = {
+        ...existing,
+        title,
+        ...(options?.autoTitle ? { autoTitle: options.autoTitle } : {}),
+        ...(options?.touchUpdatedAt ? { updatedAt: new Date().toISOString() } : {}),
+      };
+      updatedRecord = nextRecord;
+      return nextRecord;
+    });
+    return updatedRecord!;
+  }
+
+  async setIdleRecap(
+    agentId: string,
+    idleRecap: StoredAgentIdleRecap | null,
+  ): Promise<StoredAgentRecord | null> {
+    await this.load();
+    let updatedRecord: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) {
+        throw new Error(`Agent ${agentId} not found`);
+      }
+      const nextRecord: StoredAgentRecord = { ...existing };
+      if (idleRecap === null) {
+        delete nextRecord.idleRecap;
+      } else {
+        nextRecord.idleRecap = idleRecap;
+      }
+      updatedRecord = nextRecord;
+      return nextRecord;
+    });
+    return updatedRecord;
   }
 
   async flush(): Promise<void> {
@@ -582,9 +640,33 @@ export class AgentStorage {
     }
     this.daemonExecutionKeysByAgentId.delete(agentId);
   }
+}
 
-  private async waitForPendingWrite(agentId: string): Promise<void> {
-    await (this.pendingWrites.get(agentId) ?? Promise.resolve()).catch(() => undefined);
+function preserveExistingSnapshotFields(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null,
+  agent: ManagedAgent,
+  options?: { autoTitle?: StoredAgentAutoTitle },
+): void {
+  if (existing && existing.archivedAt !== undefined) {
+    record.archivedAt = existing.archivedAt;
+  }
+  if (existing?.background) {
+    record.background = true;
+  }
+  record.resumeOnStartup =
+    existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
+  if (!record.createdBy && existing?.createdBy) {
+    record.createdBy = existing.createdBy;
+  }
+  const resolvedAutoTitle = options?.autoTitle ?? agent.autoTitle ?? existing?.autoTitle;
+  if (resolvedAutoTitle) {
+    record.autoTitle = resolvedAutoTitle;
+  }
+  if (agent.idleRecap === null) {
+    delete record.idleRecap;
+  } else if (!record.idleRecap && existing?.idleRecap) {
+    record.idleRecap = existing.idleRecap;
   }
 }
 

@@ -11,6 +11,8 @@ import {
   SettingsDetailRow,
   SettingsRow,
   SettingsSection,
+  SettingsSelect,
+  SettingsSwitch,
 } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
@@ -23,7 +25,21 @@ import { useHostFeature } from "@/runtime/host-features";
 import { settingsStyles } from "@/styles/settings";
 
 const METADATA_GENERATION_DOCS_URL = "https://paseo.sh/docs/metadata-generation";
+const IDLE_RECAP_HOUR_PRESETS = [1, 2, 4, 8, 12, 24] as const;
 type SelectionMode = "automatic" | "preferred";
+
+const DEFAULT_AUTO_AGENT_TITLE = {
+  enabled: true,
+  renameOnIdleRecap: true,
+  allowOverwriteManualTitle: false,
+  includeAgentCreated: false,
+};
+
+const DEFAULT_IDLE_RECAP = {
+  enabled: true,
+  idleHours: 4,
+  includeAgentCreated: false,
+};
 
 function MetadataInstructionsSheet({
   initialInstructions,
@@ -290,14 +306,258 @@ function MetadataModelSelectionRows({
   );
 }
 
+function AutoAgentTitleSettingsSection({
+  autoAgentTitle,
+  patchConfig,
+}: {
+  autoAgentTitle: {
+    enabled: boolean;
+    renameOnIdleRecap: boolean;
+    allowOverwriteManualTitle: boolean;
+    includeAgentCreated: boolean;
+  };
+  patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
+}) {
+  const { t } = useTranslation();
+  const [isSaving, setIsSaving] = useState(false);
+
+  const savePatch = useCallback(
+    async (patch: NonNullable<MutableDaemonConfigPatch["autoAgentTitle"]>) => {
+      setIsSaving(true);
+      try {
+        await patchConfig({ autoAgentTitle: patch });
+      } catch (error) {
+        Alert.alert(
+          t("settings.metadataGeneration.saveError"),
+          error instanceof Error ? error.message : String(error),
+        );
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [patchConfig, t],
+  );
+
+  const handleEnabledChange = useCallback(
+    (enabled: boolean) => {
+      void savePatch({ enabled });
+    },
+    [savePatch],
+  );
+
+  const handleRenameOnIdleChange = useCallback(
+    (renameOnIdleRecap: boolean) => {
+      void savePatch({ renameOnIdleRecap });
+    },
+    [savePatch],
+  );
+
+  const handleAllowOverwriteManualChange = useCallback(
+    (allowOverwriteManualTitle: boolean) => {
+      void savePatch({ allowOverwriteManualTitle });
+    },
+    [savePatch],
+  );
+
+  const handleIncludeAgentCreatedChange = useCallback(
+    (includeAgentCreated: boolean) => {
+      void savePatch({ includeAgentCreated });
+    },
+    [savePatch],
+  );
+
+  return (
+    <SettingsSection
+      title={t("settings.metadataGeneration.autoAgentTitle.title")}
+      info={t("settings.metadataGeneration.autoAgentTitle.description")}
+      testID="auto-agent-title-settings"
+    >
+      <SettingsCard>
+        <SettingsSwitch
+          label={t("settings.metadataGeneration.autoAgentTitle.enabled")}
+          hint={t("settings.metadataGeneration.autoAgentTitle.enabledHint")}
+          value={autoAgentTitle.enabled}
+          onValueChange={handleEnabledChange}
+          disabled={isSaving}
+          testID="auto-agent-title-enabled"
+        />
+        {autoAgentTitle.enabled ? (
+          <SettingsSwitch
+            label={t("settings.metadataGeneration.autoAgentTitle.renameOnIdleRecap")}
+            hint={t("settings.metadataGeneration.autoAgentTitle.renameOnIdleRecapHint")}
+            value={autoAgentTitle.renameOnIdleRecap}
+            onValueChange={handleRenameOnIdleChange}
+            disabled={isSaving}
+            testID="auto-agent-title-rename-on-idle"
+          />
+        ) : null}
+        {autoAgentTitle.enabled ? (
+          <SettingsSwitch
+            label={t("settings.metadataGeneration.autoAgentTitle.allowOverwriteManualTitle")}
+            hint={t("settings.metadataGeneration.autoAgentTitle.allowOverwriteManualTitleHint")}
+            value={autoAgentTitle.allowOverwriteManualTitle}
+            onValueChange={handleAllowOverwriteManualChange}
+            disabled={isSaving}
+            testID="auto-agent-title-allow-overwrite-manual"
+          />
+        ) : null}
+        {autoAgentTitle.enabled ? (
+          <SettingsSwitch
+            label={t("settings.metadataGeneration.autoAgentTitle.includeAgentCreated")}
+            hint={t("settings.metadataGeneration.autoAgentTitle.includeAgentCreatedHint")}
+            value={autoAgentTitle.includeAgentCreated}
+            onValueChange={handleIncludeAgentCreatedChange}
+            disabled={isSaving}
+            testID="auto-agent-title-include-agent-created"
+          />
+        ) : null}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+function IdleRecapSettingsSection({
+  idleRecap,
+  patchConfig,
+}: {
+  idleRecap: {
+    enabled: boolean;
+    idleHours: number;
+    includeAgentCreated: boolean;
+  };
+  patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
+}) {
+  const { t } = useTranslation();
+  const [isSaving, setIsSaving] = useState(false);
+
+  const savePatch = useCallback(
+    async (patch: NonNullable<MutableDaemonConfigPatch["idleRecap"]>) => {
+      setIsSaving(true);
+      try {
+        await patchConfig({ idleRecap: patch });
+      } catch (error) {
+        Alert.alert(
+          t("settings.metadataGeneration.saveError"),
+          error instanceof Error ? error.message : String(error),
+        );
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [patchConfig, t],
+  );
+
+  const handleEnabledChange = useCallback(
+    (enabled: boolean) => {
+      void savePatch({ enabled });
+    },
+    [savePatch],
+  );
+
+  const handleHoursChange = useCallback(
+    (rawHours: string) => {
+      const parsed = Number(rawHours);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        void savePatch({ idleHours: parsed });
+      }
+    },
+    [savePatch],
+  );
+
+  const handleIncludeAgentCreatedChange = useCallback(
+    (includeAgentCreated: boolean) => {
+      void savePatch({ includeAgentCreated });
+    },
+    [savePatch],
+  );
+
+  const hourOptions = useMemo(() => {
+    const values = IDLE_RECAP_HOUR_PRESETS.includes(
+      idleRecap.idleHours as (typeof IDLE_RECAP_HOUR_PRESETS)[number],
+    )
+      ? [...IDLE_RECAP_HOUR_PRESETS]
+      : [...IDLE_RECAP_HOUR_PRESETS, idleRecap.idleHours].sort((a, b) => a - b);
+    return values.map((hours) => ({
+      value: String(hours),
+      label: t("settings.metadataGeneration.idleRecap.hoursOption", { hours }),
+    }));
+  }, [idleRecap.idleHours, t]);
+
+  return (
+    <SettingsSection
+      title={t("settings.metadataGeneration.idleRecap.title")}
+      info={t("settings.metadataGeneration.idleRecap.description")}
+      testID="idle-recap-settings"
+    >
+      <SettingsCard>
+        <SettingsSwitch
+          label={t("settings.metadataGeneration.idleRecap.enabled")}
+          hint={t("settings.metadataGeneration.idleRecap.enabledHint")}
+          value={idleRecap.enabled}
+          onValueChange={handleEnabledChange}
+          disabled={isSaving}
+          testID="idle-recap-enabled"
+        />
+        {idleRecap.enabled ? (
+          <SettingsSelect
+            label={t("settings.metadataGeneration.idleRecap.idleHours")}
+            hint={t("settings.metadataGeneration.idleRecap.idleHoursHint")}
+            value={String(idleRecap.idleHours)}
+            options={hourOptions}
+            onValueChange={handleHoursChange}
+            disabled={isSaving}
+            testID="idle-recap-hours"
+          />
+        ) : null}
+        {idleRecap.enabled ? (
+          <SettingsSwitch
+            label={t("settings.metadataGeneration.idleRecap.includeAgentCreated")}
+            hint={t("settings.metadataGeneration.idleRecap.includeAgentCreatedHint")}
+            value={idleRecap.includeAgentCreated}
+            onValueChange={handleIncludeAgentCreatedChange}
+            disabled={isSaving}
+            testID="idle-recap-include-agent-created"
+          />
+        ) : null}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
 export function MetadataGenerationPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { config, isLoading: isConfigLoading, patchConfig } = useDaemonConfig(serverId);
   // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
   const supportsInstructions = useHostFeature(serverId, "metadataGenerationInstructions");
+  // COMPAT(agentAutoTitleAndIdleRecap): added in v0.18.1, remove gate after 2027-06-01.
+  const supportsAutoTitleAndRecap = useHostFeature(serverId, "agentAutoTitleAndIdleRecap");
   const docsLink = useMemo(
     () => ({ href: METADATA_GENERATION_DOCS_URL, label: t("settings.metadataGeneration.docs") }),
     [t],
+  );
+
+  const autoAgentTitle = useMemo(
+    () => ({
+      enabled: config?.autoAgentTitle?.enabled ?? DEFAULT_AUTO_AGENT_TITLE.enabled,
+      renameOnIdleRecap:
+        config?.autoAgentTitle?.renameOnIdleRecap ?? DEFAULT_AUTO_AGENT_TITLE.renameOnIdleRecap,
+      allowOverwriteManualTitle:
+        config?.autoAgentTitle?.allowOverwriteManualTitle ??
+        DEFAULT_AUTO_AGENT_TITLE.allowOverwriteManualTitle,
+      includeAgentCreated:
+        config?.autoAgentTitle?.includeAgentCreated ?? DEFAULT_AUTO_AGENT_TITLE.includeAgentCreated,
+    }),
+    [config?.autoAgentTitle],
+  );
+
+  const idleRecap = useMemo(
+    () => ({
+      enabled: config?.idleRecap?.enabled ?? DEFAULT_IDLE_RECAP.enabled,
+      idleHours: config?.idleRecap?.idleHours ?? DEFAULT_IDLE_RECAP.idleHours,
+      includeAgentCreated:
+        config?.idleRecap?.includeAgentCreated ?? DEFAULT_IDLE_RECAP.includeAgentCreated,
+    }),
+    [config?.idleRecap],
   );
 
   if (isConfigLoading || !config) {
@@ -309,27 +569,38 @@ export function MetadataGenerationPage({ serverId }: { serverId: string }) {
   }
 
   return (
-    <SettingsSection
-      title={t("settings.metadataGeneration.title")}
-      info={t("settings.metadataGeneration.description")}
-      link={docsLink}
-      testID="metadata-generation-settings"
-    >
-      <SettingsCard>
-        <MetadataModelSelectionRows
-          serverId={serverId}
-          configuredProviders={config.metadataGeneration.providers}
-          patchConfig={patchConfig}
-        />
-        {supportsInstructions ? (
-          <MetadataInstructionsRow
-            key={serverId}
-            savedInstructions={config.metadataGeneration.instructions ?? ""}
+    <>
+      <SettingsSection
+        title={t("settings.metadataGeneration.title")}
+        info={t("settings.metadataGeneration.description")}
+        link={docsLink}
+        testID="metadata-generation-settings"
+      >
+        <SettingsCard>
+          <MetadataModelSelectionRows
+            serverId={serverId}
+            configuredProviders={config.metadataGeneration.providers}
             patchConfig={patchConfig}
           />
-        ) : null}
-      </SettingsCard>
-    </SettingsSection>
+          {supportsInstructions ? (
+            <MetadataInstructionsRow
+              key={serverId}
+              savedInstructions={config.metadataGeneration.instructions ?? ""}
+              patchConfig={patchConfig}
+            />
+          ) : null}
+        </SettingsCard>
+      </SettingsSection>
+      {supportsAutoTitleAndRecap ? (
+        <>
+          <AutoAgentTitleSettingsSection
+            autoAgentTitle={autoAgentTitle}
+            patchConfig={patchConfig}
+          />
+          <IdleRecapSettingsSection idleRecap={idleRecap} patchConfig={patchConfig} />
+        </>
+      ) : null}
+    </>
   );
 }
 

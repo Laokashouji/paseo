@@ -262,6 +262,11 @@ export const en = {
     scrollToBottom: "Scroll to bottom",
     historyLoadFailed: "Couldn't load agent history",
     messageCapped: "This message was capped ({{bytes}} bytes).",
+    idleRecap: {
+      title: "Session recap",
+      dismiss: "Dismiss recap",
+      dismissError: "Couldn't dismiss session recap",
+    },
     permission: {
       rejectedPlan: "Rejected plan",
       approvedPlan: "Approved plan",
@@ -2784,6 +2789,33 @@ export const en = {
         "Example: Write in Simplified Chinese. Keep phrasing consistent across titles and commits. Do not use em dashes.",
       docs: "Docs",
       saveError: "Unable to update metadata generation",
+      autoAgentTitle: {
+        title: "Auto-naming conversations",
+        description:
+          "Use the metadata model in the background to give conversations short, recognizable titles",
+        enabled: "Auto-name conversations",
+        enabledHint: "Generates concise titles after the first turn and refines them as needed",
+        renameOnIdleRecap: "Refine title during idle recap",
+        renameOnIdleRecapHint: "Re-evaluates and updates the title when generating an idle recap",
+        allowOverwriteManualTitle: "Allow overwriting manual titles",
+        allowOverwriteManualTitleHint:
+          "Disabled by default so titles you edit yourself stay locked",
+        includeAgentCreated: "Include agent-started conversations",
+        includeAgentCreatedHint:
+          "Disabled by default so only conversations started by a person are renamed",
+      },
+      idleRecap: {
+        title: "Idle session recap",
+        description: "Summarize what an inactive conversation was doing before you stepped away",
+        enabled: "Summarize idle conversations",
+        enabledHint: "Shows a brief recap above the composer after a conversation sits idle",
+        idleHours: "Idle threshold",
+        idleHoursHint: "How long a conversation stays inactive before generating a recap",
+        hoursOption: "{{hours}} h",
+        includeAgentCreated: "Include agent-started conversations",
+        includeAgentCreatedHint:
+          "Disabled by default so only conversations started by a person get a recap",
+      },
     },
     voice: {
       offline: "Connect to this host to configure voice.",

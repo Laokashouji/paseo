@@ -3,6 +3,8 @@ import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
 import { createChangeRequestWatches } from "./agent/change-request-watches/index.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
+import { createAgentAutoTitle } from "./agent-auto-title.js";
+import { createAgentIdleRecap } from "./agent-idle-recap.js";
 import {
   createFinishSubscriptions,
   createFinishObservation,
@@ -129,6 +131,8 @@ import { ScheduleService } from "./schedule/service.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
 import { createOrchestrationSkills } from "./orchestration-skills/index.js";
 import {
+  resolveAutoAgentTitleConfig,
+  resolveIdleRecapConfig,
   resolveReloadableConfig,
   resolveListenAddress,
   type ResolvedDaemonSettings,
@@ -408,6 +412,17 @@ export interface PaseoDaemonConfig {
     }>;
     instructions?: string;
   };
+  autoAgentTitle?: {
+    enabled: boolean;
+    renameOnIdleRecap: boolean;
+    allowOverwriteManualTitle: boolean;
+    includeAgentCreated: boolean;
+  };
+  idleRecap?: {
+    enabled: boolean;
+    idleHours: number;
+    includeAgentCreated: boolean;
+  };
   providerOverrides?: Record<string, ProviderOverride>;
   log?: PersistedConfig["log"];
   onLifecycleIntent?: (intent: DaemonLifecycleIntent) => void;
@@ -544,6 +559,8 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     browserTools: { enabled: config.browserToolsEnabled ?? false },
     providers,
     metadataGeneration: createInitialMetadataGenerationConfig(config),
+    autoAgentTitle: { ...resolveAutoAgentTitleConfig(config.autoAgentTitle) },
+    idleRecap: { ...resolveIdleRecapConfig(config.idleRecap) },
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
     enableTerminalAgentHooks: config.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
@@ -1605,6 +1622,27 @@ export async function createPaseoDaemon(
     idleRuntimeCleanup,
   );
 
+  const agentAutoTitle = createAgentAutoTitle({
+    config: resolveAutoAgentTitleConfig(daemonConfigStore.get().autoAgentTitle),
+    agentManager,
+    agentStorage,
+    providerSnapshotManager,
+    readDaemonConfig: () => daemonConfigStore.get(),
+    logger,
+  });
+  const unsubscribeAutoAgentTitle = connectAutoAgentTitleConfig(daemonConfigStore, agentAutoTitle);
+
+  const agentIdleRecap = createAgentIdleRecap({
+    idleRecapConfig: resolveIdleRecapConfig(daemonConfigStore.get().idleRecap),
+    autoTitleConfig: resolveAutoAgentTitleConfig(daemonConfigStore.get().autoAgentTitle),
+    agentManager,
+    agentStorage,
+    providerSnapshotManager,
+    readDaemonConfig: () => daemonConfigStore.get(),
+    logger,
+  });
+  const unsubscribeIdleRecap = connectIdleRecapConfig(daemonConfigStore, agentIdleRecap);
+
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
   ): PaseoToolHostDependencies => ({
@@ -2114,6 +2152,10 @@ export async function createPaseoDaemon(
     scriptHealthMonitor.stop();
     unsubscribeIdleRuntimeCleanup();
     await idleRuntimeCleanup.close();
+    unsubscribeAutoAgentTitle();
+    agentAutoTitle.close();
+    unsubscribeIdleRecap();
+    agentIdleRecap.close();
     // Freeze both ingress and registration before taking the agent closure snapshot.
     wsServer?.prepareForShutdown();
     await changeRequestWatches.close();
@@ -2247,4 +2289,32 @@ export function connectIdleRuntimeCleanupConfig(
 ): () => void {
   cleanup.setEnabled(store.get().idleRuntimeCleanup !== false);
   return store.onFieldChange("idleRuntimeCleanup", (value) => cleanup.setEnabled(value !== false));
+}
+
+export function connectAutoAgentTitleConfig(
+  store: DaemonConfigStore,
+  autoTitle: Pick<ReturnType<typeof createAgentAutoTitle>, "updateConfig">,
+): () => void {
+  const apply = () =>
+    autoTitle.updateConfig(resolveAutoAgentTitleConfig(store.get().autoAgentTitle));
+  apply();
+  return store.onFieldChange("autoAgentTitle", apply);
+}
+
+export function connectIdleRecapConfig(
+  store: DaemonConfigStore,
+  idleRecap: Pick<ReturnType<typeof createAgentIdleRecap>, "updateConfig">,
+): () => void {
+  const apply = () =>
+    idleRecap.updateConfig(
+      resolveIdleRecapConfig(store.get().idleRecap),
+      resolveAutoAgentTitleConfig(store.get().autoAgentTitle),
+    );
+  apply();
+  const unsubIdle = store.onFieldChange("idleRecap", apply);
+  const unsubTitle = store.onFieldChange("autoAgentTitle", apply);
+  return () => {
+    unsubIdle();
+    unsubTitle();
+  };
 }

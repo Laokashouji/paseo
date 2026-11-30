@@ -70,6 +70,7 @@ export interface CreateAgentFromSessionInput {
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
   labels: Record<string, string>;
+  createdBy?: "human" | "agent";
   metadata?: CreateAgentOptions["metadata"];
   env?: Record<string, string>;
   provisionalTitle: string | null;
@@ -231,6 +232,28 @@ export async function createAgentCommand(
   };
 }
 
+function resolveInitialAutoTitle(
+  configuredTitle: string | null | undefined,
+  provisionalTitle: string | null | undefined,
+) {
+  const trimmedConfigured = configuredTitle?.trim();
+  if (trimmedConfigured) {
+    return {
+      state: "locked" as const,
+      initialTitle: trimmedConfigured,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  if (provisionalTitle) {
+    return {
+      state: "pending" as const,
+      initialTitle: provisionalTitle,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  return undefined;
+}
+
 async function resolveSessionCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromSessionInput,
@@ -267,6 +290,11 @@ async function resolveSessionCreateAgent(
       : undefined;
   const workspaceId = input.workspaceId;
 
+  const initialAutoTitle = resolveInitialAutoTitle(
+    builtSessionConfig.title,
+    input.provisionalTitle,
+  );
+
   return {
     config: sessionConfig,
     createOptions: {
@@ -280,6 +308,8 @@ async function resolveSessionCreateAgent(
       ...(sessionConfig.internal ? { persistSession: false } : {}),
       workspaceId: requireResolvedWorkspaceId(workspaceId),
       background: input.background,
+      ...(input.createdBy ? { createdBy: input.createdBy } : {}),
+      ...(initialAutoTitle ? { autoTitle: initialAutoTitle } : {}),
     },
     prompt: hasPromptContent ? prompt : undefined,
     ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
@@ -359,6 +389,7 @@ async function resolveMcpCreateAgent(
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,
       owner: input.owner,
+      createdBy: "agent",
       background: inheritAgentBackground(input.background, parentAgent),
       env: input.env,
     },

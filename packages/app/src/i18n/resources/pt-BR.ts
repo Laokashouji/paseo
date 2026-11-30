@@ -265,6 +265,11 @@ export const ptBR: TranslationResources = {
     scrollToBottom: "Rolar para o fim",
     historyLoadFailed: "Não foi possível carregar o histórico do agente",
     messageCapped: "Esta mensagem foi truncada ({{bytes}} bytes).",
+    idleRecap: {
+      title: "Resumo da sessão",
+      dismiss: "Dispensar resumo",
+      dismissError: "Não foi possível dispensar o resumo",
+    },
     permission: {
       rejectedPlan: "Plano rejeitado",
       approvedPlan: "Plano aprovado",
@@ -2693,6 +2698,34 @@ export const ptBR: TranslationResources = {
         "Exemplo: Escreva em português. Mantenha o estilo coerente entre títulos e commits. Não use travessões.",
       docs: "Documentação",
       saveError: "Não foi possível atualizar a geração de metadados",
+      autoAgentTitle: {
+        title: "Nomeação automática de conversas",
+        description:
+          "Usa o modelo de metadados em segundo plano para dar títulos curtos e fáceis de reconhecer às conversas",
+        enabled: "Nomear conversas automaticamente",
+        enabledHint: "Gera títulos concisos após o primeiro turno e os refina quando necessário",
+        renameOnIdleRecap: "Refinar título durante o resumo de inatividade",
+        renameOnIdleRecapHint:
+          "Reavalia e atualiza o título ao gerar o resumo de uma sessão ociosa",
+        allowOverwriteManualTitle: "Permitir sobrescrever títulos manuais",
+        allowOverwriteManualTitleHint:
+          "Desativado por padrão para preservar títulos editados manualmente",
+        includeAgentCreated: "Incluir conversas iniciadas por agentes",
+        includeAgentCreatedHint:
+          "Desativado por padrão para renomear apenas conversas iniciadas por pessoas",
+      },
+      idleRecap: {
+        title: "Resumo de sessão ociosa",
+        description: "Resume o que uma conversa inativa estava fazendo antes de você se ausentar",
+        enabled: "Resumir conversas ociosas",
+        enabledHint: "Exibe um resumo curto acima do campo de texto após um período de inatividade",
+        idleHours: "Limite de ociosidade",
+        idleHoursHint: "Tempo de inatividade necessário antes de gerar um resumo",
+        hoursOption: "{{hours}} h",
+        includeAgentCreated: "Incluir conversas iniciadas por agentes",
+        includeAgentCreatedHint:
+          "Desativado por padrão para resumir apenas conversas iniciadas por pessoas",
+      },
     },
     voice: {
       offline: "Conecte-se a este host para configurar a voz.",

@@ -266,6 +266,11 @@ export const es: TranslationResources = {
     scrollToBottom: "Desplazarse hacia abajo",
     historyLoadFailed: "No se pudo cargar el historial del agente",
     messageCapped: "Este mensaje fue truncado ({{bytes}} bytes).",
+    idleRecap: {
+      title: "Resumen de sesión",
+      dismiss: "Descartar resumen",
+      dismissError: "No se pudo descartar el resumen de sesión",
+    },
     permission: {
       rejectedPlan: "Plan rechazado",
       approvedPlan: "Plan aprobado",
@@ -2707,6 +2712,36 @@ export const es: TranslationResources = {
         "Ejemplo: Escribe en español. Mantén un estilo coherente entre títulos y commits. No uses rayas largas.",
       docs: "Documentación",
       saveError: "No se pudo actualizar la generación de metadatos",
+      autoAgentTitle: {
+        title: "Nombrado automático de conversaciones",
+        description:
+          "Usa el modelo de metadatos en segundo plano para asignar títulos breves y claros a las conversaciones",
+        enabled: "Nombrar conversaciones automáticamente",
+        enabledHint:
+          "Genera títulos concisos tras el primer turno y los ajusta según avance el chat",
+        renameOnIdleRecap: "Ajustar título durante el resumen por inactividad",
+        renameOnIdleRecapHint:
+          "Revisa y actualiza el título al generar un resumen de sesión inactiva",
+        allowOverwriteManualTitle: "Permitir sobrescribir títulos manuales",
+        allowOverwriteManualTitleHint:
+          "Desactivado por defecto para conservar los títulos editados manualmente",
+        includeAgentCreated: "Incluir conversaciones iniciadas por agentes",
+        includeAgentCreatedHint:
+          "Desactivado por defecto para renombrar solo conversaciones iniciadas por personas",
+      },
+      idleRecap: {
+        title: "Resumen por inactividad",
+        description:
+          "Resume en qué estaba trabajando una conversación inactiva antes de que te ausentaras",
+        enabled: "Resumir conversaciones inactivas",
+        enabledHint: "Muestra un breve resumen sobre el cuadro de mensaje cuando queda inactiva",
+        idleHours: "Umbral de inactividad",
+        idleHoursHint: "Tiempo que la conversación debe permanecer inactiva antes de resumirse",
+        hoursOption: "{{hours}} h",
+        includeAgentCreated: "Incluir conversaciones iniciadas por agentes",
+        includeAgentCreatedHint:
+          "Desactivado por defecto para resumir solo conversaciones iniciadas por personas",
+      },
     },
     voice: {
       offline: "Conéctate a este host para configurar la voz.",
