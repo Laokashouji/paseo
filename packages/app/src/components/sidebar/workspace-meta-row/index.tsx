@@ -24,7 +24,7 @@ import {
 } from "@/plugins/workspace-row-badge-items";
 import { CheckIndicator } from "./check-indicator";
 import type { CheckSummary, CheckSummaryState } from "./check-summary";
-import { selectMetaRowItems, type MetaRowItem } from "./meta-items";
+import { selectMetaRowItems, splitMetaRowTiers, type MetaRowItem } from "./meta-items";
 import { workspaceServiceLabelKey, type WorkspaceServiceSummary } from "./service-summary";
 
 export {
@@ -72,6 +72,7 @@ const dangerMapping = (theme: Theme) => ({ color: theme.colors.statusDanger });
 export function WorkspaceMetaRow({
   currentBranch,
   projectName,
+  workspaceTitle = null,
   hostBadge,
   prHint,
   serviceSummary,
@@ -81,6 +82,7 @@ export function WorkspaceMetaRow({
 }: {
   currentBranch: string | null;
   projectName: string | null;
+  workspaceTitle?: string | null;
   hostBadge: HostBadgeModel | null;
   prHint: PrHint | null;
   serviceSummary: WorkspaceServiceSummary | null;
@@ -93,6 +95,7 @@ export function WorkspaceMetaRow({
   const items = selectMetaRowItems({
     currentBranch,
     projectName,
+    workspaceTitle,
     hasHostBadge: hostBadge !== null,
     prHint,
     serviceSummary,
@@ -101,31 +104,56 @@ export function WorkspaceMetaRow({
     checksDisplay,
   });
   const pluginItems = usePluginWorkspaceRowBadgeItems(workspace?.serverId ?? null);
+  const { identity, delivery } = splitMetaRowTiers(items);
+  const hasPluginItems = Boolean(workspace && pluginItems.length > 0);
+  const hasIdentityRow = identity.length > 0;
+  const hasDeliveryRow = delivery.length > 0 || hasPluginItems;
 
-  if (items.length === 0 && (!workspace || pluginItems.length === 0)) return null;
+  if (!hasIdentityRow && !hasDeliveryRow) return null;
 
   return (
-    <View style={styles.row}>
-      {items.map((item, index) => (
-        <Fragment key={item.kind}>
-          {index > 0 ? (
-            <Text
-              style={[
-                styles.separator,
-                backdrop === "surfaceSidebarHover" && styles.separatorHovered,
-                backdrop === "surfaceSidebarSelected" && styles.separatorSelected,
-              ]}
-            >
-              ·
-            </Text>
+    <View style={styles.rows}>
+      {hasIdentityRow ? (
+        <View style={styles.row} testID="sidebar-workspace-meta-identity-row">
+          {identity.map((item, index) => (
+            <Fragment key={item.kind}>
+              {index > 0 ? <MetaSeparator backdrop={backdrop} /> : null}
+              <MetaItemNode item={item} hostBadge={hostBadge} leading={index === 0} />
+            </Fragment>
+          ))}
+        </View>
+      ) : null}
+      {hasDeliveryRow ? (
+        <View style={styles.row} testID="sidebar-workspace-meta-delivery-row">
+          {delivery.map((item, index) => (
+            <Fragment key={item.kind}>
+              {index > 0 ? <MetaSeparator backdrop={backdrop} /> : null}
+              <MetaItemNode item={item} hostBadge={hostBadge} leading={index === 0} />
+            </Fragment>
+          ))}
+          {workspace ? (
+            <PluginWorkspaceRowBadgeItems
+              targets={pluginItems}
+              workspaceId={workspace.workspaceId}
+            />
           ) : null}
-          <MetaItemNode item={item} hostBadge={hostBadge} leading={index === 0} />
-        </Fragment>
-      ))}
-      {workspace ? (
-        <PluginWorkspaceRowBadgeItems targets={pluginItems} workspaceId={workspace.workspaceId} />
+        </View>
       ) : null}
     </View>
+  );
+}
+
+function MetaSeparator({ backdrop }: { backdrop: SidebarSurfaceBackdrop }) {
+  return (
+    <Text
+      style={[
+        styles.separator,
+        backdrop === "surfaceSidebarHover" && styles.separatorHovered,
+        backdrop === "surfaceSidebarSelected" && styles.separatorSelected,
+      ]}
+    >
+      ·
+    </Text>
   );
 }
 
@@ -146,7 +174,7 @@ function MetaItemNode({
     return <IdentityItem kind="project" name={item.name} />;
   }
   if (item.kind === "host") {
-    return hostBadge ? <HostBadge badge={hostBadge} /> : null;
+    return hostBadge ? <HostBadge badge={hostBadge} preserveLabel /> : null;
   }
   if (item.kind === "changeRequest") {
     return <PullRequestItem hint={item.hint} />;
@@ -338,6 +366,11 @@ function pressableItemStyle({ pressed }: { pressed: boolean }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  rows: {
+    flexDirection: "column",
+    gap: 2,
+    minWidth: 0,
+  },
   row: {
     flexDirection: "row",
     alignItems: "center",

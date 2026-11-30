@@ -5,6 +5,7 @@ import { BranchesTrack, useBranchesForAgent } from "@/branches";
 import { SideQuestionPill } from "@/side-questions";
 import type { ToastApi } from "@/components/toast-host";
 import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
+import { shouldHideTrackDiffPill } from "@/composer/statusline/model";
 import { AgentTaskList } from "@/composer/task-list";
 import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -73,6 +74,9 @@ export const AgentTracks = memo(function AgentTracks({
   );
   const isCompact = useIsCompactFormFactor();
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
+  const hideTrackDiffPill = useSettings((settings) =>
+    shouldHideTrackDiffPill(settings.composerStatusLine),
+  );
   const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
   const canDetachSubagents = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentDetach === true,
@@ -195,11 +199,13 @@ export const AgentTracks = memo(function AgentTracks({
         agentId={agentId}
         compact={isCompact}
       />
-      <WorkspaceDiffStatPill
-        serverId={serverId}
-        workspaceId={workspaceId}
-        onPress={handleOpenChanges}
-      />
+      {hideTrackDiffPill ? null : (
+        <WorkspaceDiffStatPill
+          serverId={serverId}
+          workspaceId={workspaceId}
+          onPress={handleOpenChanges}
+        />
+      )}
     </ComposerTrackBar>
   );
 });

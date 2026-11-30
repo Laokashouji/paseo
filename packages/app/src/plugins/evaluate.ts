@@ -39,6 +39,7 @@ import type {
   PluginSidebarItemContribution,
   PluginWorkspacePanelContribution,
   PluginWorkspaceRowBadgeItemContribution,
+  PluginComposerStatusItemContribution,
 } from "./types";
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
@@ -160,6 +161,7 @@ export function runPluginClientBundle(
     sidebarItems: { header: [], footer: [] },
     legacySidebarItems: [],
     workspaceRowBadgeItems: [],
+    composerStatusItems: [],
     filePanels: [],
     composerItems: [],
     newWorkspaceItems: [],
@@ -180,6 +182,7 @@ export function runPluginClientBundle(
     footer: new Set(),
   };
   const workspaceRowItemIds = new Set<string>();
+  const composerStatusItemIds = new Set<string>();
   const filePanelIds = new Set<string>();
   const composerItemIds = new Set<string>();
   const newWorkspaceItemIds = new Set<string>();
@@ -367,6 +370,36 @@ export function runPluginClientBundle(
         collector.workspaceRowBadgeItems,
         { id: itemId, title, icon, Component: contribution.Component },
         () => workspaceRowItemIds.delete(itemId),
+      );
+    },
+    addComposerStatusItem(contribution: PluginComposerStatusItemContribution) {
+      const itemId = requireId(contribution.id, "composer status item id");
+      if (composerStatusItemIds.has(itemId))
+        throw new Error(`Duplicate composer status item: ${itemId}`);
+      const title = normalizePluginText(contribution.title);
+      if (!title) throw new Error(`Composer status item ${itemId} has no title`);
+      const icon = parsePluginIcon(`Composer status item ${itemId}`, contribution.icon);
+      if (
+        contribution.defaultLine !== undefined &&
+        contribution.defaultLine !== 1 &&
+        contribution.defaultLine !== 2
+      ) {
+        throw new Error(`Composer status item ${itemId} defaultLine must be 1 or 2`);
+      }
+      if (!isComponentType(contribution.Component)) {
+        throw new Error(`Composer status item ${itemId} is not a component`);
+      }
+      composerStatusItemIds.add(itemId);
+      return register(
+        collector.composerStatusItems,
+        {
+          id: itemId,
+          title,
+          icon,
+          defaultLine: contribution.defaultLine,
+          Component: contribution.Component,
+        },
+        () => composerStatusItemIds.delete(itemId),
       );
     },
     // COMPAT(pluginSidebarAliases): added in v0.11.0, remove after 2027-03-29
@@ -695,6 +728,7 @@ export function runPluginClientBundle(
     sidebarItems: collector.sidebarItems,
     legacySidebarItems: collector.legacySidebarItems,
     workspaceRowBadgeItems: collector.workspaceRowBadgeItems,
+    composerStatusItems: collector.composerStatusItems,
     filePanels: collector.filePanels,
     composerItems: collector.composerItems,
     newWorkspaceItems: collector.newWorkspaceItems,

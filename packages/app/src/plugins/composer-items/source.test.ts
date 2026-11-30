@@ -48,6 +48,7 @@ function plugin(): InstalledPlugin {
     composerItems: [],
     newWorkspaceItems: [],
     workspaceRowBadgeItems: [],
+    composerStatusItems: [],
     workspacePanels: [],
     commandCenterItems: [],
     clientSlashCommands: [],

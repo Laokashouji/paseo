@@ -24,6 +24,44 @@ export type MetaRowItem =
   | { kind: "services"; summary: WorkspaceServiceSummary }
   | { kind: "labels"; labels: readonly WorkspaceLabelDefinition[] };
 
+export type MetaRowIdentityItem = Extract<MetaRowItem, { kind: "branch" | "project" | "host" }>;
+export type MetaRowDeliveryItem = Exclude<MetaRowItem, MetaRowIdentityItem>;
+
+function isIdentityItem(item: MetaRowItem): item is MetaRowIdentityItem {
+  return item.kind === "branch" || item.kind === "project" || item.kind === "host";
+}
+
+function isRedundantProjectName(
+  workspaceTitle: string | null | undefined,
+  projectName: string | null,
+): boolean {
+  if (!workspaceTitle || !projectName) return false;
+  const normalizedTitle = workspaceTitle.trim().toLowerCase();
+  const normalizedProject = projectName.trim().toLowerCase();
+  return normalizedTitle.length > 0 && normalizedTitle === normalizedProject;
+}
+
+/**
+ * Splits meta items into two visual tiers so static identity (branch, project, host) never
+ * competes on the same narrow line with dynamic delivery signals (change request, checks,
+ * running services, labels, and plugin badges).
+ */
+export function splitMetaRowTiers(items: readonly MetaRowItem[]): {
+  identity: MetaRowIdentityItem[];
+  delivery: MetaRowDeliveryItem[];
+} {
+  const identity: MetaRowIdentityItem[] = [];
+  const delivery: MetaRowDeliveryItem[] = [];
+  for (const item of items) {
+    if (isIdentityItem(item)) {
+      identity.push(item);
+    } else {
+      delivery.push(item);
+    }
+  }
+  return { identity, delivery };
+}
+
 /**
  * Which peers a row should draw, given what it knows and what the user left switched on.
  *
@@ -37,6 +75,7 @@ export type MetaRowItem =
 export function selectMetaRowItems(input: {
   currentBranch: string | null;
   projectName: string | null;
+  workspaceTitle?: string | null;
   hasHostBadge: boolean;
   prHint: PrHint | null;
   serviceSummary: WorkspaceServiceSummary | null;
@@ -47,6 +86,7 @@ export function selectMetaRowItems(input: {
   const {
     currentBranch,
     projectName,
+    workspaceTitle,
     hasHostBadge,
     prHint,
     serviceSummary,
@@ -59,7 +99,7 @@ export function selectMetaRowItems(input: {
   if (currentBranch && visible.branch) {
     items.push({ kind: "branch", name: currentBranch });
   }
-  if (projectName && visible.project) {
+  if (projectName && visible.project && !isRedundantProjectName(workspaceTitle, projectName)) {
     items.push({ kind: "project", name: projectName });
   }
   if (hasHostBadge) {

@@ -56,7 +56,10 @@ def:
       description: |
         在 Web / Electron 桌面端引入基于 CodeMirror 的 Markdown 实时语法预览输入框（兼容中文 IME 组合期），并增强自动补全、粘贴文本与草稿存储。
       globs:
-        - "packages/app/src/composer/**"
+        - "packages/app/src/composer/*.ts"
+        - "packages/app/src/composer/*.tsx"
+        - "packages/app/src/composer/attachments/**"
+        - "packages/app/src/composer/input/**"
         - "packages/app/src/components/ui/autocomplete.tsx"
         - "packages/app/src/components/ui/text-input/types.ts"
         - "packages/app/src/hooks/use-agent-autocomplete.ts"
@@ -68,7 +71,8 @@ def:
         支持拖拽调节左侧边栏顶部导航区高度、独立滚动以及窄高度下自动将超出项收敛至溢出菜单。
       globs:
         - "packages/app/src/components/left-sidebar.tsx"
-        - "packages/app/src/components/sidebar/**"
+        - "packages/app/src/components/sidebar/sidebar-header-row.tsx"
+        - "packages/app/src/components/sidebar/sidebar-nav-*"
         - "packages/app/src/stores/sidebar-nav-layout-store*"
 
     - title: "6. 底部一键归档内置插件（session-archive）"
@@ -110,7 +114,19 @@ def:
         - "packages/app/src/agent-stream/idle-recap-card*"
         - "packages/app/src/screens/settings/metadata-generation-page.tsx"
 
-    - title: "10. 协议 AOT 分片、主链路接入点与多语种文案"
+    - title: "10. 侧边栏双行元信息与可配置对话框 StatusLine"
+      description: |
+        侧边栏工作区元信息拆分为静态身份行（分支、同名去重项目、保留全名主机徽章）与动态交付行（PR、CI、服务、标签与插件角标）；对话框下方独立挂载可配置 StatusLine，默认左侧展示工作目录/分支/diff/PR、右侧展示上下文分段条/额度/缓存命中率，支持 1/2 行布局、排序显隐与插件扩展位（`addComposerStatusItem`）。
+      globs:
+        - "packages/app/src/components/sidebar/sidebar-workspace-row-content.tsx"
+        - "packages/app/src/components/sidebar/workspace-meta-row/**"
+        - "packages/app/src/hosts/host-badge.tsx"
+        - "packages/app/src/composer/statusline/**"
+        - "packages/app/src/plugins/composer-status-items/**"
+        - "packages/app/src/screens/settings/chat/statusline-section.tsx"
+        - "packages/app/src/i18n/resources/composer-statusline-locales.ts"
+
+    - title: "11. 协议 AOT 分片、主链路接入点与多语种文案"
       description: |
         将协议出站 AOT 校验器按体积分片以彻底避免 Metro 打包 OOM，并在 Protocol / Client / Server / App 核心主链路与 9 语种词典中挂载上述各模块扩展点。
       globs:
@@ -147,7 +163,7 @@ def:
         - "packages/app/src/utils/agent-snapshots.ts"
         - "packages/app/test-stubs/**"
 
-    - title: "11. Fork 自更新、双源更新日志、发版与上游同步工程化"
+    - title: "12. Fork 自更新、双源更新日志、发版与上游同步工程化"
       description: |
         包含 Fork 专属版本体系（`X.Y.50x`）、Linux Daemon 自更新、应用内双源更新日志混排、macOS 公证与 iOS TestFlight 发版流水线、上游 minor 自动巡检合并及本 Fork Diff 展示页基础设施。
       globs:

@@ -18,10 +18,17 @@ export const HOST_BADGE_ICON_SIZE = 12;
  * length nobody chose, so the badge yields space before its neighbours rather than alongside
  * them — see `flexShrink` below.
  */
-export function HostBadge({ badge }: { badge: HostBadgeModel }) {
+export function HostBadge({
+  badge,
+  preserveLabel = false,
+}: {
+  badge: HostBadgeModel;
+  /** Keep the full host label instead of shrinking first on dedicated identity rows. */
+  preserveLabel?: boolean;
+}) {
   return (
     <View
-      style={styles.badge}
+      style={preserveLabel ? styles.badgePreserved : styles.badge}
       testID={`host-badge-${badge.serverId}`}
       accessibilityLabel={badge.label}
     >
@@ -32,7 +39,13 @@ export function HostBadge({ badge }: { badge: HostBadgeModel }) {
         style={styles.icon}
       />
       {badge.showLabel ? (
-        <Text style={[styles.label, labelColorStyle(badge.color)]} numberOfLines={1}>
+        <Text
+          style={[
+            preserveLabel ? styles.labelPreserved : styles.label,
+            labelColorStyle(badge.color),
+          ]}
+          numberOfLines={1}
+        >
           {badge.label}
         </Text>
       ) : null}
@@ -82,6 +95,12 @@ const styles = StyleSheet.create((theme) => ({
     // exactly backwards. The icon has a fixed width, so the badge never disappears outright.
     flexShrink: 100,
   },
+  badgePreserved: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    flexShrink: 0,
+  },
   icon: {
     flexShrink: 0,
   },
@@ -91,6 +110,12 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: 16,
     flexShrink: 1,
     minWidth: 0,
+  },
+  labelPreserved: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: 16,
+    flexShrink: 0,
   },
   labelViolet: { color: identityForeground("violet", theme.colorScheme) },
   labelSky: { color: identityForeground("sky", theme.colorScheme) },

@@ -10,6 +10,11 @@ import type { DesktopSettings } from "@/desktop/settings/desktop-settings";
 import type { AppLanguage } from "@/i18n/locales";
 import type { SidebarNavPreference } from "@/sidebar-nav/model";
 import {
+  ComposerStatusLinePreferencesSchema,
+  DEFAULT_COMPOSER_STATUS_LINE_PREFERENCES,
+  type ComposerStatusLinePreferences,
+} from "@/composer/statusline/model";
+import {
   DEFAULT_USAGE_PREFERENCES,
   UsagePreferencesSchema,
   type UsagePreferences,
@@ -118,6 +123,8 @@ export interface AppSettings {
   chatOutlineEnabled: boolean;
   archiveCommand: string;
   autoArchiveAfterCleanup: boolean;
+  /** Bottom status line below the chat composer. */
+  composerStatusLine: ComposerStatusLinePreferences;
   vimKeybindings: boolean;
   sendShortcut: SendShortcut;
   filePanelAssociations: Record<string, string>;
@@ -179,6 +186,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   chatOutlineEnabled: true,
   archiveCommand: DEFAULT_ARCHIVE_COMMAND,
   autoArchiveAfterCleanup: true,
+  composerStatusLine: DEFAULT_COMPOSER_STATUS_LINE_PREFERENCES,
   vimKeybindings: false,
   sendShortcut: "enter",
   filePanelAssociations: {},
@@ -290,6 +298,7 @@ const StoredAppSettingsSchema = z
     chatOutlineEnabled: z.boolean().catch(true),
     archiveCommand: z.string().catch(DEFAULT_ARCHIVE_COMMAND),
     autoArchiveAfterCleanup: z.boolean().catch(true),
+    composerStatusLine: ComposerStatusLinePreferencesSchema,
     vimKeybindings: z.boolean().catch(false),
     sendShortcut: z.enum(["enter", "mod-enter"]).catch("enter"),
     filePanelAssociations: z.record(z.string(), z.string()).catch({}),

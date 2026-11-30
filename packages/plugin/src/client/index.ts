@@ -21,6 +21,8 @@ export type {
   PluginSidebarItemContribution,
   PluginWorkspaceRowBadgeItemProps,
   PluginWorkspaceRowBadgeItemContribution,
+  PluginComposerStatusItemProps,
+  PluginComposerStatusItemContribution,
   PluginIcon,
   PluginPanelLocation,
   PluginOpenPanelOptions,
