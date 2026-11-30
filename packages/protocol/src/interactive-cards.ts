@@ -355,6 +355,7 @@ export const CardFieldItemSchema = z.object({
   value: z.string().max(INTERACTIVE_CARD_MAX_FIELD_VALUE_CHARS).optional(),
   placeholder: z.string().max(160).optional(),
   required: z.boolean().optional(),
+  allowCustom: z.boolean().optional(),
   options: z.array(CardFieldOptionSchema).max(INTERACTIVE_CARD_MAX_FIELD_OPTIONS).optional(),
   min: z.number().finite().optional(),
   max: z.number().finite().optional(),
