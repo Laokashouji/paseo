@@ -29,7 +29,7 @@ import {
   measureAntigravityToolBytes,
 } from "./antigravity-mcp-compaction.js";
 import { createAgentMcpServer as createAgentMcpServerWithDependencies } from "./mcp-server.js";
-import { createMcpHandler, type Tool } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 import type { AttachedAgentTool } from "../plugins/agent-tools.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
@@ -275,6 +275,7 @@ function buildAgentManagerSpies() {
     archiveAgent: vi.fn().mockResolvedValue({ archivedAt: new Date().toISOString() }),
     notifyAgentState: vi.fn(),
     getAgent: vi.fn(),
+    getAgentProviderAdapter: vi.fn().mockReturnValue(undefined),
     getAgentBackgroundWorkSummary: vi.fn().mockReturnValue(undefined),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
@@ -733,9 +734,12 @@ class BoundaryProviderSnapshotManagerFake {
 
 async function connectInMemoryMcpClient(
   server: Awaited<ReturnType<typeof createAgentMcpServer>>,
-  clientName = "paseo-test-client",
+  options?: { clientName?: string },
 ) {
-  const client = new Client({ name: clientName, version: "0.0.0" });
+  const client = new Client({
+    name: options?.clientName ?? "paseo-test-client",
+    version: "0.0.0",
+  });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -8470,6 +8474,40 @@ describe("modern MCP protocol (2026-07-28)", () => {
   });
 });
 
+const StatelessToolSchema = z
+  .object({
+    name: z.string(),
+    description: z.string().optional(),
+    inputSchema: z
+      .object({
+        type: z.literal("object"),
+        properties: z.record(z.string(), z.unknown()).optional(),
+        required: z.array(z.string()).optional(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
+
+const StatelessListToolsResponseSchema = z.object({
+  result: z
+    .object({
+      tools: z.array(StatelessToolSchema),
+    })
+    .optional(),
+});
+
+type StatelessListedTool = z.infer<typeof StatelessToolSchema>;
+
+interface StatelessSessionObservation {
+  phase: "create" | "resume";
+  provider: AgentProvider;
+  agentWasRegistered: boolean;
+  resolvedAdapter: AgentProvider | undefined;
+  createAgentName: string | undefined;
+  createAgentHasSchemaKeyword: boolean;
+  totalWireBytes: number;
+}
+
 function createStatelessLegacyListToolsRequest(): Request {
   return new Request("http://localhost/mcp/agents", {
     method: "POST",
@@ -8487,7 +8525,7 @@ function createStatelessLegacyListToolsRequest(): Request {
   });
 }
 
-async function parseStatelessJsonRpcTools(response: Response): Promise<Tool[]> {
+async function parseStatelessJsonRpcTools(response: Response): Promise<StatelessListedTool[]> {
   const contentType = response.headers.get("content-type") ?? "";
   const rawBody = await response.text();
   const jsonText = contentType.includes("text/event-stream")
@@ -8497,7 +8535,7 @@ async function parseStatelessJsonRpcTools(response: Response): Promise<Tool[]> {
         .map((line) => line.slice(5).trim())
         .join("\n")
     : rawBody;
-  const parsed = JSON.parse(jsonText) as { result?: { tools?: Tool[] } };
+  const parsed = StatelessListToolsResponseSchema.parse(JSON.parse(jsonText));
   return parsed.result?.tools ?? [];
 }
 
@@ -8520,6 +8558,10 @@ describe("Antigravity MCP tools/list budget compaction", () => {
           properties: {
             title: { type: "string", description: "Short question title" },
             question: { type: "string", description: "Detailed question text" },
+            labels: {
+              type: "object",
+              additionalProperties: { type: "string" },
+            },
           },
           required: ["title", "question"],
         },
@@ -8563,13 +8605,19 @@ describe("Antigravity MCP tools/list budget compaction", () => {
       expect(scalarTool?.inputSchema).toEqual({ type: "object", properties: {} });
       expect(createAgent?.inputSchema).not.toHaveProperty("$schema");
       expect(createAgent?.inputSchema).not.toHaveProperty("additionalProperties");
+      expect(questionAsk?.inputSchema.properties).toMatchObject({
+        labels: {
+          type: "object",
+          additionalProperties: { type: "string" },
+        },
+      });
       expect(createAgent?.inputSchema.required).toEqual(["title", "provider", "initialPrompt"]);
       expect(Object.keys(createAgent?.inputSchema.properties ?? {})).toEqual(
         expect.arrayContaining(["title", "provider", "initialPrompt", "settings", "workspaceId"]),
       );
 
       const totalWireBytes = tools.reduce(
-        (sum, tool) => sum + measureAntigravityToolBytes(tool as Tool),
+        (sum, tool) => sum + measureAntigravityToolBytes(tool),
         0,
       );
       expect(totalWireBytes).toBeLessThanOrEqual(ANTIGRAVITY_MCP_TOOLS_BUDGET_BYTES);
@@ -8590,17 +8638,10 @@ describe("Antigravity MCP tools/list budget compaction", () => {
     }
   });
 
-  it("compacts stateless tools/list during in-flight createSession for native and derived antigravity providers", async () => {
+  it("compacts stateless tools/list during in-flight createSession and resumeSession for native and derived antigravity providers and cleans up failed launches", async () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-antigravity-stateless-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
-    const observedDuringCreate: Array<{
-      provider: AgentProvider;
-      agentWasRegistered: boolean;
-      resolvedAdapter: AgentProvider | undefined;
-      createAgentName: string | undefined;
-      createAgentHasSchemaKeyword: boolean;
-      totalWireBytes: number;
-    }> = [];
+    const observations: StatelessSessionObservation[] = [];
     const broker = new FakeBrowserToolsBroker({
       requestId: "req-stateless",
       ok: true,
@@ -8608,6 +8649,46 @@ describe("Antigravity MCP tools/list budget compaction", () => {
     });
 
     let manager!: AgentManager;
+    let shouldFailNextCreate = false;
+    let lastFailedAgentId: string | undefined;
+
+    async function probeStatelessToolsList(
+      phase: "create" | "resume",
+      provider: AgentProvider,
+      agentId: string,
+    ): Promise<void> {
+      const resolvedAdapter = manager.getAgentProviderAdapter(agentId);
+      const server = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        providerSnapshotManager:
+          new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+        browserToolsEnabled: true,
+        browserToolsBroker: broker as BrowserToolsBroker,
+        callerAgentId: agentId,
+        logger,
+      });
+      const handler = createMcpHandler(() => server, { legacy: "stateless" });
+      try {
+        const response = await handler.fetch(createStatelessLegacyListToolsRequest());
+        expect(response.status).toBe(200);
+        const tools = await parseStatelessJsonRpcTools(response);
+        const createAgent = tools.find((tool) => tool.name === "create_agent");
+        observations.push({
+          phase,
+          provider,
+          agentWasRegistered: manager.getAgent(agentId) !== null,
+          resolvedAdapter,
+          createAgentName: createAgent?.name,
+          createAgentHasSchemaKeyword:
+            createAgent !== undefined && "$schema" in createAgent.inputSchema,
+          totalWireBytes: tools.reduce((sum, tool) => sum + measureAntigravityToolBytes(tool), 0),
+        });
+      } finally {
+        await handler.close();
+        await server.close();
+      }
+    }
 
     class StatelessMcpProbingClient extends HeldTurnAgentClient {
       override async createSession(
@@ -8618,37 +8699,26 @@ describe("Antigravity MCP tools/list budget compaction", () => {
         if (!agentId) {
           throw new Error("Expected launchContext.agentId during createSession");
         }
-        const resolvedAdapter = manager.getAgentProviderAdapter(agentId);
-        const server = await createAgentMcpServer({
-          agentManager: manager,
-          agentStorage: storage,
-          providerSnapshotManager:
-            new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
-          browserToolsEnabled: true,
-          browserToolsBroker: broker as BrowserToolsBroker,
-          callerAgentId: agentId,
-          callerProviderAdapter: resolvedAdapter,
-          logger,
-        });
-        const handler = createMcpHandler(() => server, { legacy: "stateless" });
-        try {
-          const response = await handler.fetch(createStatelessLegacyListToolsRequest());
-          expect(response.status).toBe(200);
-          const tools = await parseStatelessJsonRpcTools(response);
-          const createAgent = tools.find((tool) => tool.name === "create_agent");
-          observedDuringCreate.push({
-            provider: this.provider,
-            agentWasRegistered: manager.getAgent(agentId) !== null,
-            resolvedAdapter,
-            createAgentName: createAgent?.name,
-            createAgentHasSchemaKeyword:
-              createAgent !== undefined && "$schema" in createAgent.inputSchema,
-            totalWireBytes: tools.reduce((sum, tool) => sum + measureAntigravityToolBytes(tool), 0),
-          });
-        } finally {
-          await handler.close();
-          await server.close();
+        if (shouldFailNextCreate) {
+          shouldFailNextCreate = false;
+          lastFailedAgentId = agentId;
+          expect(manager.getAgentProviderAdapter(agentId)).toBe("antigravity");
+          throw new Error("Simulated createSession launch failure");
         }
+        await probeStatelessToolsList("create", this.provider, agentId);
+        return super.createSession();
+      }
+
+      override async resumeSession(
+        _handle: unknown,
+        _config?: unknown,
+        launchContext?: { agentId?: string },
+      ): Promise<AgentSession> {
+        const agentId = launchContext?.agentId;
+        if (!agentId) {
+          throw new Error("Expected launchContext.agentId during resumeSession");
+        }
+        await probeStatelessToolsList("resume", this.provider, agentId);
         return super.createSession();
       }
     }
@@ -8668,15 +8738,44 @@ describe("Antigravity MCP tools/list budget compaction", () => {
     });
 
     try {
-      await manager.createAgent({ provider: "antigravity", cwd: workdir }, undefined, {
-        workspaceId: "wks_stateless",
-      });
+      const nativeAgent = await manager.createAgent(
+        { provider: "antigravity", cwd: workdir },
+        undefined,
+        {
+          workspaceId: "wks_stateless",
+        },
+      );
       await manager.createAgent({ provider: "antigravity-custom", cwd: workdir }, undefined, {
         workspaceId: "wks_stateless",
       });
 
-      expect(observedDuringCreate).toHaveLength(2);
-      for (const observation of observedDuringCreate) {
+      const nativeRecord = await storage.get(nativeAgent.id);
+      if (!nativeRecord?.persistence) {
+        throw new Error("Expected persisted native antigravity session handle");
+      }
+      await manager.closeAgent(nativeAgent.id);
+      await manager.resumeAgentFromPersistence(
+        nativeRecord.persistence,
+        { cwd: workdir },
+        nativeAgent.id,
+      );
+
+      shouldFailNextCreate = true;
+      await expect(
+        manager.createAgent({ provider: "antigravity", cwd: workdir }, undefined, {
+          workspaceId: "wks_stateless",
+        }),
+      ).rejects.toThrow("Simulated createSession launch failure");
+      expect(lastFailedAgentId).toBeDefined();
+      expect(manager.getAgentProviderAdapter(lastFailedAgentId ?? "")).toBeUndefined();
+
+      expect(observations).toHaveLength(3);
+      expect(observations.map((entry) => `${entry.phase}:${entry.provider}`)).toEqual([
+        "create:antigravity",
+        "create:antigravity-custom",
+        "resume:antigravity",
+      ]);
+      for (const observation of observations) {
         expect(observation.agentWasRegistered).toBe(false);
         expect(observation.resolvedAdapter).toBe("antigravity");
         expect(observation.createAgentName).toBe("create_agent");
@@ -8696,7 +8795,9 @@ describe("Antigravity MCP tools/list budget compaction", () => {
         new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
       logger,
     });
-    const client = await connectInMemoryMcpClient(server, ANTIGRAVITY_MCP_CLIENT_NAME);
+    const client = await connectInMemoryMcpClient(server, {
+      clientName: ANTIGRAVITY_MCP_CLIENT_NAME,
+    });
 
     try {
       const { tools } = await client.listTools();

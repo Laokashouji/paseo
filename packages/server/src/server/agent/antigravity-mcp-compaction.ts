@@ -11,7 +11,6 @@ export const ANTIGRAVITY_MCP_TOOLS_BUDGET_BYTES = 32_000;
 
 const REDUNDANT_SCHEMA_KEYS = new Set([
   "$schema",
-  "additionalProperties",
   "propertyNames",
   "minLength",
   "maxLength",
@@ -37,11 +36,21 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isRedundantAdditionalProperties(value: unknown): boolean {
+  if (typeof value === "boolean") {
+    return true;
+  }
+  return isPlainRecord(value) && Object.keys(value).length === 0;
+}
+
 function normalizeWhitespace(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
 function truncateDescription(text: string, maxChars: number): string {
+  if (maxChars <= 0) {
+    return "";
+  }
   const normalized = normalizeWhitespace(text);
   if (normalized.length <= maxChars) {
     return normalized;
@@ -71,6 +80,7 @@ function truncateDescription(text: string, maxChars: number): string {
 interface CompactSchemaOptions {
   maxDescriptionChars?: number;
   stripDescriptions?: boolean;
+  stripAdditionalProperties?: boolean;
 }
 
 function compactPropertyMap(
@@ -114,6 +124,12 @@ function compactSchemaNode(node: unknown, options: CompactSchemaOptions): unknow
     if (REDUNDANT_SCHEMA_KEYS.has(key)) {
       continue;
     }
+    if (
+      key === "additionalProperties" &&
+      (options.stripAdditionalProperties || isRedundantAdditionalProperties(value))
+    ) {
+      continue;
+    }
     if (key === "properties" && isPlainRecord(value)) {
       compacted.properties = compactPropertyMap(value, options);
       continue;
@@ -128,20 +144,6 @@ function compactSchemaNode(node: unknown, options: CompactSchemaOptions): unknow
     compacted[key] = compactSchemaNode(value, options);
   }
   return compacted;
-}
-
-function compactInputSchema(
-  schema: Tool["inputSchema"],
-  options: CompactSchemaOptions,
-): Tool["inputSchema"] {
-  const compacted = compactSchemaNode(schema, options);
-  if (!isPlainRecord(compacted)) {
-    return { type: "object", properties: {} };
-  }
-  return {
-    ...compacted,
-    type: "object",
-  };
 }
 
 export function measureAntigravityToolBytes(tool: Tool): number {
@@ -163,59 +165,52 @@ function measureToolsTotalBytes(tools: readonly Tool[]): number {
   return total;
 }
 
-function compactToolDescription(
-  description: string | undefined,
-  maxChars: number | undefined,
-): string | undefined {
-  if (description === undefined) {
-    return undefined;
-  }
-  if (maxChars === undefined) {
-    return description;
-  }
-  return truncateDescription(description, maxChars);
-}
-
 interface CompactToolOptions {
   maxToolDescriptionChars?: number;
   maxPropertyDescriptionChars?: number;
   stripPropertyDescriptions?: boolean;
+  stripAdditionalProperties?: boolean;
 }
 
 function compactTool(tool: Tool, options: CompactToolOptions): Tool {
-  const inputSchema = compactInputSchema(tool.inputSchema, {
+  const compactedSchema = compactSchemaNode(tool.inputSchema, {
     maxDescriptionChars: options.maxPropertyDescriptionChars,
     stripDescriptions: options.stripPropertyDescriptions,
+    stripAdditionalProperties: options.stripAdditionalProperties,
   });
-  const description = compactToolDescription(tool.description, options.maxToolDescriptionChars);
-  if (description === undefined) {
-    return {
-      ...tool,
-      inputSchema,
-    };
+  let inputSchema: Tool["inputSchema"] = { type: "object", properties: {} };
+  if (isPlainRecord(compactedSchema)) {
+    inputSchema = { ...compactedSchema, type: "object" };
+  }
+
+  if (tool.description === undefined) {
+    return { ...tool, inputSchema };
+  }
+  if (options.maxToolDescriptionChars === undefined) {
+    return { ...tool, description: tool.description, inputSchema };
   }
   return {
     ...tool,
-    description,
+    description: truncateDescription(tool.description, options.maxToolDescriptionChars),
     inputSchema,
   };
 }
 
-function indicesBySizeDescending(tools: readonly Tool[]): number[] {
-  return tools
-    .map((tool, index) => ({ index, bytes: measureAntigravityToolBytes(tool) }))
-    .sort((left, right) => right.bytes - left.bytes)
-    .map((entry) => entry.index);
-}
-
-function compactLargestToolsWithinBudget(params: {
+interface CompactLargestToolsParams {
   tools: Tool[];
   budgetBytes: number;
   totalBytes: number;
   compactOptions: CompactToolOptions;
-}): number {
+}
+
+function compactLargestToolsWithinBudget(params: CompactLargestToolsParams): number {
+  const indices = params.tools
+    .map((tool, index) => ({ index, bytes: measureAntigravityToolBytes(tool) }))
+    .sort((left, right) => right.bytes - left.bytes)
+    .map((entry) => entry.index);
+
   let remainingBytes = params.totalBytes;
-  for (const index of indicesBySizeDescending(params.tools)) {
+  for (const index of indices) {
     if (remainingBytes <= params.budgetBytes) {
       return remainingBytes;
     }
@@ -254,18 +249,18 @@ export function compactToolsForAntigravity(
     }
   }
 
-  // Stage 3: extreme tool counts — strip nested parameter descriptions from the largest tools
-  // first so agy never exceeds its eager budget and never silently drops tools.
-  const mutable = [...current];
-  let totalBytes = measureToolsTotalBytes(mutable);
+  // Stage 3: extreme tool counts — strip nested parameter descriptions, then shorten or clear
+  // tool descriptions from the largest tools first so agy never silently drops tools.
+  const compactedTools = [...current];
+  let totalBytes = measureToolsTotalBytes(compactedTools);
   totalBytes = compactLargestToolsWithinBudget({
-    tools: mutable,
+    tools: compactedTools,
     budgetBytes,
     totalBytes,
     compactOptions: { stripPropertyDescriptions: true },
   });
-  compactLargestToolsWithinBudget({
-    tools: mutable,
+  totalBytes = compactLargestToolsWithinBudget({
+    tools: compactedTools,
     budgetBytes,
     totalBytes,
     compactOptions: {
@@ -273,6 +268,25 @@ export function compactToolsForAntigravity(
       stripPropertyDescriptions: true,
     },
   });
+  totalBytes = compactLargestToolsWithinBudget({
+    tools: compactedTools,
+    budgetBytes,
+    totalBytes,
+    compactOptions: {
+      maxToolDescriptionChars: 0,
+      stripPropertyDescriptions: true,
+    },
+  });
+  compactLargestToolsWithinBudget({
+    tools: compactedTools,
+    budgetBytes,
+    totalBytes,
+    compactOptions: {
+      maxToolDescriptionChars: 0,
+      stripPropertyDescriptions: true,
+      stripAdditionalProperties: true,
+    },
+  });
 
-  return mutable;
+  return compactedTools;
 }

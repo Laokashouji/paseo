@@ -2162,6 +2162,9 @@ export class AgentManager {
       return await launch();
     } catch (error) {
       this.pluginSessions?.sessionLaunchFailed(agentId);
+      if (!this.agents.has(agentId)) {
+        this.agentProviderAdapters.delete(agentId);
+      }
       throw error;
     }
   }
