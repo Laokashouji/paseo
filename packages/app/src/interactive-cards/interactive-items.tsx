@@ -1,4 +1,4 @@
-import { createElement, memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { createElement, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { Check, ChevronRight, ExternalLink } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -17,7 +17,6 @@ import type {
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import {
   EditingTextInput,
@@ -416,9 +415,12 @@ function WebDateTimeInput({
 
 const ThemedWebDateTimeInput = withUnistyles(WebDateTimeInput);
 
-const ChoiceOptionPill = memo(function ChoiceOptionPill({
+const EMPTY_OPTIONS: readonly CardFieldOption[] = [];
+
+const ChoiceOptionRow = memo(function ChoiceOptionRow({
   fieldName,
   option,
+  index,
   active,
   locked,
   role,
@@ -427,6 +429,7 @@ const ChoiceOptionPill = memo(function ChoiceOptionPill({
 }: {
   fieldName: string;
   option: CardFieldOption;
+  index: number;
   active: boolean;
   locked: boolean;
   role: "radio" | "checkbox";
@@ -437,12 +440,20 @@ const ChoiceOptionPill = memo(function ChoiceOptionPill({
     onSelect(option.value);
   }, [onSelect, option.value]);
   const a11yState = useMemo(() => ({ checked: active, disabled: locked }), [active, locked]);
-  const pillStyle = useMemo(
-    () => [styles.choicePill, active && styles.choicePillActive, locked && styles.controlLocked],
+  const rowStyle = useMemo(
+    () => [
+      styles.choiceOptionRow,
+      active && styles.choiceOptionRowActive,
+      locked && styles.controlLocked,
+    ],
     [active, locked],
   );
-  const textStyle = useMemo(
-    () => [styles.choicePillText, active && styles.choicePillTextActive],
+  const indexStyle = useMemo(
+    () => [styles.choiceOptionIndex, active && styles.choiceOptionIndexActive],
+    [active],
+  );
+  const labelStyle = useMemo(
+    () => [styles.choiceOptionLabel, active && styles.choiceOptionLabelActive],
     [active],
   );
   return (
@@ -452,12 +463,105 @@ const ChoiceOptionPill = memo(function ChoiceOptionPill({
       accessibilityState={a11yState}
       testID={`${testIdPrefix}-${fieldName}-${option.value}`}
       onPress={handlePress}
-      style={pillStyle}
+      style={rowStyle}
       highlightStyle={styles.rowPressed}
     >
-      {active ? <ThemedCheck size={12} strokeWidth={2.4} uniProps={accentMapping} /> : null}
-      <Text style={textStyle}>{option.label ?? option.value}</Text>
+      <Text style={indexStyle}>{index + 1}.</Text>
+      <View style={styles.choiceOptionBody}>
+        <Text style={labelStyle}>{option.label ?? option.value}</Text>
+        {option.description ? (
+          <Text style={styles.choiceOptionDescription}>{option.description}</Text>
+        ) : null}
+      </View>
+      <View style={styles.choiceOptionCheckSlot}>
+        {active ? <ThemedCheck size={14} strokeWidth={2.4} uniProps={accentMapping} /> : null}
+      </View>
     </PressHighlight>
+  );
+});
+
+const ChoiceCustomOptionRow = memo(function ChoiceCustomOptionRow({
+  fieldName,
+  index,
+  active,
+  locked,
+  role,
+  testIdPrefix,
+  text,
+  placeholder,
+  label,
+  onToggleRow,
+  onFocusInput,
+  onChangeText,
+}: {
+  fieldName: string;
+  index: number;
+  active: boolean;
+  locked: boolean;
+  role: "radio" | "checkbox";
+  testIdPrefix: string;
+  text: string;
+  placeholder: string;
+  label: string;
+  onToggleRow: () => void;
+  onFocusInput: () => void;
+  onChangeText: (nextText: string) => void;
+}) {
+  const a11yState = useMemo(() => ({ checked: active, disabled: locked }), [active, locked]);
+  const containerStyle = useMemo(
+    () => [
+      styles.choiceCustomContainer,
+      active && styles.choiceOptionRowActive,
+      locked && styles.controlLocked,
+    ],
+    [active, locked],
+  );
+  const indexStyle = useMemo(
+    () => [styles.choiceOptionIndex, active && styles.choiceOptionIndexActive],
+    [active],
+  );
+  const labelStyle = useMemo(
+    () => [styles.choiceOptionLabel, active && styles.choiceOptionLabelActive],
+    [active],
+  );
+  const inputStyle = useMemo(
+    () => [styles.customOptionInput, locked && styles.controlLocked],
+    [locked],
+  );
+
+  return (
+    <View style={containerStyle}>
+      <PressHighlight
+        disabled={locked}
+        accessibilityRole={role}
+        accessibilityState={a11yState}
+        testID={`${testIdPrefix}-custom-${fieldName}`}
+        onPress={onToggleRow}
+        style={styles.choiceCustomHeader}
+        highlightStyle={styles.rowPressed}
+      >
+        <Text style={indexStyle}>{index + 1}.</Text>
+        <View style={styles.choiceOptionBody}>
+          <Text style={labelStyle}>{label}</Text>
+        </View>
+        <View style={styles.choiceOptionCheckSlot}>
+          {active ? <ThemedCheck size={14} strokeWidth={2.4} uniProps={accentMapping} /> : null}
+        </View>
+      </PressHighlight>
+      {active || text.length > 0 ? (
+        <View style={styles.choiceCustomInputWrap}>
+          <SyncedCardTextInput
+            value={text}
+            editable={!locked}
+            placeholder={placeholder}
+            testID={`${testIdPrefix}-custom-input-${fieldName}`}
+            onFocus={onFocusInput}
+            onChangeText={onChangeText}
+            style={inputStyle}
+          />
+        </View>
+      ) : null}
+    </View>
   );
 });
 
@@ -475,69 +579,85 @@ const ChoiceFieldBody = memo(function ChoiceFieldBody({
   onChange: (value: string) => void;
 }) {
   const { t } = useTranslation();
-  const options = item.options;
-  const selectOptions: SelectFieldOption<string>[] = useMemo(
-    () =>
-      (options ?? []).map((opt) => ({
-        id: opt.value,
-        value: opt.value,
-        label: opt.label ?? opt.value,
-        description: opt.description,
-        testID: `interactive-card-select-opt-${item.name}-${opt.value}`,
-      })),
-    [item.name, options],
-  );
-  const selectedDisplay = useMemo(() => {
-    const matched = (options ?? []).find((opt) => opt.value === value);
-    return matched
-      ? { label: matched.label ?? matched.value, description: matched.description }
-      : null;
-  }, [options, value]);
-  const handleSelectChange = useCallback((nextVal: string) => onChange(nextVal), [onChange]);
+  const options = item.options ?? EMPTY_OPTIONS;
+  const allowCustom = item.allowCustom !== false;
+  const optionValues = useMemo(() => new Set(options.map((opt) => opt.value)), [options]);
+  const isValueCustom = allowCustom && value.length > 0 && !optionValues.has(value);
+  const [customSelected, setCustomSelected] = useState(isValueCustom);
+  const [customDraft, setCustomDraft] = useState(isValueCustom ? value : "");
 
-  if ((options?.length ?? 0) <= 4) {
-    return (
-      <View style={styles.fieldBlock} testID={`interactive-card-field-${item.name}`}>
-        <Text style={styles.fieldLabel}>
-          {item.label}
-          {item.required ? <Text style={styles.requiredStar}> *</Text> : null}
-        </Text>
-        <View style={styles.pillRow}>
-          {(options ?? []).map((opt) => (
-            <ChoiceOptionPill
-              key={opt.value}
-              fieldName={item.name}
-              option={opt}
-              active={value === opt.value}
-              locked={locked}
-              role="radio"
-              testIdPrefix="interactive-card-choice"
-              onSelect={onChange}
-            />
-          ))}
-        </View>
-        {item.detail ? <Text style={styles.fieldDetail}>{item.detail}</Text> : null}
-        {error ? <Text style={styles.fieldError}>{error}</Text> : null}
-      </View>
-    );
-  }
+  useEffect(() => {
+    if (isValueCustom) {
+      setCustomSelected(true);
+      setCustomDraft(value);
+    } else if (value.length > 0 && optionValues.has(value)) {
+      setCustomSelected(false);
+    }
+  }, [isValueCustom, optionValues, value]);
+
+  const handleSelectOption = useCallback(
+    (optVal: string) => {
+      setCustomSelected(false);
+      onChange(optVal);
+    },
+    [onChange],
+  );
+
+  const handleActivateCustom = useCallback(() => {
+    setCustomSelected(true);
+    onChange(customDraft);
+  }, [customDraft, onChange]);
+
+  const handleCustomTextChange = useCallback(
+    (nextText: string) => {
+      setCustomSelected(true);
+      setCustomDraft(nextText);
+      onChange(nextText);
+    },
+    [onChange],
+  );
+
+  const customActive = allowCustom && (customSelected || isValueCustom);
 
   return (
     <View style={styles.fieldBlock} testID={`interactive-card-field-${item.name}`}>
-      <SelectField
-        label={item.required ? `${item.label} *` : item.label}
-        value={value || null}
-        selectedDisplay={selectedDisplay}
-        options={selectOptions}
-        onChange={handleSelectChange}
-        placeholder={item.placeholder ?? t("interactiveCards.selectPlaceholder")}
-        emptyText={t("interactiveCards.noOptions")}
-        disabled={locked}
-        hint={item.detail}
-        error={error ?? null}
-        size="md"
-        triggerTestID={`interactive-card-select-${item.name}`}
-      />
+      <Text style={styles.fieldLabel}>
+        {item.label}
+        {item.required ? <Text style={styles.requiredStar}> *</Text> : null}
+      </Text>
+      <View style={styles.choiceList}>
+        {options.map((opt, index) => (
+          <ChoiceOptionRow
+            key={opt.value}
+            fieldName={item.name}
+            option={opt}
+            index={index}
+            active={!customActive && value === opt.value}
+            locked={locked}
+            role="radio"
+            testIdPrefix="interactive-card-choice"
+            onSelect={handleSelectOption}
+          />
+        ))}
+        {allowCustom ? (
+          <ChoiceCustomOptionRow
+            fieldName={item.name}
+            index={options.length}
+            active={customActive}
+            locked={locked}
+            role="radio"
+            testIdPrefix="interactive-card-choice"
+            text={customDraft}
+            label={t("interactiveCards.customOptionLabel")}
+            placeholder={item.placeholder ?? t("interactiveCards.customOptionPlaceholder")}
+            onToggleRow={handleActivateCustom}
+            onFocusInput={handleActivateCustom}
+            onChangeText={handleCustomTextChange}
+          />
+        ) : null}
+      </View>
+      {item.detail ? <Text style={styles.fieldDetail}>{item.detail}</Text> : null}
+      {error ? <Text style={styles.fieldError}>{error}</Text> : null}
     </View>
   );
 });
@@ -555,36 +675,112 @@ const MultiChoiceFieldBody = memo(function MultiChoiceFieldBody({
   error?: string;
   onChange: (value: string) => void;
 }) {
+  const { t } = useTranslation();
+  const options = item.options ?? EMPTY_OPTIONS;
+  const allowCustom = item.allowCustom !== false;
+  const optionValues = useMemo(() => new Set(options.map((opt) => opt.value)), [options]);
   const selectedMulti = useMemo(() => parseMultiChoiceValue(value), [value]);
-  const selectedMultiSet = useMemo(() => new Set(selectedMulti), [selectedMulti]);
-  const handleMultiToggle = useCallback(
-    (optVal: string) => {
-      const next = selectedMultiSet.has(optVal)
-        ? selectedMulti.filter((v) => v !== optVal)
-        : [...selectedMulti, optVal];
+  const selectedPredefined = useMemo(
+    () => selectedMulti.filter((entry) => optionValues.has(entry)),
+    [optionValues, selectedMulti],
+  );
+  const selectedPredefinedSet = useMemo(() => new Set(selectedPredefined), [selectedPredefined]);
+  const externalCustomValue = useMemo(
+    () => selectedMulti.find((entry) => !optionValues.has(entry)) ?? "",
+    [optionValues, selectedMulti],
+  );
+  const [customChecked, setCustomChecked] = useState(externalCustomValue.length > 0);
+  const [customDraft, setCustomDraft] = useState(externalCustomValue);
+
+  useEffect(() => {
+    if (externalCustomValue.length > 0) {
+      setCustomChecked(true);
+      setCustomDraft(externalCustomValue);
+    }
+  }, [externalCustomValue]);
+
+  const emitMultiValue = useCallback(
+    (predefined: string[], customEnabled: boolean, customText: string) => {
+      const trimmedCustom = customText.trim();
+      const next =
+        customEnabled && trimmedCustom.length > 0 ? [...predefined, trimmedCustom] : predefined;
       onChange(JSON.stringify(next));
     },
-    [onChange, selectedMulti, selectedMultiSet],
+    [onChange],
   );
+
+  const handleMultiToggle = useCallback(
+    (optVal: string) => {
+      const nextPredefined = selectedPredefinedSet.has(optVal)
+        ? selectedPredefined.filter((v) => v !== optVal)
+        : [...selectedPredefined, optVal];
+      emitMultiValue(nextPredefined, customChecked, customDraft);
+    },
+    [customChecked, customDraft, emitMultiValue, selectedPredefined, selectedPredefinedSet],
+  );
+
+  const handleToggleCustom = useCallback(() => {
+    const nextChecked = !customChecked;
+    setCustomChecked(nextChecked);
+    if (customDraft.trim().length > 0) {
+      emitMultiValue(selectedPredefined, nextChecked, customDraft);
+    }
+  }, [customChecked, customDraft, emitMultiValue, selectedPredefined]);
+
+  const handleEnsureCustomChecked = useCallback(() => {
+    if (!customChecked) {
+      setCustomChecked(true);
+      if (customDraft.trim().length > 0) {
+        emitMultiValue(selectedPredefined, true, customDraft);
+      }
+    }
+  }, [customChecked, customDraft, emitMultiValue, selectedPredefined]);
+
+  const handleCustomTextChange = useCallback(
+    (nextText: string) => {
+      setCustomChecked(true);
+      setCustomDraft(nextText);
+      emitMultiValue(selectedPredefined, true, nextText);
+    },
+    [emitMultiValue, selectedPredefined],
+  );
+
   return (
     <View style={styles.fieldBlock} testID={`interactive-card-field-${item.name}`}>
       <Text style={styles.fieldLabel}>
         {item.label}
         {item.required ? <Text style={styles.requiredStar}> *</Text> : null}
       </Text>
-      <View style={styles.pillRow}>
-        {(item.options ?? []).map((opt) => (
-          <ChoiceOptionPill
+      <View style={styles.choiceList}>
+        {options.map((opt, index) => (
+          <ChoiceOptionRow
             key={opt.value}
             fieldName={item.name}
             option={opt}
-            active={selectedMultiSet.has(opt.value)}
+            index={index}
+            active={selectedPredefinedSet.has(opt.value)}
             locked={locked}
             role="checkbox"
             testIdPrefix="interactive-card-multi"
             onSelect={handleMultiToggle}
           />
         ))}
+        {allowCustom ? (
+          <ChoiceCustomOptionRow
+            fieldName={item.name}
+            index={options.length}
+            active={customChecked}
+            locked={locked}
+            role="checkbox"
+            testIdPrefix="interactive-card-multi"
+            text={customDraft}
+            label={t("interactiveCards.customOptionLabel")}
+            placeholder={item.placeholder ?? t("interactiveCards.customOptionPlaceholder")}
+            onToggleRow={handleToggleCustom}
+            onFocusInput={handleEnsureCustomChecked}
+            onChangeText={handleCustomTextChange}
+          />
+        ) : null}
       </View>
       {item.detail ? <Text style={styles.fieldDetail}>{item.detail}</Text> : null}
       {error ? <Text style={styles.fieldError}>{error}</Text> : null}
@@ -859,34 +1055,93 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: 12,
     color: theme.colors.statusDanger,
   },
-  pillRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
+  choiceList: {
+    flexDirection: "column",
     gap: theme.spacing[1.5],
   },
-  choicePill: {
+  choiceOptionRow: {
     flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
+    alignItems: "flex-start",
+    gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
-    paddingVertical: 6,
-    borderRadius: theme.borderRadius.full,
+    paddingVertical: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface1,
   },
-  choicePillActive: {
+  choiceOptionRowActive: {
     borderColor: theme.colors.accent,
-    backgroundColor: `${theme.colors.accent}18`,
+    backgroundColor: `${theme.colors.accent}12`,
   },
-  choicePillText: {
-    fontFamily: theme.fontFamily.ui,
+  choiceOptionIndex: {
+    minWidth: 22,
+    fontFamily: theme.fontFamily.mono,
     fontSize: 12.5,
+    lineHeight: 19,
     color: theme.colors.foregroundMuted,
   },
-  choicePillTextActive: {
+  choiceOptionIndexActive: {
+    color: theme.colors.accent,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  choiceOptionBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  choiceOptionLabel: {
+    fontFamily: theme.fontFamily.ui,
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: theme.colors.foreground,
+  },
+  choiceOptionLabelActive: {
     color: theme.colors.accent,
     fontWeight: theme.fontWeight.medium,
+  },
+  choiceOptionDescription: {
+    fontFamily: theme.fontFamily.ui,
+    fontSize: 12,
+    lineHeight: 17,
+    color: theme.colors.foregroundMuted,
+  },
+  choiceOptionCheckSlot: {
+    width: 18,
+    paddingTop: 2,
+    alignItems: "flex-end",
+    justifyContent: "center",
+  },
+  choiceCustomContainer: {
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
+    overflow: "hidden",
+  },
+  choiceCustomHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
+  choiceCustomInputWrap: {
+    paddingLeft: theme.spacing[3] + 22 + theme.spacing[2],
+    paddingRight: theme.spacing[3],
+    paddingBottom: theme.spacing[2],
+  },
+  customOptionInput: {
+    minHeight: 34,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface0,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[1.5],
+    fontFamily: theme.fontFamily.ui,
+    fontSize: 13,
+    color: theme.colors.foreground,
   },
   textInput: {
     minHeight: 36,

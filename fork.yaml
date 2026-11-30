@@ -20,12 +20,13 @@ def:
   sub:
     - title: "1. 对话交互式声明式卡片（Interactive Cards）"
       description: |
-        支持正文 `paseo-view` 代码围栏与 MCP 活卡片（`view_show` / `view_update` / `view_get`）双轨渲染，内置 22 类声明式组件、原生 SVG 图表、可排序表格、多页下钻与服务端持久化乐观锁。
+        支持正文 `paseo-view` 代码围栏与 MCP 活卡片（`view_show` / `view_update` / `view_get`）双轨渲染，内置 22 类声明式组件、原生 SVG 图表、可排序表格、编号单行选项与自由输入、多页下钻、服务端持久化乐观锁以及原生 `paseo-cards` 内置技能引导。
       globs:
         - "packages/protocol/src/interactive-cards*"
         - "packages/server/src/server/interactive-cards/**"
         - "packages/app/src/interactive-cards/**"
         - "packages/app/src/i18n/resources/interactive-cards.ts"
+        - "skills/paseo-cards/**"
 
     - title: "2. /branch 原生无损分叉与 /btw 旁路提问"
       description: |

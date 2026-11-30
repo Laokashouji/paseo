@@ -144,15 +144,18 @@ function validateMultichoiceField(
   if (list === null) {
     return { error: "Multichoice value must be a JSON string array" };
   }
-  if (isRequired && list.length === 0) {
+  const normalized = list.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+  if (isRequired && normalized.length === 0) {
     return { error: "Select at least one option" };
   }
-  const allowed = new Set((field.options ?? []).map((o) => o.value));
-  const invalid = list.find((v) => !allowed.has(v));
-  if (invalid !== undefined) {
-    return { error: `Option "${invalid}" is not allowed` };
+  if (field.allowCustom === false) {
+    const allowed = new Set((field.options ?? []).map((o) => o.value));
+    const invalid = normalized.find((v) => !allowed.has(v));
+    if (invalid !== undefined) {
+      return { error: `Option "${invalid}" is not allowed` };
+    }
   }
-  return hasValue || submitAll ? { value: JSON.stringify(Array.from(new Set(list))) } : {};
+  return hasValue || submitAll ? { value: JSON.stringify(Array.from(new Set(normalized))) } : {};
 }
 
 function validateNumberField(
@@ -192,11 +195,16 @@ function validateChoiceOrToggleField(
       ? { value: rawValue }
       : { error: 'Toggle value must be "true" or "false"' };
   }
-  if (!rawValue) return isRequired ? { error: "Required" } : {};
+  const trimmed = rawValue.trim();
+  if (!trimmed) return isRequired ? { error: "Required" } : {};
   const allowed = new Set((field.options ?? []).map((o) => o.value));
-  return allowed.has(rawValue)
-    ? { value: rawValue }
-    : { error: "Selected value is not in allowed options" };
+  if (allowed.has(rawValue)) {
+    return { value: rawValue };
+  }
+  if (field.allowCustom === false) {
+    return { error: "Selected value is not in allowed options" };
+  }
+  return { value: trimmed };
 }
 
 function validateSingleField(
