@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 
 const ThemedHistoryIcon = withUnistyles(History);
@@ -18,6 +19,7 @@ export interface IdleRecapCardProps {
 
 export const IdleRecapCard = memo(function IdleRecapCard({ recap, onDismiss }: IdleRecapCardProps) {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const nextSteps = useMemo(() => {
     const cleaned = (recap.nextSteps ?? [])
       .map((step) => step.trim())
@@ -34,8 +36,9 @@ export const IdleRecapCard = memo(function IdleRecapCard({ recap, onDismiss }: I
         </View>
         <ToolbarButton
           label={t("agentStream.idleRecap.dismiss")}
-          compact
+          compact={isCompact}
           onPress={onDismiss}
+          style={isCompact ? styles.dismissCompact : undefined}
           testID="idle-recap-dismiss"
         >
           <ThemedCloseIcon size={14} uniProps={mutedIconMapping} />
@@ -65,9 +68,8 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface1,
     paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2] + 2,
-    marginBottom: theme.spacing[2],
-    gap: theme.spacing[1] + 2,
+    paddingVertical: theme.spacing[2],
+    gap: theme.spacing[1],
   },
   header: {
     flexDirection: "row",
@@ -85,13 +87,17 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
+  dismissCompact: {
+    marginVertical: -10,
+    marginRight: -10,
+  },
   summary: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     lineHeight: 20,
   },
   nextSteps: {
-    gap: theme.spacing[1],
+    gap: theme.spacing[0.5],
     paddingTop: 2,
   },
   nextStepRow: {
@@ -102,12 +108,12 @@ const styles = StyleSheet.create((theme) => ({
   nextStepBullet: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: 18,
+    lineHeight: 17,
   },
   nextStepText: {
     flex: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: 18,
+    lineHeight: 17,
   },
 }));
