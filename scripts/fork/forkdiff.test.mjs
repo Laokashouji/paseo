@@ -11,6 +11,7 @@ import {
   parseForkYamlStructure,
   renderResolvedForkYaml,
 } from "./forkdiff.mjs";
+import { enhanceForkDiffHtml } from "./forkdiff-theme.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -164,5 +165,27 @@ describe("parseForkYamlStructure and computeCoverage", () => {
     const structure = parseForkYamlStructure(yamlText);
     assert.equal(structure.sections.length, 10);
     assert.ok(structure.globalIgnore.includes(".artifacts/diff-subscription/**"));
+  });
+});
+
+describe("enhanceForkDiffHtml", () => {
+  it("injects modern CSS theme and enhancement script idempotently with escaped metadata", () => {
+    const sampleHtml = [
+      "<!doctype html>",
+      "<html><head><title>Demo</title></head>",
+      '<body><main class="container-fluid"></main></body></html>',
+    ].join("\n");
+
+    const enhanced = enhanceForkDiffHtml(sampleHtml, {
+      title: "Paseo </script> Diff",
+      baseHash: "d63f0204e5298836dd6d1b4412d0a3a739146e03",
+      forkHash: "c407a667e0000000000000000000000000000000",
+    });
+
+    assert.match(enhanced, /<style id="paseo-forkdiff-theme">/);
+    assert.match(enhanced, /<script id="paseo-forkdiff-enhance">/);
+    assert.doesNotMatch(enhanced, /Paseo <\/script> Diff/);
+    assert.match(enhanced, /Paseo \\u003c\/script\\u003e Diff/);
+    assert.equal(enhanceForkDiffHtml(enhanced), enhanced);
   });
 });

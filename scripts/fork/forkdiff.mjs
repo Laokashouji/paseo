@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { enhanceForkDiffHtml } from "./forkdiff-theme.mjs";
+
 export const PINNED_FORKDIFF_MODULE =
   "github.com/protolambda/forkdiff@2f86c6bc60d8d963ec23d4f959fda8cdfff82c1e";
 
@@ -612,6 +614,19 @@ function main(argv) {
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+
+  const rawHtml = fs.readFileSync(outPath, "utf8");
+  const styledHtml = enhanceForkDiffHtml(rawHtml, {
+    title: "Paseo Fork Diff — Laokashouji/paseo vs getpaseo/paseo",
+    baseName: "getpaseo/paseo",
+    baseUrl: "https://github.com/getpaseo/paseo",
+    baseHash,
+    forkName: "Laokashouji/paseo",
+    forkUrl: "https://github.com/Laokashouji/paseo",
+    forkHash,
+    logo: "logo.png",
+  });
+  fs.writeFileSync(outPath, styledHtml, "utf8");
 
   const logoSource = path.resolve(repoRoot, DEFAULT_LOGO_SOURCE);
   if (fs.existsSync(logoSource)) {
