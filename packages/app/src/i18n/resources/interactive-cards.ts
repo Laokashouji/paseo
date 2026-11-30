@@ -4,7 +4,7 @@ const en = {
   unavailableFallback: "Interactive card content is unavailable.",
   selectPlaceholder: "Select an option",
   noOptions: "No options",
-  customOptionLabel: "Other",
+  customOptionLabel: "Other (type your own)",
   customOptionPlaceholder: "Type your own answer…",
   back: "Back",
   chartOther: "Other",

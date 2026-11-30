@@ -485,11 +485,13 @@ const ChoiceCustomOptionRow = memo(function ChoiceCustomOptionRow({
   index,
   active,
   locked,
+  hasError,
   role,
   testIdPrefix,
   text,
   placeholder,
   label,
+  maxLength,
   onToggleRow,
   onFocusInput,
   onChangeText,
@@ -498,11 +500,13 @@ const ChoiceCustomOptionRow = memo(function ChoiceCustomOptionRow({
   index: number;
   active: boolean;
   locked: boolean;
+  hasError: boolean;
   role: "radio" | "checkbox";
   testIdPrefix: string;
   text: string;
   placeholder: string;
   label: string;
+  maxLength?: number;
   onToggleRow: () => void;
   onFocusInput: () => void;
   onChangeText: (nextText: string) => void;
@@ -525,9 +529,14 @@ const ChoiceCustomOptionRow = memo(function ChoiceCustomOptionRow({
     [active],
   );
   const inputStyle = useMemo(
-    () => [styles.customOptionInput, locked && styles.controlLocked],
-    [locked],
+    () => [
+      styles.customOptionInput,
+      hasError && styles.textInputError,
+      locked && styles.controlLocked,
+    ],
+    [hasError, locked],
   );
+  const showInput = active || (!locked && text.length > 0);
 
   return (
     <View style={containerStyle}>
@@ -548,11 +557,12 @@ const ChoiceCustomOptionRow = memo(function ChoiceCustomOptionRow({
           {active ? <ThemedCheck size={14} strokeWidth={2.4} uniProps={accentMapping} /> : null}
         </View>
       </PressHighlight>
-      {active || text.length > 0 ? (
+      {showInput ? (
         <View style={styles.choiceCustomInputWrap}>
           <SyncedCardTextInput
             value={text}
             editable={!locked}
+            maxLength={maxLength}
             placeholder={placeholder}
             testID={`${testIdPrefix}-custom-input-${fieldName}`}
             onFocus={onFocusInput}
@@ -564,6 +574,25 @@ const ChoiceCustomOptionRow = memo(function ChoiceCustomOptionRow({
     </View>
   );
 });
+
+interface ChoiceDraftState {
+  customActive: boolean;
+  customText: string;
+  syncedValue: string;
+}
+
+function buildChoiceDraftState(
+  value: string,
+  allowCustom: boolean,
+  optionValues: ReadonlySet<string>,
+): ChoiceDraftState {
+  const isCustom = allowCustom && value.length > 0 && !optionValues.has(value);
+  return {
+    customActive: isCustom,
+    customText: isCustom ? value : "",
+    syncedValue: value,
+  };
+}
 
 const ChoiceFieldBody = memo(function ChoiceFieldBody({
   item,
@@ -582,42 +611,48 @@ const ChoiceFieldBody = memo(function ChoiceFieldBody({
   const options = item.options ?? EMPTY_OPTIONS;
   const allowCustom = item.allowCustom !== false;
   const optionValues = useMemo(() => new Set(options.map((opt) => opt.value)), [options]);
-  const isValueCustom = allowCustom && value.length > 0 && !optionValues.has(value);
-  const [customSelected, setCustomSelected] = useState(isValueCustom);
-  const [customDraft, setCustomDraft] = useState(isValueCustom ? value : "");
+  const [draft, setDraft] = useState<ChoiceDraftState>(() =>
+    buildChoiceDraftState(value, allowCustom, optionValues),
+  );
 
-  useEffect(() => {
-    if (isValueCustom) {
-      setCustomSelected(true);
-      setCustomDraft(value);
-    } else if (value.length > 0 && optionValues.has(value)) {
-      setCustomSelected(false);
-    }
-  }, [isValueCustom, optionValues, value]);
+  // Sync only when `value` changed externally (not from our own onChange emission).
+  const activeDraft =
+    draft.syncedValue === value ? draft : buildChoiceDraftState(value, allowCustom, optionValues);
+  if (activeDraft !== draft) {
+    setDraft(activeDraft);
+  }
+
+  const isLockedCustom = allowCustom && value.length > 0 && !optionValues.has(value);
+  const customActive = locked ? isLockedCustom : allowCustom && activeDraft.customActive;
+  let customText = activeDraft.customText;
+  if (locked) {
+    customText = isLockedCustom ? value : "";
+  }
 
   const handleSelectOption = useCallback(
     (optVal: string) => {
-      setCustomSelected(false);
+      setDraft({ customActive: false, customText: activeDraft.customText, syncedValue: optVal });
       onChange(optVal);
     },
-    [onChange],
+    [activeDraft.customText, onChange],
   );
 
   const handleActivateCustom = useCallback(() => {
-    setCustomSelected(true);
-    onChange(customDraft);
-  }, [customDraft, onChange]);
+    setDraft({
+      customActive: true,
+      customText: activeDraft.customText,
+      syncedValue: activeDraft.customText,
+    });
+    onChange(activeDraft.customText);
+  }, [activeDraft.customText, onChange]);
 
   const handleCustomTextChange = useCallback(
     (nextText: string) => {
-      setCustomSelected(true);
-      setCustomDraft(nextText);
+      setDraft({ customActive: true, customText: nextText, syncedValue: nextText });
       onChange(nextText);
     },
     [onChange],
   );
-
-  const customActive = allowCustom && (customSelected || isValueCustom);
 
   return (
     <View style={styles.fieldBlock} testID={`interactive-card-field-${item.name}`}>
@@ -645,9 +680,11 @@ const ChoiceFieldBody = memo(function ChoiceFieldBody({
             index={options.length}
             active={customActive}
             locked={locked}
+            hasError={Boolean(error)}
             role="radio"
             testIdPrefix="interactive-card-choice"
-            text={customDraft}
+            text={customText}
+            maxLength={item.maxLength}
             label={t("interactiveCards.customOptionLabel")}
             placeholder={item.placeholder ?? t("interactiveCards.customOptionPlaceholder")}
             onToggleRow={handleActivateCustom}
@@ -661,6 +698,40 @@ const ChoiceFieldBody = memo(function ChoiceFieldBody({
     </View>
   );
 });
+
+interface MultiChoiceDraftState {
+  predefined: string[];
+  customChecked: boolean;
+  customText: string;
+  syncedValue: string;
+}
+
+function buildMultiChoiceDraftState(
+  value: string,
+  allowCustom: boolean,
+  optionValues: ReadonlySet<string>,
+): MultiChoiceDraftState {
+  const parsed = parseMultiChoiceValue(value);
+  const predefined = parsed.filter((entry) => optionValues.has(entry));
+  const customEntry = allowCustom ? (parsed.find((entry) => !optionValues.has(entry)) ?? "") : "";
+  return {
+    predefined,
+    customChecked: customEntry.length > 0,
+    customText: customEntry,
+    syncedValue: value,
+  };
+}
+
+function serializeMultiChoiceSelection(
+  predefined: readonly string[],
+  customChecked: boolean,
+  customText: string,
+): string {
+  const trimmedCustom = customText.trim();
+  const combined =
+    customChecked && trimmedCustom.length > 0 ? [...predefined, trimmedCustom] : [...predefined];
+  return JSON.stringify(Array.from(new Set(combined)));
+}
 
 const MultiChoiceFieldBody = memo(function MultiChoiceFieldBody({
   item,
@@ -679,70 +750,109 @@ const MultiChoiceFieldBody = memo(function MultiChoiceFieldBody({
   const options = item.options ?? EMPTY_OPTIONS;
   const allowCustom = item.allowCustom !== false;
   const optionValues = useMemo(() => new Set(options.map((opt) => opt.value)), [options]);
-  const selectedMulti = useMemo(() => parseMultiChoiceValue(value), [value]);
-  const selectedPredefined = useMemo(
-    () => selectedMulti.filter((entry) => optionValues.has(entry)),
-    [optionValues, selectedMulti],
+  const [draft, setDraft] = useState<MultiChoiceDraftState>(() =>
+    buildMultiChoiceDraftState(value, allowCustom, optionValues),
   );
-  const selectedPredefinedSet = useMemo(() => new Set(selectedPredefined), [selectedPredefined]);
-  const externalCustomValue = useMemo(
-    () => selectedMulti.find((entry) => !optionValues.has(entry)) ?? "",
-    [optionValues, selectedMulti],
-  );
-  const [customChecked, setCustomChecked] = useState(externalCustomValue.length > 0);
-  const [customDraft, setCustomDraft] = useState(externalCustomValue);
 
-  useEffect(() => {
-    if (externalCustomValue.length > 0) {
-      setCustomChecked(true);
-      setCustomDraft(externalCustomValue);
-    }
-  }, [externalCustomValue]);
+  // Sync only when `value` changed externally; local edits update `syncedValue` synchronously.
+  const activeDraft =
+    draft.syncedValue === value
+      ? draft
+      : buildMultiChoiceDraftState(value, allowCustom, optionValues);
+  if (activeDraft !== draft) {
+    setDraft(activeDraft);
+  }
 
-  const emitMultiValue = useCallback(
-    (predefined: string[], customEnabled: boolean, customText: string) => {
-      const trimmedCustom = customText.trim();
-      const next =
-        customEnabled && trimmedCustom.length > 0 ? [...predefined, trimmedCustom] : predefined;
-      onChange(JSON.stringify(next));
-    },
-    [onChange],
+  const lockedState = useMemo(
+    () => (locked ? buildMultiChoiceDraftState(value, allowCustom, optionValues) : null),
+    [allowCustom, locked, optionValues, value],
   );
+  const displayPredefined = lockedState ? lockedState.predefined : activeDraft.predefined;
+  const displayPredefinedSet = useMemo(() => new Set(displayPredefined), [displayPredefined]);
+  const displayCustomChecked = lockedState ? lockedState.customChecked : activeDraft.customChecked;
+  const displayCustomText = lockedState ? lockedState.customText : activeDraft.customText;
 
   const handleMultiToggle = useCallback(
     (optVal: string) => {
-      const nextPredefined = selectedPredefinedSet.has(optVal)
-        ? selectedPredefined.filter((v) => v !== optVal)
-        : [...selectedPredefined, optVal];
-      emitMultiValue(nextPredefined, customChecked, customDraft);
+      const nextPredefined = activeDraft.predefined.includes(optVal)
+        ? activeDraft.predefined.filter((entry) => entry !== optVal)
+        : [...activeDraft.predefined, optVal];
+      const nextSerialized = serializeMultiChoiceSelection(
+        nextPredefined,
+        activeDraft.customChecked,
+        activeDraft.customText,
+      );
+      setDraft({
+        predefined: nextPredefined,
+        customChecked: activeDraft.customChecked,
+        customText: activeDraft.customText,
+        syncedValue: nextSerialized,
+      });
+      onChange(nextSerialized);
     },
-    [customChecked, customDraft, emitMultiValue, selectedPredefined, selectedPredefinedSet],
+    [activeDraft.customChecked, activeDraft.customText, activeDraft.predefined, onChange],
   );
 
   const handleToggleCustom = useCallback(() => {
-    const nextChecked = !customChecked;
-    setCustomChecked(nextChecked);
-    if (customDraft.trim().length > 0) {
-      emitMultiValue(selectedPredefined, nextChecked, customDraft);
+    const nextChecked = !activeDraft.customChecked;
+    const nextSerialized =
+      activeDraft.customText.trim().length > 0
+        ? serializeMultiChoiceSelection(activeDraft.predefined, nextChecked, activeDraft.customText)
+        : activeDraft.syncedValue;
+    setDraft({
+      predefined: activeDraft.predefined,
+      customChecked: nextChecked,
+      customText: activeDraft.customText,
+      syncedValue: nextSerialized,
+    });
+    if (nextSerialized !== activeDraft.syncedValue) {
+      onChange(nextSerialized);
     }
-  }, [customChecked, customDraft, emitMultiValue, selectedPredefined]);
+  }, [
+    activeDraft.customChecked,
+    activeDraft.customText,
+    activeDraft.predefined,
+    activeDraft.syncedValue,
+    onChange,
+  ]);
 
   const handleEnsureCustomChecked = useCallback(() => {
-    if (!customChecked) {
-      setCustomChecked(true);
-      if (customDraft.trim().length > 0) {
-        emitMultiValue(selectedPredefined, true, customDraft);
-      }
+    if (activeDraft.customChecked) {
+      return;
     }
-  }, [customChecked, customDraft, emitMultiValue, selectedPredefined]);
+    const nextSerialized =
+      activeDraft.customText.trim().length > 0
+        ? serializeMultiChoiceSelection(activeDraft.predefined, true, activeDraft.customText)
+        : activeDraft.syncedValue;
+    setDraft({
+      predefined: activeDraft.predefined,
+      customChecked: true,
+      customText: activeDraft.customText,
+      syncedValue: nextSerialized,
+    });
+    if (nextSerialized !== activeDraft.syncedValue) {
+      onChange(nextSerialized);
+    }
+  }, [
+    activeDraft.customChecked,
+    activeDraft.customText,
+    activeDraft.predefined,
+    activeDraft.syncedValue,
+    onChange,
+  ]);
 
   const handleCustomTextChange = useCallback(
     (nextText: string) => {
-      setCustomChecked(true);
-      setCustomDraft(nextText);
-      emitMultiValue(selectedPredefined, true, nextText);
+      const nextSerialized = serializeMultiChoiceSelection(activeDraft.predefined, true, nextText);
+      setDraft({
+        predefined: activeDraft.predefined,
+        customChecked: true,
+        customText: nextText,
+        syncedValue: nextSerialized,
+      });
+      onChange(nextSerialized);
     },
-    [emitMultiValue, selectedPredefined],
+    [activeDraft.predefined, onChange],
   );
 
   return (
@@ -758,7 +868,7 @@ const MultiChoiceFieldBody = memo(function MultiChoiceFieldBody({
             fieldName={item.name}
             option={opt}
             index={index}
-            active={selectedPredefinedSet.has(opt.value)}
+            active={displayPredefinedSet.has(opt.value)}
             locked={locked}
             role="checkbox"
             testIdPrefix="interactive-card-multi"
@@ -769,11 +879,13 @@ const MultiChoiceFieldBody = memo(function MultiChoiceFieldBody({
           <ChoiceCustomOptionRow
             fieldName={item.name}
             index={options.length}
-            active={customChecked}
+            active={displayCustomChecked}
             locked={locked}
+            hasError={Boolean(error)}
             role="checkbox"
             testIdPrefix="interactive-card-multi"
-            text={customDraft}
+            text={displayCustomText}
+            maxLength={item.maxLength}
             label={t("interactiveCards.customOptionLabel")}
             placeholder={item.placeholder ?? t("interactiveCards.customOptionPlaceholder")}
             onToggleRow={handleToggleCustom}
@@ -1072,7 +1184,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   choiceOptionRowActive: {
     borderColor: theme.colors.accent,
-    backgroundColor: `${theme.colors.accent}12`,
+    backgroundColor: theme.colors.surface2,
   },
   choiceOptionIndex: {
     minWidth: 22,

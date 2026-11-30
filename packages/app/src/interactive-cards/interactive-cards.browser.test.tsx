@@ -797,23 +797,34 @@ describe("Interactive cards (browser)", () => {
     // allowCustom: false hides the custom free-text option
     expect(queries.queryByTestId("interactive-card-choice-custom-strict_env")).toBeNull();
 
-    // Activate custom choice and enter free-text value
+    // Activate custom choice and type through a predefined option prefix without losing custom state
     act(() => {
       fireEvent.click(customOpt);
     });
     const customInput = queries.getByTestId("interactive-card-choice-custom-input-strategy");
     act(() => {
+      fireEvent.change(customInput, { target: { value: "canary" } });
+    });
+    act(() => {
       fireEvent.change(customInput, { target: { value: "Shadow traffic first" } });
     });
 
-    // Combine predefined + custom value in multichoice
+    // Type through predefined prefix "lint" -> "lint rules " in multichoice without falsely selecting Lint or eating trailing spaces
     act(() => {
-      fireEvent.click(queries.getByTestId("interactive-card-multi-checks-lint"));
       fireEvent.click(queries.getByTestId("interactive-card-multi-custom-checks"));
     });
-    const multiCustomInput = queries.getByTestId("interactive-card-multi-custom-input-checks");
+    const multiCustomInput = queries.getByTestId(
+      "interactive-card-multi-custom-input-checks",
+    ) as HTMLInputElement;
     act(() => {
-      fireEvent.change(multiCustomInput, { target: { value: "Security audit" } });
+      fireEvent.change(multiCustomInput, { target: { value: "lint" } });
+    });
+    act(() => {
+      fireEvent.change(multiCustomInput, { target: { value: "lint rules " } });
+    });
+    expect(multiCustomInput.value).toBe("lint rules ");
+    act(() => {
+      fireEvent.click(queries.getByTestId("interactive-card-multi-checks-e2e"));
     });
 
     await act(async () => {
@@ -824,7 +835,7 @@ describe("Interactive cards (browser)", () => {
     expect(submitMock).toHaveBeenCalledTimes(1);
     expect(submitMock.mock.calls[0]?.[0]?.values).toMatchObject({
       strategy: "Shadow traffic first",
-      checks: JSON.stringify(["lint", "Security audit"]),
+      checks: JSON.stringify(["e2e", "lint rules"]),
     });
   });
 });

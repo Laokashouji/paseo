@@ -29,7 +29,7 @@ Skip cards for one-off answers, short explanations, or normal coding turns. Alwa
 
 ## Minimal schema & example
 
-Required top-level fields: `version: 1`, `fallback` (plain text), `sections` (1–16 sections, each with `items`). Optional: `title`, `subtitle`, `pages` (up to 8 named drill-down pages). Never collect passwords/secrets or embed raw HTML.
+Required top-level fields: `fallback` (plain text) and `sections` (1–16 sections, each with `items`). Recommended/optional: `version: 1`, `title`, `subtitle`, `pages` (up to 8 named drill-down pages). Never collect passwords/secrets or embed raw HTML.
 
 Supported item `type`s: `stat_grid`, `metric`, `chart`, `table`, `progress`, `checklist`, `row`, `field`, `segmented`, `button`, `link`, `code`, `diff`, `file_tree`, `image`, `grid`, `carousel`, `text`, `markdown`, `divider`, `empty`, `loading`.
 

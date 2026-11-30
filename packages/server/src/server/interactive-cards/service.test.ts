@@ -491,6 +491,14 @@ describe("InteractiveCardsService & MCP tools", () => {
                 options: [{ value: "lint", label: "Lint" }],
               },
               {
+                type: "field",
+                name: "strict_checks",
+                label: "Strict Checks",
+                kind: "multichoice",
+                allowCustom: false,
+                options: [{ value: "lint", label: "Lint" }],
+              },
+              {
                 type: "button",
                 label: "Apply",
                 action: { kind: "reply", id: "apply", reply: "Apply choices", submit: true },
@@ -503,17 +511,23 @@ describe("InteractiveCardsService & MCP tools", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    // allowCustom: false still rejects unlisted values
+    // allowCustom: false still rejects unlisted values for choice & multichoice, and whitespace fails required
     const strictRejected = await service.submitCardAction({
       agentId: "agent-custom",
       cardKey: created.card.id,
       actionId: "apply",
-      values: { approach: "Hybrid rollout", env: "dev-custom" },
+      values: {
+        approach: "   ",
+        env: "dev-custom",
+        strict_checks: JSON.stringify(["unlisted"]),
+      },
       expectedVersion: 1,
       clientMessageId: "cmsg-strict-fail",
     });
     expect(strictRejected.ok).toBe(false);
+    expect(strictRejected.fieldErrors?.approach).toBe("Required");
     expect(strictRejected.fieldErrors?.env).toBe("Selected value is not in allowed options");
+    expect(strictRejected.fieldErrors?.strict_checks).toBe('Option "unlisted" is not allowed');
 
     // Default allowCustom accepts custom text for both choice and multichoice
     const accepted = await service.submitCardAction({
