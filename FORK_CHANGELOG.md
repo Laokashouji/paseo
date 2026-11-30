@@ -2,6 +2,10 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。
 
+## 0.18.502 - 2026-11-30
+
+- **修复原生 Antigravity（`agy` CLI）遗漏 `create_agent` 等大型 MCP 工具的问题**：针对 `agy` CLI 1.5.20 对所有 ACP 注入 MCP 工具施加约 40 KiB 全局 Eager 声明预算并在超限时从大到小静默丢弃工具的行为，在服务端仅对 Antigravity 调用方（含原生 `antigravity`、衍生自定义 Provider 及 `antigravity-client`）启用 `tools/list` 预算压缩，先剔除 `agy` 转换时本就忽略的冗余 JSON Schema 关键字，再按 32 KiB 目标预算逐级精简描述并完整保留参数结构与服务端 Zod 校验，确保 `create_agent`、`progress_question_ask`、`create_workspace`、`task_plan` 等全量工具稳定暴露，同时保持非 Antigravity 调用方零改动。
+
 ## 0.18.501 - 2026-11-30
 
 - **同步上游 `v0.18.1` 主干并保留核心 Fork 增强能力**：通过常规 `--no-ff` 合并将 Fork 上游基线由 `0.17.0-beta.1` 推进至 `0.18.1` 主干（完整吸收上游 `v0.17.1`–`v0.18.1` 全部功能与修复），同时完整保留 `/branch` 原生无损分叉、`/btw` 旁路提问与引用胶囊、对话交互式声明式卡片、桌面端 CodeMirror Markdown 输入框、多条引用回复与划词评论、侧边栏导航区高度调节与溢出菜单、底部一键归档（`session-archive`）、协议分片 AOT 校验器以及多端自更新体系。
