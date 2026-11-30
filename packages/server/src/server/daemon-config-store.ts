@@ -21,6 +21,7 @@ import {
 import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { mergeSpeechSettingsPatch, type SpeechSettingsOwner } from "./speech/speech-settings.js";
+import { resolveAutoAgentTitleConfig, resolveIdleRecapConfig } from "./config.js";
 
 export type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 
@@ -36,6 +37,8 @@ interface SupportedMutableConfigPatch {
   providers?: MutableDaemonConfig["providers"];
   removeProviders?: string[];
   metadataGeneration?: Partial<MutableDaemonConfig["metadataGeneration"]>;
+  autoAgentTitle?: Partial<NonNullable<MutableDaemonConfig["autoAgentTitle"]>>;
+  idleRecap?: Partial<NonNullable<MutableDaemonConfig["idleRecap"]>>;
   autoArchiveAfterMerge?: boolean;
   enableTerminalAgentHooks?: boolean;
   idleRuntimeCleanup?: boolean;
@@ -308,6 +311,8 @@ const RELOADABLE_PATHS = [
   "agents.providers",
   "agents.catalogRefreshTimeoutMs",
   "agents.metadataGeneration",
+  "agents.autoAgentTitle",
+  "agents.idleRecap",
   "agents.skills.selection",
   "pluginsEnabled",
 ] as const;
@@ -336,6 +341,8 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["agents.providers", "providers"],
   ["agents.catalogRefreshTimeoutMs", "catalogRefreshTimeoutMs"],
   ["agents.metadataGeneration", "metadataGeneration"],
+  ["agents.autoAgentTitle", "autoAgentTitle"],
+  ["agents.idleRecap", "idleRecap"],
   ["agents.skills.selection", "skills.selection"],
   ["pluginsEnabled", "pluginsEnabled"],
 ]);
@@ -401,6 +408,37 @@ function pickMetadataGenerationPatch(
   return Object.keys(picked).length > 0 ? { metadataGeneration: picked } : {};
 }
 
+function pickAutoAgentTitlePatch(
+  autoAgentTitle: MutableDaemonConfigPatch["autoAgentTitle"],
+): Pick<SupportedMutableConfigPatch, "autoAgentTitle"> {
+  const picked: NonNullable<SupportedMutableConfigPatch["autoAgentTitle"]> = {
+    ...(autoAgentTitle?.enabled !== undefined ? { enabled: autoAgentTitle.enabled } : {}),
+    ...(autoAgentTitle?.renameOnIdleRecap !== undefined
+      ? { renameOnIdleRecap: autoAgentTitle.renameOnIdleRecap }
+      : {}),
+    ...(autoAgentTitle?.allowOverwriteManualTitle !== undefined
+      ? { allowOverwriteManualTitle: autoAgentTitle.allowOverwriteManualTitle }
+      : {}),
+    ...(autoAgentTitle?.includeAgentCreated !== undefined
+      ? { includeAgentCreated: autoAgentTitle.includeAgentCreated }
+      : {}),
+  };
+  return Object.keys(picked).length > 0 ? { autoAgentTitle: picked } : {};
+}
+
+function pickIdleRecapPatch(
+  idleRecap: MutableDaemonConfigPatch["idleRecap"],
+): Pick<SupportedMutableConfigPatch, "idleRecap"> {
+  const picked: NonNullable<SupportedMutableConfigPatch["idleRecap"]> = {
+    ...(idleRecap?.enabled !== undefined ? { enabled: idleRecap.enabled } : {}),
+    ...(idleRecap?.idleHours !== undefined ? { idleHours: idleRecap.idleHours } : {}),
+    ...(idleRecap?.includeAgentCreated !== undefined
+      ? { includeAgentCreated: idleRecap.includeAgentCreated }
+      : {}),
+  };
+  return Object.keys(picked).length > 0 ? { idleRecap: picked } : {};
+}
+
 function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
   return {
     ...pickRelayPatch(patch.relay),
@@ -414,6 +452,8 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.providers !== undefined ? { providers: patch.providers } : {}),
     ...(patch.removeProviders !== undefined ? { removeProviders: patch.removeProviders } : {}),
     ...pickMetadataGenerationPatch(patch.metadataGeneration),
+    ...pickAutoAgentTitlePatch(patch.autoAgentTitle),
+    ...pickIdleRecapPatch(patch.idleRecap),
     ...(patch.autoArchiveAfterMerge !== undefined
       ? { autoArchiveAfterMerge: patch.autoArchiveAfterMerge }
       : {}),
@@ -573,6 +613,7 @@ export class DaemonConfigStore {
     const { features: speechPatch, ...configPatch } = patch;
     const removedProviders = Array.from(new Set(removeProviders));
     const merged = deepMerge(this.current, configPatch);
+    mergeResolvedAutomationConfigs(this.current, merged, parsedPatch);
     merged.providers = withNormalizedProvidersShownModels(merged.providers);
     if (speechPatch !== undefined) Object.assign(merged, this.readPatchedSpeech(speechPatch));
     if (parsedPatch.skills?.selection !== undefined) {
@@ -923,6 +964,7 @@ function mergeMutableAgentPatch(
   if (
     patch.providers === undefined &&
     patch.metadataGeneration === undefined &&
+    !hasAgentAutomationPatch(patch) &&
     patch.skills === undefined &&
     !hasRestartRecoveryPatch(patch) &&
     patch.idleRuntimeCleanup === undefined &&
@@ -950,6 +992,15 @@ function mergeMutableAgentPatch(
   );
   if (nextMetadataGeneration) next["metadataGeneration"] = nextMetadataGeneration;
   else delete next["metadataGeneration"];
+
+  const nextAutoAgentTitle = mergeAutoAgentTitlePatch(
+    persistedAgents?.autoAgentTitle,
+    patch.autoAgentTitle,
+  );
+  if (nextAutoAgentTitle) next["autoAgentTitle"] = nextAutoAgentTitle;
+
+  const nextIdleRecap = mergeIdleRecapPatch(persistedAgents?.idleRecap, patch.idleRecap);
+  if (nextIdleRecap) next["idleRecap"] = nextIdleRecap;
 
   if (patch.skills?.selection !== undefined) {
     next["skills"] = { selection: patch.skills.selection };
@@ -1023,6 +1074,72 @@ function mergeMetadataGenerationPatch(
   }
 
   return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function mergeResolvedAutomationConfigs(
+  current: MutableDaemonConfig,
+  merged: MutableDaemonConfig,
+  patch: Pick<SupportedMutableConfigPatch, "autoAgentTitle" | "idleRecap">,
+): void {
+  if (patch.autoAgentTitle !== undefined) {
+    merged.autoAgentTitle = {
+      ...resolveAutoAgentTitleConfig({
+        ...current.autoAgentTitle,
+        ...patch.autoAgentTitle,
+      }),
+    };
+  }
+  if (patch.idleRecap !== undefined) {
+    merged.idleRecap = {
+      ...resolveIdleRecapConfig({
+        ...current.idleRecap,
+        ...patch.idleRecap,
+      }),
+    };
+  }
+}
+
+function hasAgentAutomationPatch(patch: SupportedMutableConfigPatch): boolean {
+  return patch.autoAgentTitle !== undefined || patch.idleRecap !== undefined;
+}
+
+function mergeAutoAgentTitlePatch(
+  persisted: NonNullable<PersistedConfig["agents"]>["autoAgentTitle"],
+  patch: SupportedMutableConfigPatch["autoAgentTitle"],
+): NonNullable<PersistedConfig["agents"]>["autoAgentTitle"] {
+  if (patch === undefined) {
+    return persisted;
+  }
+  return {
+    ...persisted,
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    ...(patch.renameOnIdleRecap !== undefined
+      ? { renameOnIdleRecap: patch.renameOnIdleRecap }
+      : {}),
+    ...(patch.allowOverwriteManualTitle !== undefined
+      ? { allowOverwriteManualTitle: patch.allowOverwriteManualTitle }
+      : {}),
+    ...(patch.includeAgentCreated !== undefined
+      ? { includeAgentCreated: patch.includeAgentCreated }
+      : {}),
+  };
+}
+
+function mergeIdleRecapPatch(
+  persisted: NonNullable<PersistedConfig["agents"]>["idleRecap"],
+  patch: SupportedMutableConfigPatch["idleRecap"],
+): NonNullable<PersistedConfig["agents"]>["idleRecap"] {
+  if (patch === undefined) {
+    return persisted;
+  }
+  return {
+    ...persisted,
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    ...(patch.idleHours !== undefined ? { idleHours: patch.idleHours } : {}),
+    ...(patch.includeAgentCreated !== undefined
+      ? { includeAgentCreated: patch.includeAgentCreated }
+      : {}),
+  };
 }
 
 function hasRestartRecoveryPatch(patch: SupportedMutableConfigPatch) {

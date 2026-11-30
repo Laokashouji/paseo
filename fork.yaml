@@ -98,7 +98,18 @@ def:
         - "packages/server/src/server/agent/mcp-server*"
         - "plugins/antigravity-provider/**"
 
-    - title: "9. 协议 AOT 分片、主链路接入点与多语种文案"
+    - title: "9. 对话自动命名与闲置会话总结（Auto Title & Idle Recap）"
+      description: |
+        后台轻量模型在首轮与后续轮次自动总结更新对话标题，支持配置闲置后底部总结卡片、闲置时顺带优化标题、默认保护手动修改标题及默认仅对人手动发起的对话生效。
+      globs:
+        - "packages/server/src/server/agent-auto-title*"
+        - "packages/server/src/server/agent-idle-recap*"
+        - "packages/server/src/server/agent-automation-eligibility.ts"
+        - "packages/server/src/server/agent/structured-generation-providers*"
+        - "packages/app/src/agent-stream/idle-recap-card*"
+        - "packages/app/src/screens/settings/metadata-generation-page.tsx"
+
+    - title: "10. 协议 AOT 分片、主链路接入点与多语种文案"
       description: |
         将协议出站 AOT 校验器按体积分片以彻底避免 Metro 打包 OOM，并在 Protocol / Client / Server / App 核心主链路与 9 语种词典中挂载上述各模块扩展点。
       globs:
@@ -106,26 +117,36 @@ def:
         - "packages/client/**"
         - "packages/plugin/**"
         - "packages/server/src/server/agent/agent-manager.ts"
+        - "packages/server/src/server/agent/agent-projections.ts"
         - "packages/server/src/server/agent/agent-sdk-types.ts"
+        - "packages/server/src/server/agent/agent-storage.ts"
+        - "packages/server/src/server/agent/create-agent/create.ts"
         - "packages/server/src/server/agent/provider-registry.ts"
         - "packages/server/src/server/agent/tools/paseo-tools.ts"
         - "packages/server/src/server/authorization/operation-permissions.ts"
         - "packages/server/src/server/bootstrap.ts"
+        - "packages/server/src/server/config*"
+        - "packages/server/src/server/daemon-config-store*"
+        - "packages/server/src/server/persisted-config.ts"
         - "packages/server/src/server/session.ts"
         - "packages/server/src/server/websocket-server.ts"
         - "packages/server/src/server/daemon-e2e/terminal-worker-lifecycle.e2e.test.ts"
+        - "packages/website/public/schemas/paseo.config.v1.json"
         - "packages/app/src/agent-stream/**"
         - "packages/app/src/components/message.tsx"
+        - "packages/app/src/hooks/use-agent-screen-state-machine.ts"
         - "packages/app/src/hooks/use-settings/**"
         - "packages/app/src/i18n/resources/**"
         - "packages/app/src/panels/**"
         - "packages/app/src/plugins/**"
         - "packages/app/src/runtime/replica-cache/index.ts"
         - "packages/app/src/screens/**"
+        - "packages/app/src/stores/session-store.ts"
         - "packages/app/src/tool-calls/**"
+        - "packages/app/src/utils/agent-snapshots.ts"
         - "packages/app/test-stubs/**"
 
-    - title: "10. Fork 自更新、双源更新日志、发版与上游同步工程化"
+    - title: "11. Fork 自更新、双源更新日志、发版与上游同步工程化"
       description: |
         包含 Fork 专属版本体系（`X.Y.50x`）、Linux Daemon 自更新、应用内双源更新日志混排、macOS 公证与 iOS TestFlight 发版流水线、上游 minor 自动巡检合并及本 Fork Diff 展示页基础设施。
       globs:

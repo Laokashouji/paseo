@@ -601,6 +601,8 @@ export type ResolvedDaemonSettings = Pick<
   | "resumePrompt"
   | "providerCatalogRefreshTimeoutMs"
   | "metadataGeneration"
+  | "autoAgentTitle"
+  | "idleRecap"
   | "providerOverrides"
 >;
 
@@ -685,10 +687,7 @@ export function resolveReloadableConfig(
     plugins: persisted.plugins,
     relayEnabled: relay.enabled,
     relayRequireProtectedSecurity: relay.requireProtectedSecurity,
-    idleRuntimeCleanup: persisted.agents?.idleRuntimeCleanup ?? true,
-    ...resolveRestartRecoveryConfig(persisted.agents),
-    providerCatalogRefreshTimeoutMs: persisted.agents?.catalogRefreshTimeoutMs,
-    metadataGeneration: persisted.agents?.metadataGeneration,
+    ...resolveAgentAutomationSettings(persisted),
     providerOverrides: extractProviderOverrides(
       persisted.agents?.providers as Record<string, unknown> | undefined,
     ),
@@ -836,6 +835,74 @@ function resolveSpeechOverrideControlledPaths(
   if (env.PASEO_VOICE_LLM_PROVIDER !== undefined) paths.push("features.voiceMode.llm.provider");
   if (env.PASEO_LOCAL_MODELS_DIR !== undefined) paths.push("providers.local.modelsDir");
   return paths;
+}
+
+export interface AutoAgentTitleConfig {
+  enabled: boolean;
+  renameOnIdleRecap: boolean;
+  allowOverwriteManualTitle: boolean;
+  includeAgentCreated: boolean;
+}
+
+export interface IdleRecapConfig {
+  enabled: boolean;
+  idleHours: number;
+  includeAgentCreated: boolean;
+}
+
+function resolveAgentAutomationSettings(persisted: PersistedConfig) {
+  return {
+    idleRuntimeCleanup: persisted.agents?.idleRuntimeCleanup ?? true,
+    ...resolveRestartRecoveryConfig(persisted.agents),
+    providerCatalogRefreshTimeoutMs: persisted.agents?.catalogRefreshTimeoutMs,
+    metadataGeneration: persisted.agents?.metadataGeneration,
+    autoAgentTitle: resolveAutoAgentTitleConfig(persisted.agents?.autoAgentTitle),
+    idleRecap: resolveIdleRecapConfig(persisted.agents?.idleRecap),
+  };
+}
+
+export const DEFAULT_AUTO_AGENT_TITLE_CONFIG: AutoAgentTitleConfig = {
+  enabled: true,
+  renameOnIdleRecap: true,
+  allowOverwriteManualTitle: false,
+  includeAgentCreated: false,
+};
+
+export const DEFAULT_IDLE_RECAP_CONFIG: IdleRecapConfig = {
+  enabled: true,
+  idleHours: 4,
+  includeAgentCreated: false,
+};
+
+export function resolveAutoAgentTitleConfig(
+  config: Partial<AutoAgentTitleConfig> | undefined,
+): AutoAgentTitleConfig {
+  return {
+    enabled: config?.enabled ?? DEFAULT_AUTO_AGENT_TITLE_CONFIG.enabled,
+    renameOnIdleRecap:
+      config?.renameOnIdleRecap ?? DEFAULT_AUTO_AGENT_TITLE_CONFIG.renameOnIdleRecap,
+    allowOverwriteManualTitle:
+      config?.allowOverwriteManualTitle ??
+      DEFAULT_AUTO_AGENT_TITLE_CONFIG.allowOverwriteManualTitle,
+    includeAgentCreated:
+      config?.includeAgentCreated ?? DEFAULT_AUTO_AGENT_TITLE_CONFIG.includeAgentCreated,
+  };
+}
+
+export function resolveIdleRecapConfig(
+  config: Partial<IdleRecapConfig> | undefined,
+): IdleRecapConfig {
+  const rawHours = config?.idleHours;
+  const idleHours =
+    typeof rawHours === "number" && Number.isFinite(rawHours) && rawHours > 0
+      ? Math.min(rawHours, 720)
+      : DEFAULT_IDLE_RECAP_CONFIG.idleHours;
+  return {
+    enabled: config?.enabled ?? DEFAULT_IDLE_RECAP_CONFIG.enabled,
+    idleHours,
+    includeAgentCreated:
+      config?.includeAgentCreated ?? DEFAULT_IDLE_RECAP_CONFIG.includeAgentCreated,
+  };
 }
 
 function resolveRestartRecoveryConfig(agents: PersistedConfig["agents"]) {

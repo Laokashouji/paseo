@@ -22,6 +22,7 @@ export interface AgentScreenAgent {
   options?: Agent["options"];
   controls?: Agent["controls"];
   lastError?: string | null;
+  idleRecap?: Agent["idleRecap"];
   projectPlacement?: {
     projectKey?: string;
     projectName?: string;

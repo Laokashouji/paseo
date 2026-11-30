@@ -3864,6 +3864,18 @@ export class DaemonClientCore {
     return payload.metadata;
   }
 
+  /** Dismiss the active idle recap for an agent without waking or updating timestamps. */
+  async dismissAgentIdleRecap(agentId: string, requestId?: string): Promise<void> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.idle_recap.dismiss.response">({
+        requestId,
+        message: { type: "agent.idle_recap.dismiss.request", agentId },
+      });
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "dismissAgentIdleRecap rejected");
+    }
+  }
+
   /** Top-level keys replace; `null` removes the key. Resolves to the workspace's metadata afterwards. */
   async setWorkspaceMetadata(
     workspaceId: string,

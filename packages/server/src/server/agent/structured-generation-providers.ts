@@ -26,6 +26,8 @@ export const DEFAULT_STRUCTURED_GENERATION_PROVIDERS: readonly StructuredGenerat
   [
     { modelSubstring: "haiku" },
     { modelSubstring: "gpt-5.4-mini", thinkingOptionId: "low" },
+    { modelSubstring: "flash-lite", thinkingOptionId: "low" },
+    { modelSubstring: "flash", thinkingOptionId: "low" },
     { modelSubstring: "minimax-m3" },
     { modelSubstring: "nemotron-3-super" },
   ] as const;

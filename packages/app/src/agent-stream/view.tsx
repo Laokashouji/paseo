@@ -62,6 +62,7 @@ import type {
   AgentPermissionAction,
   AgentPermissionResponse,
 } from "@getpaseo/protocol/agent-types";
+import type { AgentIdleRecapPayload } from "@getpaseo/protocol/messages";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
 import { useRevealedText } from "@/hooks/use-revealed-text";
@@ -107,6 +108,7 @@ import {
   type TurnContentStrategy,
 } from "./turn-footer";
 import { resolveBottomOverlayTailInset } from "./bottom-overlay-inset";
+import { IdleRecapCard } from "./idle-recap-card";
 import { layoutStream, type StreamLayoutItem } from "./layout";
 import {
   type BottomAnchorLocalRequest,
@@ -135,14 +137,25 @@ import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
+  idleRecap: ReactNode;
   bottomOverlayInset: number;
 }): ReactNode {
-  if (!input.pendingPermissions && !input.turnFooter && input.bottomOverlayInset === 0) {
+  if (
+    !input.pendingPermissions &&
+    !input.turnFooter &&
+    !input.idleRecap &&
+    input.bottomOverlayInset === 0
+  ) {
     return null;
   }
   return (
     <>
       {input.turnFooter}
+      {input.idleRecap ? (
+        <View style={stylesheet.contentWrapper}>
+          <View style={stylesheet.listHeaderContent}>{input.idleRecap}</View>
+        </View>
+      ) : null}
       {input.pendingPermissions ? (
         <View style={stylesheet.contentWrapper}>
           <View style={stylesheet.listHeaderContent}>{input.pendingPermissions}</View>
@@ -243,7 +256,8 @@ function renderListEmptyComponent(input: {
     input.renderModel.boundary.hasMountedHistory ||
     input.renderModel.boundary.hasLiveHead ||
     input.renderModel.auxiliary.pendingPermissions ||
-    input.renderModel.auxiliary.turnFooter
+    input.renderModel.auxiliary.turnFooter ||
+    input.renderModel.auxiliary.idleRecap
   ) {
     return null;
   }
@@ -410,6 +424,47 @@ function useStreamQuoteContext(input: { serverId: string; agentId: string; readO
     handleCommentSelection,
     handleQuoteSelection,
   };
+}
+
+function useIdleRecapNode(input: {
+  agentId: string;
+  client: DaemonClient | null;
+  idleRecap: AgentIdleRecapPayload | null | undefined;
+  isTurnActive: boolean;
+  readOnly: boolean;
+  toast: ToastApi | null | undefined;
+  dismissErrorText: string;
+}): ReactNode {
+  const { agentId, client, idleRecap, isTurnActive, readOnly, toast, dismissErrorText } = input;
+  const [dismissedRecapKey, setDismissedRecapKey] = useState<string | null>(null);
+  const recapKey = idleRecap ? `${agentId}:${idleRecap.basedOnActivityAt}` : null;
+  const visibleIdleRecap =
+    !isTurnActive && !readOnly && idleRecap && recapKey !== dismissedRecapKey ? idleRecap : null;
+
+  const revertDismissedKey = useCallback(
+    (expectedKey: string, error: unknown) => {
+      setDismissedRecapKey((current) => (current === expectedKey ? null : current));
+      toast?.error(error instanceof Error ? error.message : dismissErrorText);
+    },
+    [dismissErrorText, toast],
+  );
+
+  const handleDismissIdleRecap = useCallback(() => {
+    if (!recapKey) return;
+    setDismissedRecapKey(recapKey);
+    if (!client) return;
+    void client.dismissAgentIdleRecap(agentId).catch((error) => {
+      revertDismissedKey(recapKey, error);
+    });
+  }, [agentId, client, recapKey, revertDismissedKey]);
+
+  return useMemo(
+    () =>
+      visibleIdleRecap ? (
+        <IdleRecapCard recap={visibleIdleRecap} onDismiss={handleDismissIdleRecap} />
+      ) : null,
+    [handleDismissIdleRecap, visibleIdleRecap],
+  );
 }
 
 const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamViewProps>(
@@ -1213,6 +1268,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         supportsAgentNativeFork,
       ],
     );
+    const idleRecapNode = useIdleRecapNode({
+      agentId,
+      client,
+      idleRecap: context.idleRecap,
+      isTurnActive,
+      readOnly,
+      toast,
+      dismissErrorText: t("agentStream.idleRecap.dismissError"),
+    });
     const renderModel = useMemo<AgentStreamRenderModel>(() => {
       return {
         ...baseRenderModel,
@@ -1220,9 +1284,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         auxiliary: {
           pendingPermissions: pendingPermissionsNode,
           turnFooter: turnFooterNode,
+          idleRecap: idleRecapNode,
         },
       };
-    }, [baseRenderModel, pendingPermissionsNode, turnFooterNode]);
+    }, [baseRenderModel, idleRecapNode, pendingPermissionsNode, turnFooterNode]);
 
     const emptyStateStyle = useMemo(() => [stylesheet.emptyState, stylesheet.contentWrapper], []);
     const scrollToBottomOffset = resolveBottomOverlayControlOffset(bottomOverlayControlClearance);
@@ -1295,7 +1360,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
       const existingTailSpacing =
-        auxiliary.turnFooter && !auxiliary.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0;
+        auxiliary.turnFooter && !auxiliary.pendingPermissions && !auxiliary.idleRecap
+          ? TURN_FOOTER_BOTTOM_SPACING
+          : 0;
       const bottomOverlayInset = resolveBottomOverlayTailInset({
         requiredTailClearance: bottomOverlayTailClearance,
         existingTailSpacing,
@@ -1303,9 +1370,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       return renderLiveAuxiliaryNode({
         pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
+        idleRecap: auxiliary.idleRecap,
         bottomOverlayInset,
       });
-    }, [auxiliary.pendingPermissions, auxiliary.turnFooter, bottomOverlayTailClearance]);
+    }, [
+      auxiliary.idleRecap,
+      auxiliary.pendingPermissions,
+      auxiliary.turnFooter,
+      bottomOverlayTailClearance,
+    ]);
 
     const renderers = useMemo<StreamSegmentRenderers>(
       () => ({
@@ -1473,6 +1546,25 @@ function collectAgentSetupDiffs(left: AgentScreenAgent, right: AgentScreenAgent)
   return reasons;
 }
 
+function idleRecapsEqual(
+  left: AgentIdleRecapPayload | null | undefined,
+  right: AgentIdleRecapPayload | null | undefined,
+): boolean {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  if (
+    left.summary !== right.summary ||
+    left.generatedAt !== right.generatedAt ||
+    left.basedOnActivityAt !== right.basedOnActivityAt
+  ) {
+    return false;
+  }
+  const leftSteps = left.nextSteps ?? [];
+  const rightSteps = right.nextSteps ?? [];
+  if (leftSteps.length !== rightSteps.length) return false;
+  return leftSteps.every((step, index) => step === rightSteps[index]);
+}
+
 function collectAgentScreenAgentDiffs(left: AgentScreenAgent, right: AgentScreenAgent): string[] {
   const reasons: string[] = [];
   if (left.serverId !== right.serverId) reasons.push("agent.serverId");
@@ -1484,6 +1576,7 @@ function collectAgentScreenAgentDiffs(left: AgentScreenAgent, right: AgentScreen
     reasons.push("agent.capabilities");
   }
   if (left.lastError !== right.lastError) reasons.push("agent.lastError");
+  if (!idleRecapsEqual(left.idleRecap, right.idleRecap)) reasons.push("agent.idleRecap");
   reasons.push(...collectAgentSetupDiffs(left, right));
   reasons.push(...collectAgentProjectPlacementDiffs(left.projectPlacement, right.projectPlacement));
   return reasons;
