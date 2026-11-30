@@ -115,6 +115,10 @@ class FakeDaemonClient {
     });
   }
 
+  get hasAgentUpdateSubscription(): boolean {
+    return this.agentUpdateListeners.size > 0;
+  }
+
   agentUpdate(payload: Extract<SessionOutboundMessage, { type: "agent_update" }>["payload"]): void {
     for (const listener of this.agentUpdateListeners) {
       listener({ type: "agent_update", payload });
@@ -3537,31 +3541,30 @@ describe("HostRuntimeStore", () => {
       self: { serverId: "srv_a", label: "A" },
       hosts: [makeEntry("srv_b", true), makeEntry("srv_c", true), makeEntry("srv_disabled", false)],
     });
+    const clientB = makeConnectedProbeClient(5);
+    const clientC = makeConnectedProbeClient(5);
+    const clientsByServer: Record<string, FakeDaemonClient> = {
+      srv_a: origin,
+      srv_b: clientB,
+      srv_c: clientC,
+    };
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
       deps: {
         getClientId: async () => "cid_prune_routed",
         createClient: ({ host }) =>
-          (host.serverId === "srv_a" ? origin : new FakeDaemonClient()) as unknown as DaemonClient,
-        connectToDaemon: async ({ host }) => ({
-          client: (host.serverId === "srv_a"
-            ? origin
-            : makeConnectedProbeClient(5)) as unknown as DaemonClient,
+          (clientsByServer[host.serverId] ?? new FakeDaemonClient()) as unknown as DaemonClient,
+        connectToDaemon: async ({ host, connection }) => ({
+          client: (connection.type === "routed" && host.serverId === "srv_b"
+            ? makeConnectedProbeClient(5)
+            : (clientsByServer[host.serverId] ??
+              makeConnectedProbeClient(5))) as unknown as DaemonClient,
           serverId: host.serverId,
           hostname: host.label,
         }),
       },
     });
     try {
-      const releasedDemandServerIds: string[] = [];
-      const originalAcquireDemand = store.acquireDirectoryDemand.bind(store);
-      vi.spyOn(store, "acquireDirectoryDemand").mockImplementation((serverId) => {
-        const release = originalAcquireDemand(serverId);
-        return () => {
-          releasedDemandServerIds.push(serverId);
-          release();
-        };
-      });
       const getHost = (serverId: string) =>
         store.getHosts().find((host) => host.serverId === serverId);
       await store.upsertDirectConnection({ serverId: "srv_b", endpoint: "b:6767", label: "B" });
@@ -3578,6 +3581,8 @@ describe("HostRuntimeStore", () => {
         expect(getHost("srv_c")?.connections).toEqual([
           { id: "via:srv_a", type: "routed", originServerId: "srv_a" },
         ]);
+        expect(clientB.hasAgentUpdateSubscription).toBe(true);
+        expect(clientC.hasAgentUpdateSubscription).toBe(true);
       });
       expect(getHost("srv_disabled")).toBeUndefined();
 
@@ -3591,9 +3596,11 @@ describe("HostRuntimeStore", () => {
           { id: "direct:b:6767", type: "directTcp", endpoint: "b:6767", useTls: false },
         ]);
         expect(getHost("srv_c")).toBeUndefined();
+        expect(clientB.hasAgentUpdateSubscription).toBe(false);
+        expect(clientC.hasAgentUpdateSubscription).toBe(false);
       });
-      expect(releasedDemandServerIds).toContain("srv_b");
-      expect(releasedDemandServerIds).toContain("srv_c");
+      expect(clientB.isConnected).toBe(true);
+      expect(clientC.isConnected).toBe(false);
     } finally {
       store.syncHosts([]);
     }
