@@ -256,6 +256,109 @@ const ADAPTIVE_SWITCH_THRESHOLD_MS = 40;
 const ADAPTIVE_SWITCH_MIN_IMPROVEMENT_RATIO = 0.35;
 const ADAPTIVE_SWITCH_CONSECUTIVE_PROBES = 3;
 const CONFIGURED_OVERRIDE_BOOTSTRAP_RETRY_MS = 1_000;
+const ROUTED_PROBE_TIMEOUT_MS = 5_000;
+
+interface AvailableConnectionSample {
+  connectionId: string;
+  latencyMs: number;
+}
+
+interface DiscoveredHostReconciliation {
+  profiles: HostProfile[];
+  enabledTargetIds: Set<string>;
+  prunedDirectServerIds: string[];
+}
+
+function isRoutedFromOrigin(connection: HostConnection, originServerId: string): boolean {
+  return connection.type === "routed" && connection.originServerId === originServerId;
+}
+
+function reconcileDiscoveredHostRoutes(input: {
+  profiles: HostProfile[];
+  originServerId: string;
+  directory: HostDirectory;
+  now?: string;
+}): DiscoveredHostReconciliation {
+  const enabledTargets = input.directory.hosts.filter(
+    (target): target is typeof target & { serverId: string } =>
+      Boolean(target.serverId) && target.serverId !== input.originServerId && target.enabled,
+  );
+  const enabledTargetIds = new Set(enabledTargets.map((target) => target.serverId));
+
+  let next = input.profiles;
+  for (const target of enabledTargets) {
+    next = upsertHostConnectionInProfiles({
+      profiles: next,
+      serverId: target.serverId,
+      label: target.label ?? undefined,
+      connection: {
+        id: `via:${input.originServerId}`,
+        type: "routed",
+        originServerId: input.originServerId,
+      },
+      now: input.now,
+    });
+  }
+
+  const now = input.now ?? new Date().toISOString();
+  let pruned = false;
+  const prunedDirectServerIds: string[] = [];
+  const reconciled: HostProfile[] = [];
+  for (const daemon of next) {
+    const hasStaleRoute =
+      !enabledTargetIds.has(daemon.serverId) &&
+      daemon.connections.some((connection) => isRoutedFromOrigin(connection, input.originServerId));
+    if (!hasStaleRoute) {
+      reconciled.push(daemon);
+      continue;
+    }
+    pruned = true;
+    const remaining = daemon.connections.filter(
+      (connection) => !isRoutedFromOrigin(connection, input.originServerId),
+    );
+    if (remaining.length === 0) {
+      continue;
+    }
+    const removedPreferred = !remaining.some(
+      (connection) => connection.id === daemon.preferredConnectionId,
+    );
+    const fallbackPreferred =
+      remaining.find((connection) => connection.type !== "routed") ?? remaining[0];
+    const nextPreferred = removedPreferred
+      ? (fallbackPreferred?.id ?? null)
+      : daemon.preferredConnectionId;
+    if (!remaining.some((connection) => connection.type === "routed")) {
+      prunedDirectServerIds.push(daemon.serverId);
+    }
+    reconciled.push({
+      ...daemon,
+      connections: remaining,
+      preferredConnectionId: nextPreferred,
+      updatedAt: now,
+    });
+  }
+
+  return {
+    profiles: pruned ? reconciled : next,
+    enabledTargetIds,
+    prunedDirectServerIds,
+  };
+}
+
+function findFastestAvailableSample(input: {
+  candidates: HostConnection[];
+  probeByConnectionId: Map<string, ConnectionProbeState>;
+}): AvailableConnectionSample | null {
+  let fastest: AvailableConnectionSample | null = null;
+  for (const connection of input.candidates) {
+    const probe = input.probeByConnectionId.get(connection.id);
+    if (probe?.status !== "available") continue;
+    if (fastest === null || probe.latencyMs < fastest.latencyMs) {
+      fastest = { connectionId: connection.id, latencyMs: probe.latencyMs };
+    }
+  }
+  return fastest;
+}
 
 function toActiveConnection(connection: HostConnection): ActiveConnection {
   if (connection.type === "routed")
@@ -666,6 +769,7 @@ function createDefaultDeps(
         const client = new DaemonClient({
           url: "ws://routed-host/ws",
           clientId: crypto.randomUUID(),
+          connectTimeoutMs: timeoutMs ?? ROUTED_PROBE_TIMEOUT_MS,
           transportFactory: createHostChannelTransport(
             origin,
             host.serverId,
@@ -873,6 +977,9 @@ export class HostRuntimeController {
       this.connectionLastProbedAt.delete(activeConnectionId);
       await this.switchToConnection({ connectionId: activeConnectionId });
     }
+    if (activeConnectionId && previousActiveConnection && !nextActiveConnection) {
+      this.connectionLastProbedAt.clear();
+    }
     if (passwordChanged) this.connectionLastProbedAt.clear();
     if (passwordChanged) await this.probeCycleInFlight;
     await this.runProbeCycleNow();
@@ -1030,11 +1137,17 @@ export class HostRuntimeController {
     const now = performance.now();
     const isOnline = this.snapshot.connectionStatus === "online";
     const activeConnectionId = this.snapshot.activeConnectionId;
-    const hasActiveOnlineConnection = isOnline && activeConnectionId !== null;
+    const activeConnection = findConnectionById(this.host, activeConnectionId);
+    const hasActiveOnlineConnection = isOnline && activeConnection !== null;
+    const hasActiveOnlineNonRouted =
+      hasActiveOnlineConnection && activeConnection.type !== "routed";
 
     const inactiveOnlineIntervalMs = this.inactiveOnlineProbeIntervalMs();
     const connectionsToProbe = this.host.connections.filter((connection) => {
       if (this.authRejectedConnectionIds.has(connection.id)) return false;
+      // Routed hops are fallback-only; skip probing them while a non-routed connection is healthy
+      // to avoid unnecessary cross-daemon channel opens on the origin host.
+      if (hasActiveOnlineNonRouted && connection.type === "routed") return false;
       const lastProbed = this.connectionLastProbedAt.get(connection.id);
       if (lastProbed == null) {
         return true;
@@ -1071,6 +1184,9 @@ export class HostRuntimeController {
     this.updateSnapshot({ probeByConnectionId: initialProbes });
 
     let remaining = connectionsToProbe.length;
+    let remainingNonRouted = connectionsToProbe.filter(
+      (connection) => connection.type !== "routed",
+    ).length;
     let probeAuthFailure: "password_required" | "incorrect_password" | null = null;
     let activationLock: Promise<void> | null = null;
 
@@ -1154,72 +1270,20 @@ export class HostRuntimeController {
         return;
       }
 
-      // Adaptive switching counts fresh comparisons only. The probe map keeps the last known
-      // sample per connection for display and failover; a streak hit needs a candidate measured
-      // in this cycle and a baseline RTT from the socket that is active right now. Using the
-      // rolling minimum of recent active heartbeats filters out single busy/stalled ticks so a
-      // loaded working socket does not lose to an idle probe, and a proportional threshold avoids
-      // flapping on normal jitter on high-RTT links.
-      const sampledCandidates = connectionsToProbe.filter(
-        (connection) => connection.id !== currentActiveConnectionId,
-      );
-      if (sampledCandidates.length === 0) {
-        // An active-only tick carries no evidence about any candidate.
-        return;
-      }
-      const fastest =
-        sampledCandidates
-          .flatMap((connection) => {
-            const probe = probeByConnectionId.get(connection.id);
-            return probe?.status === "available"
-              ? [{ connectionId: connection.id, latencyMs: probe.latencyMs }]
-              : [];
-          })
-          .sort((left, right) => left.latencyMs - right.latencyMs)[0] ?? null;
-      if (!fastest) {
-        // Every candidate sampled this cycle failed: that breaks the streak and backs off.
-        this.resetSwitchCandidate();
-        this.advanceInactiveOnlineProbeBackoff();
-        return;
-      }
-
-      const activeRttMs = this.currentActiveSocketBaselineRttMs(performance.now());
-      if (activeRttMs === null) {
-        return;
-      }
-
-      const requiredImprovementMs = Math.max(
-        ADAPTIVE_SWITCH_THRESHOLD_MS,
-        activeRttMs * ADAPTIVE_SWITCH_MIN_IMPROVEMENT_RATIO,
-      );
-      const improvement = activeRttMs - fastest.latencyMs;
-      if (improvement < requiredImprovementMs) {
-        this.resetSwitchCandidate();
-        this.advanceInactiveOnlineProbeBackoff();
-        return;
-      }
-
-      this.resetInactiveOnlineProbeBackoff();
-      if (this.switchCandidateConnectionId === fastest.connectionId) {
-        this.switchCandidateHitCount += 1;
-      } else {
-        this.switchCandidateConnectionId = fastest.connectionId;
-        this.switchCandidateHitCount = 1;
-      }
-
-      if (this.switchCandidateHitCount >= ADAPTIVE_SWITCH_CONSECUTIVE_PROBES) {
-        this.resetSwitchCandidate();
-        await this.switchToConnection({
-          connectionId: fastest.connectionId,
-          expectedProbeVersion: requestVersion,
-          keepActiveUntilConnected: true,
-        });
-      }
+      await this.evaluateAdaptiveSwitch({
+        currentActiveConnectionId,
+        connectionsToProbe,
+        probeByConnectionId,
+        requestVersion,
+      });
     };
 
     await new Promise<void>((resolve) => {
-      const settleProbe = (): void => {
+      const settleProbe = (isNonRouted: boolean): void => {
         remaining -= 1;
+        if (isNonRouted) {
+          remainingNonRouted -= 1;
+        }
         void finalizeProbeCycle().finally(() => {
           if (remaining === 0) {
             resolve();
@@ -1228,6 +1292,7 @@ export class HostRuntimeController {
       };
 
       for (const connection of connectionsToProbe) {
+        const isNonRouted = connection.type !== "routed";
         void (async () => {
           let connectedClient: DaemonClient | null = null;
           let shouldCloseClient = false;
@@ -1260,7 +1325,11 @@ export class HostRuntimeController {
               return;
             }
 
-            const activated = await maybeActivateFirstAvailable(connection.id, connectedClient);
+            // Do not let a fast routed probe lock in while non-routed probes are still in flight.
+            const canActivateImmediately = isNonRouted || remainingNonRouted === 0;
+            const activated = canActivateImmediately
+              ? await maybeActivateFirstAvailable(connection.id, connectedClient)
+              : false;
             shouldCloseClient = shouldCloseClient && !activated;
 
             if (activeClient) {
@@ -1310,11 +1379,108 @@ export class HostRuntimeController {
             if (connectedClient && shouldCloseClient) {
               await connectedClient.close().catch(() => undefined);
             }
-            settleProbe();
+            settleProbe(isNonRouted);
           }
         })();
       }
     });
+  }
+
+  private async evaluateAdaptiveSwitch(input: {
+    currentActiveConnectionId: string;
+    connectionsToProbe: HostConnection[];
+    probeByConnectionId: Map<string, ConnectionProbeState>;
+    requestVersion: number;
+  }): Promise<void> {
+    // Adaptive switching counts fresh comparisons only. The probe map keeps the last known
+    // sample per connection for display and failover; a streak hit needs a candidate measured
+    // in this cycle and a baseline RTT from the socket that is active right now. Using the
+    // rolling minimum of recent active heartbeats filters out single busy/stalled ticks so a
+    // loaded working socket does not lose to an idle probe, and a proportional threshold avoids
+    // flapping on normal jitter on high-RTT links.
+    const currentActiveConnection = findConnectionById(this.host, input.currentActiveConnectionId);
+    const isCurrentActiveRouted = currentActiveConnection?.type === "routed";
+
+    const sampledCandidates = input.connectionsToProbe.filter(
+      (connection) => connection.id !== input.currentActiveConnectionId,
+    );
+    if (sampledCandidates.length === 0) {
+      // An active-only tick carries no evidence about any candidate.
+      return;
+    }
+
+    // When falling back over a routed hop, switch back to a non-routed connection as soon as
+    // one becomes reachable instead of waiting for RTT-delta streaks.
+    if (isCurrentActiveRouted) {
+      const directCandidates = sampledCandidates.filter(
+        (connection) => connection.type !== "routed",
+      );
+      const fastestDirect = findFastestAvailableSample({
+        candidates: directCandidates,
+        probeByConnectionId: input.probeByConnectionId,
+      });
+      if (fastestDirect) {
+        this.resetSwitchCandidate();
+        this.resetInactiveOnlineProbeBackoff();
+        await this.switchToConnection({
+          connectionId: fastestDirect.connectionId,
+          expectedProbeVersion: input.requestVersion,
+          keepActiveUntilConnected: true,
+        });
+        return;
+      }
+    }
+
+    const eligibleCandidates = isCurrentActiveRouted
+      ? sampledCandidates
+      : sampledCandidates.filter((connection) => connection.type !== "routed");
+    if (eligibleCandidates.length === 0) {
+      return;
+    }
+
+    const fastest = findFastestAvailableSample({
+      candidates: eligibleCandidates,
+      probeByConnectionId: input.probeByConnectionId,
+    });
+    if (!fastest) {
+      // Every candidate sampled this cycle failed: that breaks the streak and backs off.
+      this.resetSwitchCandidate();
+      this.advanceInactiveOnlineProbeBackoff();
+      return;
+    }
+
+    const activeRttMs = this.currentActiveSocketBaselineRttMs(performance.now());
+    if (activeRttMs === null) {
+      return;
+    }
+
+    const requiredImprovementMs = Math.max(
+      ADAPTIVE_SWITCH_THRESHOLD_MS,
+      activeRttMs * ADAPTIVE_SWITCH_MIN_IMPROVEMENT_RATIO,
+    );
+    const improvement = activeRttMs - fastest.latencyMs;
+    if (improvement < requiredImprovementMs) {
+      this.resetSwitchCandidate();
+      this.advanceInactiveOnlineProbeBackoff();
+      return;
+    }
+
+    this.resetInactiveOnlineProbeBackoff();
+    if (this.switchCandidateConnectionId === fastest.connectionId) {
+      this.switchCandidateHitCount += 1;
+    } else {
+      this.switchCandidateConnectionId = fastest.connectionId;
+      this.switchCandidateHitCount = 1;
+    }
+
+    if (this.switchCandidateHitCount >= ADAPTIVE_SWITCH_CONSECUTIVE_PROBES) {
+      this.resetSwitchCandidate();
+      await this.switchToConnection({
+        connectionId: fastest.connectionId,
+        expectedProbeVersion: input.requestVersion,
+        keepActiveUntilConnected: true,
+      });
+    }
   }
 
   // The client clears its heartbeat RTT when a socket connects, so a connected client's RTT
@@ -2764,41 +2930,40 @@ export class HostRuntimeStore {
 
   private syncHostDiscovery(serverId: string): void {
     const client = this.getClient(serverId);
+    const activeConnection = this.controllers.get(serverId)?.getSnapshot().activeConnection;
+    const isActiveRouted = activeConnection?.type === "routed";
     const previous = this.hostObservations.get(serverId);
-    if (previous?.client === client) return;
+    if (previous?.client === client && !isActiveRouted) return;
     previous?.unsubscribe();
     void previous?.observation.release();
     this.hostObservations.delete(serverId);
-    const host = this.hosts.find((candidate) => candidate.serverId === serverId);
     if (
       !client?.isConnected ||
       !client.getLastServerInfoMessage()?.features?.connectedHosts ||
-      host?.connections.some((connection) => connection.type === "routed")
+      isActiveRouted
     )
       return;
     const observation = client.observeHosts();
     const apply = (directory: HostDirectory) => {
       if (this.hostObservations.get(serverId)?.client !== client) return;
-      for (const target of directory.hosts) {
-        if (!target.serverId || target.serverId === serverId) continue;
-        const next = upsertHostConnectionInProfiles({
-          profiles: this.hosts,
-          serverId: target.serverId,
-          label: target.label ?? undefined,
-          connection: {
-            id: `via:${serverId}`,
-            type: "routed",
-            originServerId: serverId,
-          },
-        });
-        if (next !== this.hosts) {
-          this.setHostsAndSync(next);
-          void this.persistHosts();
-        }
-        if (!this.fleetDirectoryDemand.has(target.serverId))
+      const reconciled = reconcileDiscoveredHostRoutes({
+        profiles: this.hosts,
+        originServerId: serverId,
+        directory,
+      });
+      if (reconciled.profiles !== this.hosts) {
+        this.setHostsAndSync(reconciled.profiles);
+        void this.persistHosts();
+      }
+      for (const prunedServerId of reconciled.prunedDirectServerIds) {
+        this.fleetDirectoryDemand.get(prunedServerId)?.();
+        this.fleetDirectoryDemand.delete(prunedServerId);
+      }
+      for (const targetServerId of reconciled.enabledTargetIds) {
+        if (!this.fleetDirectoryDemand.has(targetServerId))
           this.fleetDirectoryDemand.set(
-            target.serverId,
-            this.acquireDirectoryDemand(target.serverId),
+            targetServerId,
+            this.acquireDirectoryDemand(targetServerId),
           );
       }
     };

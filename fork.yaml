@@ -156,11 +156,13 @@ def:
         - "packages/app/src/i18n/resources/**"
         - "packages/app/src/panels/**"
         - "packages/app/src/plugins/**"
+        - "packages/app/src/runtime/host-runtime*"
         - "packages/app/src/runtime/replica-cache/index.ts"
         - "packages/app/src/screens/**"
         - "packages/app/src/stores/session-store.ts"
         - "packages/app/src/tool-calls/**"
         - "packages/app/src/utils/agent-snapshots.ts"
+        - "packages/app/src/utils/connection-selection*"
         - "packages/app/test-stubs/**"
 
     - title: "12. Fork 自更新、双源更新日志、发版与上游同步工程化"

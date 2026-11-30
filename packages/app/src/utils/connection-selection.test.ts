@@ -14,6 +14,10 @@ function makeRelay(id: string, relayEndpoint: string, daemonPublicKeyB64 = "abc"
   return { id, type: "relay", relayEndpoint, daemonPublicKeyB64 };
 }
 
+function makeRouted(id: string, originServerId: string): HostConnection {
+  return { id, type: "routed", originServerId };
+}
+
 function probes(input: Record<string, ConnectionProbeState>): Map<string, ConnectionProbeState> {
   return new Map(Object.entries(input));
 }
@@ -121,5 +125,43 @@ describe("selectBestConnection", () => {
     });
 
     expect(selected).toBeNull();
+  });
+
+  it("prefers a non-routed connection over a lower-latency routed candidate", () => {
+    const candidates: ConnectionCandidate[] = [
+      { connectionId: "via:origin", connection: makeRouted("via:origin", "srv_origin") },
+      { connectionId: "relay:b", connection: makeRelay("relay:b", "relay.example:443") },
+    ];
+
+    const selected = selectBestConnection({
+      candidates,
+      probeByConnectionId: probes({
+        "via:origin": { status: "available", latencyMs: 12 },
+        "relay:b": { status: "available", latencyMs: 120 },
+      }),
+    });
+
+    expect(selected).toBe("relay:b");
+  });
+
+  it("falls back to the fastest routed candidate when all non-routed candidates are unavailable", () => {
+    const candidates: ConnectionCandidate[] = [
+      { connectionId: "direct:a", connection: makeDirect("direct:a", "a:6767") },
+      { connectionId: "relay:b", connection: makeRelay("relay:b", "relay.example:443") },
+      { connectionId: "via:slow", connection: makeRouted("via:slow", "srv_slow") },
+      { connectionId: "via:fast", connection: makeRouted("via:fast", "srv_fast") },
+    ];
+
+    const selected = selectBestConnection({
+      candidates,
+      probeByConnectionId: probes({
+        "direct:a": { status: "unavailable", latencyMs: null },
+        "relay:b": { status: "pending", latencyMs: null },
+        "via:slow": { status: "available", latencyMs: 95 },
+        "via:fast": { status: "available", latencyMs: 30 },
+      }),
+    });
+
+    expect(selected).toBe("via:fast");
   });
 });

@@ -23,19 +23,14 @@ function getAvailableLatency(input: {
   return probe?.status === "available" ? probe.latencyMs : null;
 }
 
-export function selectBestConnection(input: SelectBestConnectionInput): string | null {
-  const { candidates, probeByConnectionId } = input;
-  if (candidates.length === 0) {
-    return null;
-  }
-
+function selectFastestCandidate(input: SelectBestConnectionInput): string | null {
   let bestConnectionId: string | null = null;
   let bestLatency: number | null = null;
 
-  for (const candidate of candidates) {
+  for (const candidate of input.candidates) {
     const latencyMs = getAvailableLatency({
       connectionId: candidate.connectionId,
-      probeByConnectionId,
+      probeByConnectionId: input.probeByConnectionId,
     });
     if (latencyMs === null) {
       continue;
@@ -47,4 +42,28 @@ export function selectBestConnection(input: SelectBestConnectionInput): string |
   }
 
   return bestConnectionId;
+}
+
+export function selectBestConnection(input: SelectBestConnectionInput): string | null {
+  const { candidates, probeByConnectionId } = input;
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  // Routed candidates add an intermediate hop; only fall back to them when no direct or
+  // single-hop relay candidate is available.
+  const directCandidates = candidates.filter((candidate) => candidate.connection.type !== "routed");
+  const bestDirect = selectFastestCandidate({
+    candidates: directCandidates,
+    probeByConnectionId,
+  });
+  if (bestDirect !== null) {
+    return bestDirect;
+  }
+
+  const routedCandidates = candidates.filter((candidate) => candidate.connection.type === "routed");
+  return selectFastestCandidate({
+    candidates: routedCandidates,
+    probeByConnectionId,
+  });
 }

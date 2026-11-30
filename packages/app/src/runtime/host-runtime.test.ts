@@ -171,13 +171,33 @@ class FakeDaemonClient {
   }
 
   public connectedHosts = false;
+  public observeHostsCalls = 0;
   public hostDirectory: Promise<HostDirectory> = Promise.resolve({
     self: { serverId: "srv_test", label: "test" },
     hosts: [],
   });
+  private hostDirectoryListeners = new Set<
+    (message: Extract<SessionOutboundMessage, { type: "hosts.changed" }>) => void
+  >();
 
   observeHosts() {
-    return subscriptionFixture(this.hostDirectory, () => () => {});
+    this.observeHostsCalls += 1;
+    return subscriptionFixture(this.hostDirectory, (receive) => {
+      const listener = (message: Extract<SessionOutboundMessage, { type: "hosts.changed" }>) => {
+        receive(message);
+      };
+      this.hostDirectoryListeners.add(listener);
+      return () => this.hostDirectoryListeners.delete(listener);
+    });
+  }
+
+  emitHostsChanged(directory: HostDirectory): void {
+    for (const listener of this.hostDirectoryListeners) {
+      listener({
+        type: "hosts.changed",
+        payload: { subscriptionId: "sub_hosts", directory },
+      });
+    }
   }
 
   public ownedSubscriptions = true;
@@ -2736,6 +2756,274 @@ describe("HostRuntimeController", () => {
     expect(directProbeCalls).toBe(1);
   });
 
+  it("waits for a slower non-routed probe instead of locking onto a faster routed candidate at startup", async () => {
+    const relay: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_target",
+    };
+    const route: HostConnection = {
+      id: "via:srv_origin",
+      type: "routed",
+      originServerId: "srv_origin",
+    };
+    const host = makeHost({ connections: [route, relay], preferredConnectionId: relay.id });
+    const relayDeferred = createDeferred<FakeDaemonClient>();
+    const relayClient = makeConnectedProbeClient(120);
+    const routedClient = makeConnectedProbeClient(15);
+    const routedProbeSettled = createDeferred<void>();
+
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        getClientId: async () => "cid_routed_startup_race",
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ connection }) => {
+          if (connection.type === "routed") {
+            routedProbeSettled.resolve();
+            return {
+              client: routedClient as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: host.label,
+            };
+          }
+          const client = await relayDeferred.promise;
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: host.label,
+          };
+        },
+      },
+    });
+
+    const starting = controller.start({ autoProbe: false });
+    await routedProbeSettled.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.getSnapshot().activeConnectionId).toBeNull();
+
+    relayDeferred.resolve(relayClient);
+    await starting;
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(relay.id);
+    expect(controller.getSnapshot().activeConnection?.type).toBe("relay");
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    await controller.stop();
+  });
+
+  it("falls back to routed when all non-routed candidates fail at startup", async () => {
+    const relay: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_target",
+    };
+    const route: HostConnection = {
+      id: "via:srv_origin",
+      type: "routed",
+      originServerId: "srv_origin",
+    };
+    const host = makeHost({ connections: [route, relay], preferredConnectionId: relay.id });
+    const relayDeferred = createDeferred<void>();
+    const routedFallbackClient = new FakeDaemonClient();
+
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        getClientId: async () => "cid_routed_startup_fallback",
+        createClient: () => routedFallbackClient as unknown as DaemonClient,
+        connectToDaemon: async ({ connection }) => {
+          if (connection.type === "routed") {
+            return {
+              client: makeConnectedProbeClient(25) as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: host.label,
+            };
+          }
+          await relayDeferred.promise;
+          throw new Error("relay unreachable");
+        },
+      },
+    });
+
+    const starting = controller.start({ autoProbe: false });
+    relayDeferred.resolve();
+    await starting;
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(route.id);
+    expect(controller.getSnapshot().activeConnection?.type).toBe("routed");
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    await controller.stop();
+  });
+
+  it("skips probing routed candidates while a non-routed connection is healthy", async () => {
+    useHostRuntimeClock();
+    const relay: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_target",
+    };
+    const route: HostConnection = {
+      id: "via:srv_origin",
+      type: "routed",
+      originServerId: "srv_origin",
+    };
+    const relayClient = makeConnectedProbeClient(120);
+    let routedProbes = 0;
+
+    const controller = new HostRuntimeController({
+      host: makeHost({ connections: [relay], preferredConnectionId: relay.id }),
+      deps: {
+        getClientId: async () => "cid_skip_routed_probe",
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host: hostProfile, connection }) => {
+          if (connection.type === "routed") {
+            routedProbes += 1;
+            return {
+              client: makeConnectedProbeClient(10) as unknown as DaemonClient,
+              serverId: hostProfile.serverId,
+              hostname: hostProfile.label,
+            };
+          }
+          return {
+            client: relayClient as unknown as DaemonClient,
+            serverId: hostProfile.serverId,
+            hostname: hostProfile.label,
+          };
+        },
+      },
+    });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().activeConnectionId).toBe(relay.id);
+
+    await controller.updateHost(
+      makeHost({ connections: [relay, route], preferredConnectionId: relay.id }),
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+
+    expect(routedProbes).toBe(0);
+    expect(controller.getSnapshot().activeConnectionId).toBe(relay.id);
+    await controller.stop();
+  });
+
+  it("immediately upgrades from routed fallback to a recovered non-routed connection regardless of RTT", async () => {
+    useHostRuntimeClock();
+    const relay: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_target",
+    };
+    const route: HostConnection = {
+      id: "via:srv_origin",
+      type: "routed",
+      originServerId: "srv_origin",
+    };
+    const host = makeHost({ connections: [route, relay], preferredConnectionId: relay.id });
+    let relayReachable = false;
+    const replacementRelayClient = makeConnectedProbeClient(180);
+
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        getClientId: async () => "cid_routed_failback",
+        createClient: ({ connection }) =>
+          (connection.type === "relay"
+            ? replacementRelayClient
+            : makeConnectedProbeClient(20)) as unknown as DaemonClient,
+        connectToDaemon: async ({ host: hostProfile, connection }) => {
+          if (connection.type === "relay") {
+            if (!relayReachable) throw new Error("relay down");
+            return {
+              client: makeConnectedProbeClient(180) as unknown as DaemonClient,
+              serverId: hostProfile.serverId,
+              hostname: hostProfile.label,
+            };
+          }
+          return {
+            client: makeConnectedProbeClient(20) as unknown as DaemonClient,
+            serverId: hostProfile.serverId,
+            hostname: hostProfile.label,
+          };
+        },
+      },
+    });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().activeConnectionId).toBe(route.id);
+
+    relayReachable = true;
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(relay.id);
+    expect(controller.getSnapshot().activeConnection?.type).toBe("relay");
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    await controller.stop();
+  });
+
+  it("re-probes remaining candidates immediately when the active routed fallback is removed", async () => {
+    useHostRuntimeClock();
+    const relay: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_target",
+    };
+    const route: HostConnection = {
+      id: "via:srv_origin",
+      type: "routed",
+      originServerId: "srv_origin",
+    };
+    let relayReachable = false;
+    const controller = new HostRuntimeController({
+      host: makeHost({ connections: [route, relay], preferredConnectionId: relay.id }),
+      deps: {
+        getClientId: async () => "cid_active_routed_pruned",
+        createClient: () => makeConnectedProbeClient(50) as unknown as DaemonClient,
+        connectToDaemon: async ({ host: hostProfile, connection }) => {
+          if (connection.type === "relay") {
+            if (!relayReachable) throw new Error("relay down");
+            return {
+              client: makeConnectedProbeClient(50) as unknown as DaemonClient,
+              serverId: hostProfile.serverId,
+              hostname: hostProfile.label,
+            };
+          }
+          return {
+            client: makeConnectedProbeClient(20) as unknown as DaemonClient,
+            serverId: hostProfile.serverId,
+            hostname: hostProfile.label,
+          };
+        },
+      },
+    });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().activeConnectionId).toBe(route.id);
+
+    relayReachable = true;
+    await controller.updateHost(
+      makeHost({ connections: [relay], preferredConnectionId: relay.id }),
+    );
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(relay.id);
+    expect(controller.getSnapshot().activeConnection?.type).toBe("relay");
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    await controller.stop();
+  });
+
   it("keeps active client generation stable during background probe cycles", async () => {
     useHostRuntimeClock();
     const host = makeHost({
@@ -3071,6 +3359,178 @@ describe("HostRuntimeStore", () => {
       }
     },
   );
+
+  it("keeps host discovery active on a direct host that also has a routed fallback candidate", async () => {
+    const clientA = makeConnectedProbeClient(5);
+    const clientB = makeConnectedProbeClient(5);
+    const clientC = makeConnectedProbeClient(5);
+    clientA.connectedHosts = true;
+    clientB.connectedHosts = true;
+    clientC.connectedHosts = true;
+    clientB.hostDirectory = Promise.resolve({
+      self: { serverId: "srv_b", label: "B" },
+      hosts: [
+        {
+          registrationId: "reg_a",
+          serverId: "srv_a",
+          label: "A",
+          source: { id: "user", key: "a" },
+          metadata: {},
+          enabled: true,
+          status: "online",
+          targetDescription: "a:6767",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+      ],
+    });
+    clientA.hostDirectory = Promise.resolve({
+      self: { serverId: "srv_a", label: "A" },
+      hosts: [
+        {
+          registrationId: "reg_c",
+          serverId: "srv_c",
+          label: "C",
+          source: { id: "user", key: "c" },
+          metadata: {},
+          enabled: true,
+          status: "online",
+          targetDescription: "c:6767",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+      ],
+    });
+    const clientsByServer: Record<string, FakeDaemonClient> = {
+      srv_a: clientA,
+      srv_b: clientB,
+      srv_c: clientC,
+    };
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({
+        "@paseo:e2e": "1",
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_a",
+            connections: [
+              { id: "direct:a:6767", type: "directTcp", endpoint: "a:6767" },
+              { id: "via:srv_b", type: "routed", originServerId: "srv_b" },
+            ],
+            preferredConnectionId: "direct:a:6767",
+          }),
+          makeHost({
+            serverId: "srv_b",
+            connections: [{ id: "direct:b:6767", type: "directTcp", endpoint: "b:6767" }],
+            preferredConnectionId: "direct:b:6767",
+          }),
+        ]),
+      }),
+      deps: {
+        getClientId: async () => "cid_mutual_discovery",
+        createClient: ({ host }) =>
+          (clientsByServer[host.serverId] ?? new FakeDaemonClient()) as unknown as DaemonClient,
+        connectToDaemon: async ({ host, connection }) => ({
+          client: (connection.type === "routed" && host.serverId !== "srv_c"
+            ? makeConnectedProbeClient(5)
+            : (clientsByServer[host.serverId] ??
+              makeConnectedProbeClient(5))) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label,
+        }),
+      },
+    });
+    try {
+      await store.boot();
+      await vi.waitFor(() =>
+        expect(store.getHosts()).toContainEqual(
+          expect.objectContaining({
+            serverId: "srv_c",
+            connections: [{ id: "via:srv_a", type: "routed", originServerId: "srv_a" }],
+          }),
+        ),
+      );
+      await waitForHostOnline(store, "srv_c");
+      // Direct host A observes its connected hosts despite having a routed fallback via B;
+      // routed-only host C still enforces the one-hop rule and does not observe hosts.
+      expect(clientA.observeHostsCalls).toBe(1);
+      expect(clientC.observeHostsCalls).toBe(0);
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
+  it("ignores disabled discovered hosts and prunes stale routed candidates on hosts.changed", async () => {
+    const origin = makeConnectedProbeClient(5);
+    origin.connectedHosts = true;
+    const makeEntry = (serverId: string, enabled: boolean) => ({
+      registrationId: `reg_${serverId}`,
+      serverId,
+      label: serverId,
+      source: { id: "user", key: serverId },
+      metadata: {},
+      enabled,
+      status: enabled ? ("online" as const) : ("disabled" as const),
+      targetDescription: `${serverId}:6767`,
+      lastOnlineAt: null,
+      nextRetryAt: null,
+      error: null,
+    });
+    origin.hostDirectory = Promise.resolve({
+      self: { serverId: "srv_a", label: "A" },
+      hosts: [makeEntry("srv_b", true), makeEntry("srv_c", true), makeEntry("srv_disabled", false)],
+    });
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        getClientId: async () => "cid_prune_routed",
+        createClient: ({ host }) =>
+          (host.serverId === "srv_a" ? origin : new FakeDaemonClient()) as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => ({
+          client: (host.serverId === "srv_a"
+            ? origin
+            : makeConnectedProbeClient(5)) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label,
+        }),
+      },
+    });
+    try {
+      const getHost = (serverId: string) =>
+        store.getHosts().find((host) => host.serverId === serverId);
+      await store.upsertDirectConnection({ serverId: "srv_b", endpoint: "b:6767", label: "B" });
+      await store.upsertDirectConnection({ serverId: "srv_a", endpoint: "a:6767", label: "A" });
+      await waitForHostOnline(store, "srv_a");
+
+      await vi.waitFor(() => {
+        expect(getHost("srv_b")?.connections).toEqual(
+          expect.arrayContaining([
+            { id: "direct:b:6767", type: "directTcp", endpoint: "b:6767", useTls: false },
+            { id: "via:srv_a", type: "routed", originServerId: "srv_a" },
+          ]),
+        );
+        expect(getHost("srv_c")?.connections).toEqual([
+          { id: "via:srv_a", type: "routed", originServerId: "srv_a" },
+        ]);
+      });
+      expect(getHost("srv_disabled")).toBeUndefined();
+
+      origin.emitHostsChanged({
+        self: { serverId: "srv_a", label: "A" },
+        hosts: [makeEntry("srv_b", false)],
+      });
+
+      await vi.waitFor(() => {
+        expect(getHost("srv_b")?.connections).toEqual([
+          { id: "direct:b:6767", type: "directTcp", endpoint: "b:6767", useTls: false },
+        ]);
+        expect(getHost("srv_c")).toBeUndefined();
+      });
+    } finally {
+      store.syncHosts([]);
+    }
+  });
 
   it.each(["active", "inactive", "background"] as const)(
     "keeps reconnect enabled through inactive/background and resumes immediately (mounted %s)",
