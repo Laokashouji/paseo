@@ -1,5 +1,8 @@
 import { MarkdownRenderer } from "@/components/markdown/renderer";
-import { renderInteractiveToolCard } from "@/interactive-cards/live-card";
+import {
+  extractToolCallDetailOutput,
+  renderInteractiveToolCard,
+} from "@/interactive-cards/live-card";
 import { useAgentInteractiveCardsSync } from "@/interactive-cards/store";
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import {
@@ -954,9 +957,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             workspaceRoot,
             onOpenFilePath: handleToolCallOpenFile,
             toolName: data.name,
+            toolMetadata: data.metadata,
             toolStatus: data.status,
             toolInput: data.detail.type === "unknown" ? data.detail.input : null,
-            toolOutput: data.detail.type === "unknown" ? data.detail.output : null,
+            toolOutput: extractToolCallDetailOutput(data.detail),
             error: data.error,
             renderMarkdown: renderLiveCardMarkdown,
           });

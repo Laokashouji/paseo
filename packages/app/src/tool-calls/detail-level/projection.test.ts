@@ -16,6 +16,7 @@ function toolCall(
   options: {
     name?: string;
     status?: "running" | "completed" | "failed" | "canceled";
+    metadata?: Record<string, unknown>;
   } = {},
 ): ToolCallItem {
   return {
@@ -31,6 +32,7 @@ function toolCall(
         status: options.status ?? "completed",
         error: options.status === "failed" ? "boom" : null,
         detail,
+        ...(options.metadata ? { metadata: options.metadata } : {}),
       },
     },
   };
@@ -571,4 +573,30 @@ it("shows one thought as itself until another groupable item arrives", () => {
   });
   expect(grouped.tail.map((item) => item.id)).toEqual([thought.id]);
   expect(grouped.groupsByHostId.get(thought.id)?.run.calls).toHaveLength(2);
+});
+
+it("keeps Antigravity and generic ACP view_show tool calls ungrouped in overview mode", () => {
+  const before = toolCall("1", { type: "shell", command: "one" });
+  const antigravityCard = toolCall(
+    "2",
+    { type: "unknown", input: null, output: "Created live card view_604c70eaf824 (version 1)." },
+    { name: "paseo.view_show" },
+  );
+  const genericAcpCard = toolCall(
+    "3",
+    {
+      type: "plain_text",
+      label: "Mcp paseo view show",
+      text: "Created live card view_604c70eaf824 (version 1).",
+    },
+    { name: "other", metadata: { title: "Mcp paseo view show" } },
+  );
+  const after = toolCall("4", { type: "shell", command: "two" });
+
+  const projected = project({
+    level: "overview",
+    tail: [before, antigravityCard, genericAcpCard, after],
+  });
+  expect(projected.tail.map((item) => item.id)).toEqual(["1", "2", "3", "4"]);
+  expect(projected.groupsByHostId.size).toBe(0);
 });

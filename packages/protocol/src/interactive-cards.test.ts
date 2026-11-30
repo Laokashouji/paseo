@@ -7,6 +7,8 @@ import {
   INTERACTIVE_CARD_MAX_BYTES,
   isAllowedCardUrl,
   isInteractiveCardToolName,
+  parseInteractiveCardToolOutput,
+  resolveInteractiveCardToolKind,
   sha256HexSync,
   validateInteractiveCardView,
 } from "./interactive-cards.js";
@@ -198,11 +200,104 @@ describe("interactive-cards protocol", () => {
     ).toBe(true);
   });
 
-  it("recognizes bare and MCP-prefixed interactive card tool names", () => {
+  it("recognizes bare, MCP-prefixed, Antigravity, OpenCode, and ACP interactive card tool names without false positives", () => {
     expect(isInteractiveCardToolName("view_show")).toBe("view_show");
     expect(isInteractiveCardToolName("mcp__paseo__view_update")).toBe("view_update");
     expect(isInteractiveCardToolName("paseo:view_get")).toBe("view_get");
+    expect(isInteractiveCardToolName("paseo.view_show")).toBe("view_show");
+    expect(isInteractiveCardToolName("paseo/view_update")).toBe("view_update");
+    expect(isInteractiveCardToolName("mcp_paseo_view_show")).toBe("view_show");
+    expect(isInteractiveCardToolName("paseo_view_get")).toBe("view_get");
+    expect(isInteractiveCardToolName("Mcp paseo view show")).toBe("view_show");
+    expect(isInteractiveCardToolName("Mcp paseo view update")).toBe("view_update");
+    expect(isInteractiveCardToolName("Mcp paseo view get")).toBe("view_get");
+    expect(isInteractiveCardToolName("Show interactive live card")).toBe("view_show");
+    expect(isInteractiveCardToolName("Update interactive live card")).toBe("view_update");
+    expect(isInteractiveCardToolName("Get interactive live card")).toBe("view_get");
+
+    expect(
+      resolveInteractiveCardToolKind({
+        name: "other",
+        metadata: { title: "Mcp paseo view show" },
+      }),
+    ).toBe("view_show");
+    expect(
+      resolveInteractiveCardToolKind({
+        name: "paseo.view_update",
+        metadata: { title: "Update card" },
+      }),
+    ).toBe("view_update");
+    expect(
+      resolveInteractiveCardToolKind({
+        name: "execute",
+        metadata: { title: "Run view update" },
+      }),
+    ).toBeNull();
+    expect(
+      resolveInteractiveCardToolKind({
+        name: "other",
+        metadata: { title: "Run view update" },
+      }),
+    ).toBeNull();
+    expect(resolveInteractiveCardToolKind({ name: "other" })).toBeNull();
+
+    expect(isInteractiveCardToolName("preview_show")).toBeNull();
+    expect(isInteractiveCardToolName("overview_get")).toBeNull();
+    expect(isInteractiveCardToolName("custom_view_get")).toBeNull();
+    expect(isInteractiveCardToolName("diff_view_show")).toBeNull();
+    expect(isInteractiveCardToolName("view_show_extra")).toBeNull();
     expect(isInteractiveCardToolName("other_tool")).toBeNull();
+  });
+
+  it("parses interactive card outputs across structured, plain-text, nested, and error shapes", () => {
+    expect(
+      parseInteractiveCardToolOutput({
+        structuredContent: { ok: true, id: "view_aabbccddeeff", version: 2 },
+      }),
+    ).toEqual({ cardId: "view_aabbccddeeff", version: 2, isError: false });
+
+    expect(
+      parseInteractiveCardToolOutput("Created live card view_604c70eaf824 (version 3)."),
+    ).toEqual({ cardId: "view_604c70eaf824", version: 3, isError: false });
+
+    expect(
+      parseInteractiveCardToolOutput({
+        output: { ok: true, id: "view_0123456789ab", version: 4 },
+      }),
+    ).toEqual({ cardId: "view_0123456789ab", version: 4, isError: false });
+
+    expect(
+      parseInteractiveCardToolOutput({
+        result: [{ type: "text", text: "Updated live card view_604c70eaf824 to version 5." }],
+      }),
+    ).toEqual({ cardId: "view_604c70eaf824", version: 5, isError: false });
+
+    expect(
+      parseInteractiveCardToolOutput('{"ok":true,"id":"view_112233445566","version":6}'),
+    ).toEqual({ cardId: "view_112233445566", version: 6, isError: false });
+
+    expect(
+      parseInteractiveCardToolOutput({
+        details: { ok: true, id: "view_fedcba987654", version: 1 },
+      }),
+    ).toEqual({ cardId: "view_fedcba987654", version: 1, isError: false });
+
+    expect(
+      parseInteractiveCardToolOutput({
+        isError: true,
+        structuredContent: { error: "conflict" },
+      }),
+    ).toEqual({ cardId: null, version: null, isError: true });
+
+    expect(
+      parseInteractiveCardToolOutput("view_update failed (conflict):\n- version mismatch"),
+    ).toEqual({ cardId: null, version: null, isError: true });
+
+    expect(parseInteractiveCardToolOutput("view_get failed (not_found): missing")).toEqual({
+      cardId: null,
+      version: null,
+      isError: true,
+    });
   });
 
   it("parses interactive card RPCs and events in root session message unions", () => {

@@ -81,6 +81,6 @@ function mapMcpCall(
   return {
     ...call,
     name: server ? `${server}.${qualifiedName.slice(server.length + 1)}` : wireName,
-    detail: { type: "unknown", input, output: call.output },
+    detail: { type: "unknown", input, output: call.output ?? call.content ?? null },
   };
 }

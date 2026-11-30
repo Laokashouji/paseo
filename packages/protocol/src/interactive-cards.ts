@@ -29,6 +29,12 @@ export const INTERACTIVE_CARD_TOOL_NAMES = {
   get: "view_get",
 } as const;
 
+export const INTERACTIVE_CARD_ERROR_PREFIXES = {
+  show: "view_show validation failed:",
+  update: "view_update failed (",
+  get: "view_get failed (",
+} as const;
+
 export type InteractiveCardToolKind = "view_show" | "view_update" | "view_get";
 
 // ============================================================================
@@ -697,30 +703,241 @@ export function computeInlineCardKey(messageText: string, blockIndex: number): s
   return `inline:${hash}/${blockIndex}`;
 }
 
+const LIVE_CARD_KEY_SOURCE = "view_[a-f0-9]{8,32}";
+const LIVE_CARD_KEY_RE = new RegExp(`^${LIVE_CARD_KEY_SOURCE}$`);
+const LIVE_CARD_KEY_IN_TEXT_RE = new RegExp(`\\b(${LIVE_CARD_KEY_SOURCE})\\b`);
+const LIVE_CARD_VERSION_IN_TEXT_RE = /(?:to version |\(version |\(v)(\d+)/i;
+
+const QUALIFIED_CARD_TOOL_RE = /(?:^|__|[:./])view_(show|update|get)$/;
+const PASEO_UNDERSCORE_CARD_TOOL_RE = /^(?:mcp_)?paseo_view_(show|update|get)$/;
+const PASEO_SPACE_CARD_TOOL_RE = /^(?:mcp\s+)?paseo\s+view\s+(show|update|get)$/;
+const GENERIC_ACP_TOOL_NAMES = new Set(["", "other", "tool", "mcp"]);
+
+const MCP_CARD_TOOL_TITLE_TO_KIND: Readonly<Record<string, InteractiveCardToolKind>> = {
+  "show interactive live card": "view_show",
+  "update interactive live card": "view_update",
+  "get interactive live card": "view_get",
+};
+
+export interface InteractiveCardToolInput {
+  name: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ParsedInteractiveCardToolOutput {
+  cardId: string | null;
+  version: number | null;
+  isError: boolean;
+}
+
 export function isLiveCardKey(cardKey: string): boolean {
-  return /^view_[a-f0-9]{8,32}$/.test(cardKey);
+  return LIVE_CARD_KEY_RE.test(cardKey);
 }
 
 export function isInlineCardKey(cardKey: string): boolean {
   return /^inline:[a-f0-9]{16}\/[0-2]$/.test(cardKey);
 }
 
+function actionSuffixToCardToolKind(action: string | undefined): InteractiveCardToolKind | null {
+  switch (action) {
+    case "show":
+      return "view_show";
+    case "update":
+      return "view_update";
+    case "get":
+      return "view_get";
+    default:
+      return null;
+  }
+}
+
 export function isInteractiveCardToolName(toolName: string): InteractiveCardToolKind | null {
   const lower = toolName.trim().toLowerCase();
-  if (lower === "view_show" || lower.endsWith("__view_show") || lower.endsWith(":view_show")) {
-    return "view_show";
+  if (!lower) {
+    return null;
   }
-  if (
-    lower === "view_update" ||
-    lower.endsWith("__view_update") ||
-    lower.endsWith(":view_update")
-  ) {
-    return "view_update";
+  const titleMatch = MCP_CARD_TOOL_TITLE_TO_KIND[lower];
+  if (titleMatch) {
+    return titleMatch;
   }
-  if (lower === "view_get" || lower.endsWith("__view_get") || lower.endsWith(":view_get")) {
-    return "view_get";
+  const match =
+    QUALIFIED_CARD_TOOL_RE.exec(lower) ??
+    PASEO_UNDERSCORE_CARD_TOOL_RE.exec(lower) ??
+    PASEO_SPACE_CARD_TOOL_RE.exec(lower);
+  return actionSuffixToCardToolKind(match?.[1]);
+}
+
+export function resolveInteractiveCardToolKind(
+  input: InteractiveCardToolInput,
+): InteractiveCardToolKind | null {
+  const fromName = isInteractiveCardToolName(input.name);
+  if (fromName) {
+    return fromName;
+  }
+  if (!GENERIC_ACP_TOOL_NAMES.has(input.name.trim().toLowerCase())) {
+    return null;
+  }
+  const title = input.metadata?.title;
+  return typeof title === "string" ? isInteractiveCardToolName(title) : null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function tryParseJsonObject(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return isPlainRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractTextFromContentArray(items: readonly unknown[]): string | null {
+  const parts: string[] = [];
+  for (const entry of items) {
+    if (!isPlainRecord(entry)) {
+      continue;
+    }
+    if (typeof entry.text === "string") {
+      parts.push(entry.text);
+    } else if (isPlainRecord(entry.content) && typeof entry.content.text === "string") {
+      parts.push(entry.content.text);
+    }
+  }
+  return parts.length > 0 ? parts.join("\n") : null;
+}
+
+function extractTextFromToolOutput(value: unknown, depth = 0): string | null {
+  if (depth > 3 || value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return extractTextFromContentArray(value);
+  }
+  if (!isPlainRecord(value)) {
+    return null;
+  }
+  if (typeof value.text === "string") {
+    return value.text;
+  }
+  if (typeof value.content === "string") {
+    return value.content;
+  }
+  if (Array.isArray(value.content)) {
+    return extractTextFromContentArray(value.content);
+  }
+  if ("output" in value) {
+    const nested = extractTextFromToolOutput(value.output, depth + 1);
+    if (nested !== null) {
+      return nested;
+    }
+  }
+  if ("result" in value) {
+    return extractTextFromToolOutput(value.result, depth + 1);
   }
   return null;
+}
+
+function unwrapStructuredToolOutput(value: unknown, depth = 0): Record<string, unknown> | null {
+  if (depth > 3 || value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === "string") {
+    return tryParseJsonObject(value);
+  }
+  if (!isPlainRecord(value)) {
+    return null;
+  }
+  if (isPlainRecord(value.structuredContent)) {
+    return value.structuredContent;
+  }
+  if (isPlainRecord(value.details)) {
+    return value.details;
+  }
+  if ("output" in value) {
+    const nested = unwrapStructuredToolOutput(value.output, depth + 1);
+    if (nested) {
+      return nested;
+    }
+  }
+  if ("result" in value) {
+    const nested = unwrapStructuredToolOutput(value.result, depth + 1);
+    if (nested) {
+      return nested;
+    }
+  }
+  return value;
+}
+
+function hasErrorPrefix(text: string | null): boolean {
+  if (!text) {
+    return false;
+  }
+  const trimmed = text.trimStart();
+  return (
+    trimmed.startsWith(INTERACTIVE_CARD_ERROR_PREFIXES.show) ||
+    trimmed.startsWith(INTERACTIVE_CARD_ERROR_PREFIXES.update) ||
+    trimmed.startsWith(INTERACTIVE_CARD_ERROR_PREFIXES.get)
+  );
+}
+
+function hasErrorFlag(value: unknown, depth = 0): boolean {
+  if (depth > 3 || !isPlainRecord(value)) {
+    return false;
+  }
+  if (value.isError === true || value.ok === false) {
+    return true;
+  }
+  return (
+    hasErrorFlag(value.structuredContent, depth + 1) ||
+    hasErrorFlag(value.details, depth + 1) ||
+    hasErrorFlag(value.output, depth + 1) ||
+    hasErrorFlag(value.result, depth + 1)
+  );
+}
+
+export function parseInteractiveCardToolOutput(
+  toolOutput: unknown,
+): ParsedInteractiveCardToolOutput {
+  const text = extractTextFromToolOutput(toolOutput);
+  const structured =
+    unwrapStructuredToolOutput(toolOutput) ?? (text ? tryParseJsonObject(text) : null);
+
+  const isError =
+    hasErrorFlag(toolOutput) ||
+    (structured !== null && hasErrorFlag(structured)) ||
+    hasErrorPrefix(text);
+
+  let cardId: string | null = null;
+  if (structured && typeof structured.id === "string" && structured.id.length > 0) {
+    cardId = structured.id;
+  } else if (text) {
+    cardId = LIVE_CARD_KEY_IN_TEXT_RE.exec(text)?.[1] ?? null;
+  }
+
+  let version: number | null = null;
+  if (structured && typeof structured.version === "number" && structured.version > 0) {
+    version = structured.version;
+  } else if (text) {
+    const rawVersion = LIVE_CARD_VERSION_IN_TEXT_RE.exec(text)?.[1];
+    if (rawVersion) {
+      const parsed = Number.parseInt(rawVersion, 10);
+      if (Number.isSafeInteger(parsed) && parsed > 0) {
+        version = parsed;
+      }
+    }
+  }
+
+  return { cardId, version, isError };
 }
 
 // ============================================================================

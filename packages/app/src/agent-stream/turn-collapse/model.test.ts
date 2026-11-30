@@ -301,4 +301,37 @@ describe("collapseTurns", () => {
 
     expect(result.summaryRowsByHostId.get("u1")?.tools).toMatchObject({ commandCount: 3 });
   });
+
+  it("keeps live view_show cards visible when a completed turn collapses", () => {
+    const liveCard: ToolCallItem = {
+      kind: "tool_call",
+      id: "card-1",
+      timestamp: at,
+      payload: {
+        source: "agent",
+        data: {
+          provider: "antigravity",
+          callId: "card-1",
+          name: "paseo.view_show",
+          status: "completed",
+          error: null,
+          detail: {
+            type: "unknown",
+            input: { view: {} },
+            output: "Created live card view_604c70eaf824 (version 1).",
+          },
+        },
+      },
+    };
+
+    const withOtherWork = collapse([user("u1"), shell("c1"), liveCard, reply("r1")]);
+    expect(ids(withOtherWork.tail)).toEqual(["u1", "turn-summary:u1", "card-1", "r1"]);
+    expect(withOtherWork.summaryRowsByHostId.get("u1")?.tools).toMatchObject({ commandCount: 1 });
+    expect(withOtherWork.hostIdByHiddenRowId.has("card-1")).toBe(false);
+
+    // A turn that only showed a live card and replied should not create an empty summary row.
+    const cardOnly = collapse([user("u2"), liveCard, reply("r2")]);
+    expect(ids(cardOnly.tail)).toEqual(["u2", "card-1", "r2"]);
+    expect(cardOnly.summaryRowsByHostId.size).toBe(0);
+  });
 });
