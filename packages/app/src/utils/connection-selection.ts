@@ -10,6 +10,11 @@ export type ConnectionProbeState =
   | { status: "unavailable"; latencyMs: null }
   | { status: "available"; latencyMs: number };
 
+export interface AvailableConnectionSample {
+  connectionId: string;
+  latencyMs: number;
+}
+
 export interface SelectBestConnectionInput {
   candidates: ConnectionCandidate[];
   probeByConnectionId: Map<string, ConnectionProbeState>;
@@ -23,28 +28,51 @@ function getAvailableLatency(input: {
   return probe?.status === "available" ? probe.latencyMs : null;
 }
 
+export function findFastestAvailableConnection(
+  input: SelectBestConnectionInput,
+): AvailableConnectionSample | null {
+  let fastest: AvailableConnectionSample | null = null;
+
+  for (const candidate of input.candidates) {
+    const latencyMs = getAvailableLatency({
+      connectionId: candidate.connectionId,
+      probeByConnectionId: input.probeByConnectionId,
+    });
+    if (latencyMs === null) {
+      continue;
+    }
+    if (fastest === null || latencyMs < fastest.latencyMs) {
+      fastest = { connectionId: candidate.connectionId, latencyMs };
+    }
+  }
+
+  return fastest;
+}
+
 export function selectBestConnection(input: SelectBestConnectionInput): string | null {
   const { candidates, probeByConnectionId } = input;
   if (candidates.length === 0) {
     return null;
   }
 
-  let bestConnectionId: string | null = null;
-  let bestLatency: number | null = null;
-
-  for (const candidate of candidates) {
-    const latencyMs = getAvailableLatency({
-      connectionId: candidate.connectionId,
-      probeByConnectionId,
-    });
-    if (latencyMs === null) {
-      continue;
-    }
-    if (bestLatency === null || latencyMs < bestLatency) {
-      bestConnectionId = candidate.connectionId;
-      bestLatency = latencyMs;
-    }
+  // Routed candidates add an intermediate hop; only fall back to them when no direct or
+  // single-hop relay candidate is available.
+  const nonRoutedCandidates = candidates.filter(
+    (candidate) => candidate.connection.type !== "routed",
+  );
+  const bestNonRouted = findFastestAvailableConnection({
+    candidates: nonRoutedCandidates,
+    probeByConnectionId,
+  });
+  if (bestNonRouted !== null) {
+    return bestNonRouted.connectionId;
   }
 
-  return bestConnectionId;
+  const routedCandidates = candidates.filter((candidate) => candidate.connection.type === "routed");
+  return (
+    findFastestAvailableConnection({
+      candidates: routedCandidates,
+      probeByConnectionId,
+    })?.connectionId ?? null
+  );
 }
