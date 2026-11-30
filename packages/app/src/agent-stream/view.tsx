@@ -1,5 +1,8 @@
 import { MarkdownRenderer } from "@/components/markdown/renderer";
-import { renderInteractiveToolCard } from "@/interactive-cards/live-card";
+import {
+  extractToolCallDetailOutput,
+  renderInteractiveToolCard,
+} from "@/interactive-cards/live-card";
 import { useAgentInteractiveCardsSync } from "@/interactive-cards/store";
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import {
@@ -946,13 +949,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             );
           }
 
-          let toolOutput: unknown = null;
-          if (data.detail.type === "unknown") {
-            toolOutput = data.detail.output;
-          } else if (data.detail.type === "plain_text") {
-            toolOutput = data.detail.text;
-          }
-
           const interactiveLiveCard = renderInteractiveToolCard({
             serverId: resolvedServerId,
             agentId,
@@ -964,7 +960,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             toolMetadata: data.metadata,
             toolStatus: data.status,
             toolInput: data.detail.type === "unknown" ? data.detail.input : null,
-            toolOutput,
+            toolOutput: extractToolCallDetailOutput(data.detail),
             error: data.error,
             renderMarkdown: renderLiveCardMarkdown,
           });

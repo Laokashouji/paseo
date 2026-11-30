@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { INTERACTIVE_CARD_TOOL_NAMES } from "@getpaseo/protocol/interactive-cards";
+import {
+  INTERACTIVE_CARD_ERROR_PREFIXES,
+  INTERACTIVE_CARD_TOOL_NAMES,
+} from "@getpaseo/protocol/interactive-cards";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import type { AgentManager } from "../agent/agent-manager.js";
 import { isPaseoToolEnabled } from "../agent/paseo-tool-policy.js";
@@ -90,7 +93,7 @@ export function registerInteractiveCardTools(options: RegisterInteractiveCardToo
           view: input.view,
         });
         if (!result.ok) {
-          const text = `view_show validation failed:\n${result.errors.map((e) => `- ${e}`).join("\n")}`;
+          const text = `${INTERACTIVE_CARD_ERROR_PREFIXES.show}\n${result.errors.map((e) => `- ${e}`).join("\n")}`;
           return {
             isError: true,
             content: [{ type: "text", text }],
@@ -131,7 +134,7 @@ export function registerInteractiveCardTools(options: RegisterInteractiveCardToo
           expectedVersion: input.version,
         });
         if (!result.ok) {
-          const text = `view_update failed (${result.code}):\n${result.errors.map((e) => `- ${e}`).join("\n")}`;
+          const text = `${INTERACTIVE_CARD_ERROR_PREFIXES.update}${result.code}):\n${result.errors.map((e) => `- ${e}`).join("\n")}`;
           return {
             isError: true,
             content: [{ type: "text", text }],
@@ -179,7 +182,12 @@ export function registerInteractiveCardTools(options: RegisterInteractiveCardToo
         if (!result.ok) {
           return {
             isError: true,
-            content: [{ type: "text", text: `view_get failed (${result.code}): ${result.error}` }],
+            content: [
+              {
+                type: "text",
+                text: `${INTERACTIVE_CARD_ERROR_PREFIXES.get}${result.code}): ${result.error}`,
+              },
+            ],
             structuredContent: ensureValidJson({
               ok: false,
               code: result.code,

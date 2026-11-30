@@ -92,10 +92,11 @@ def:
 
     - title: "8. Antigravity MCP 工具预算适配"
       description: |
-        针对 `agy` CLI 1.5.20 对所有 ACP 注入 MCP 工具施加约 40 KiB 全局 Eager 声明预算并在超限时从大到小静默丢弃工具的问题，仅对 Antigravity 调用方（含原生、衍生 Provider 与 `antigravity-client`）在 `tools/list` 启用 32 KiB 预算压缩，非 Antigravity 零侵入。
+        针对 `agy` CLI 1.5.20 对所有 ACP 注入 MCP 工具施加约 40 KiB 全局 Eager 声明预算并在超限时从大到小静默丢弃工具的问题，仅对 Antigravity 调用方（含原生、衍生 Provider 与 `antigravity-client`）在 `tools/list` 启用 32 KiB 预算压缩，非 Antigravity 零侵入；同步保留 MCP 文本 `content` 输出以兼容实时交互卡片。
       globs:
         - "packages/server/src/server/agent/antigravity-mcp-compaction*"
         - "packages/server/src/server/agent/mcp-server*"
+        - "plugins/antigravity-provider/**"
 
     - title: "9. 协议 AOT 分片、主链路接入点与多语种文案"
       description: |
