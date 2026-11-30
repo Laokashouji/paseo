@@ -1,0 +1,142 @@
+title: "Paseo Fork Diff — Laokashouji/paseo vs getpaseo/paseo"
+logo: "logo.png"
+footer: |
+  [Laokashouji/paseo](https://github.com/Laokashouji/paseo) 相对上游 [getpaseo/paseo](https://github.com/getpaseo/paseo) 的差异总览 &middot; 由 [Forkdiff](https://github.com/protolambda/forkdiff) 自动生成
+base:
+  name: getpaseo/paseo
+  url: https://github.com/getpaseo/paseo
+  ref: refs/remotes/upstream/main
+fork:
+  name: Laokashouji/paseo
+  url: https://github.com/Laokashouji/paseo
+  ref: refs/heads/fork
+def:
+  title: "Paseo 个人 Fork 差异地图"
+  description: |
+    本页面展示个人 Fork（[`Laokashouji/paseo`](https://github.com/Laokashouji/paseo)）相对最近一次上游合并基点（[`getpaseo/paseo`](https://github.com/getpaseo/paseo)）的全部代码差异。
+
+    - **低侵入原则**：绝大多数个人增强能力位于独立目录或插件，尽量减少修改上游核心文件以降低跨 minor 同步冲突。
+    - **基线对比**：构建脚本默认自动计算 `git merge-base upstream/main fork` 作为对比基点，因此此处仅包含 Fork 净改动，不会混入上游新提交。
+  sub:
+    - title: "1. 对话交互式声明式卡片（Interactive Cards）"
+      description: |
+        支持正文围栏（` ```paseo-view `）与 MCP 活卡片（`view_show` / `view_update` / `view_get`）双轨渲染，内置 22 类声明式组件、原生 SVG 图表、可排序表格、多页下钻与服务端持久化乐观锁。
+      globs:
+        - "packages/protocol/src/interactive-cards*"
+        - "packages/server/src/server/interactive-cards/**"
+        - "packages/app/src/interactive-cards/**"
+        - "packages/app/src/i18n/resources/interactive-cards.ts"
+
+    - title: "2. /branch 原生无损分叉与 /btw 旁路提问"
+      description: |
+        覆盖 Claude / Codex / OpenCode / Pi / OMP 的原生会话分叉、分支轨道切换 UI，以及不污染主会话上下文的 `/btw` 旁路提问与引用胶囊。
+      globs:
+        - "packages/app/src/branches/**"
+        - "packages/app/src/side-questions/**"
+        - "packages/app/src/attachments/side-question-quote*"
+        - "packages/app/src/attachments/attachment-pill-content*"
+        - "packages/app/src/attachments/types.ts"
+        - "packages/app/src/components/assistant-fork-menu.tsx"
+        - "packages/app/src/hooks/use-fork-agent.ts"
+        - "packages/app/src/client-slash-commands/**"
+        - "packages/server/src/server/agent/native-fork*"
+        - "packages/server/src/server/agent/providers/**"
+        - "packages/server/src/server/agent/timeline-prompt-index*"
+
+    - title: "3. 多条引用回复与桌面端划词评论"
+      description: |
+        支持在用户与助手消息上积累多条引用回复栈、桌面/Web 端正文划词弹出悬浮评论条，并在气泡中以结构化引用块展示（覆盖 9 语种文案）。
+      globs:
+        - "packages/app/src/chat-quotes/**"
+        - "packages/app/src/i18n/resources/chat-quotes-locales.ts"
+        - "packages/app/e2e/browser/chat-quotes-and-comments.spec.ts"
+
+    - title: "4. 桌面端 CodeMirror Markdown 输入框"
+      description: |
+        在 Web / Electron 桌面端引入基于 CodeMirror 的 Markdown 实时语法预览输入框（兼容中文 IME 组合期），并增强自动补全、粘贴文本与草稿存储。
+      globs:
+        - "packages/app/src/composer/**"
+        - "packages/app/src/components/ui/autocomplete.tsx"
+        - "packages/app/src/components/ui/text-input/types.ts"
+        - "packages/app/src/hooks/use-agent-autocomplete.ts"
+        - "packages/app/src/stores/draft-store/state.ts"
+        - "packages/app/src/stores/workspace-draft-submission-store.ts"
+
+    - title: "5. 侧边栏导航区高度调节与溢出菜单"
+      description: |
+        支持拖拽调节左侧边栏顶部导航区高度、独立滚动以及窄高度下自动将超出项收敛至溢出菜单。
+      globs:
+        - "packages/app/src/components/left-sidebar.tsx"
+        - "packages/app/src/components/sidebar/**"
+        - "packages/app/src/stores/sidebar-nav-layout-store*"
+
+    - title: "6. 底部一键归档内置插件（session-archive）"
+      description: |
+        内置 `session-archive` 插件，在对话底栏提供一键触发归档清理的入口与服务端管理器，协助 Agent 安全收尾后自动归档会话。
+      globs:
+        - "plugins/session-archive/**"
+        - "packages/app/src/session-archive/**"
+        - "packages/app/src/plugins/session-archive.test.ts"
+        - "packages/server/src/server/plugins/builtin/**"
+
+    - title: "7. 跨端 Markdown 表格 <br> 换行与渲染增强"
+      description: |
+        修复 GFM 表格单元格内 `<br>` 与块级 HTML 导致的裂行/断表错乱，在 Web / iOS / Android 渲染器保留真正换行与选区复制兼容，并同步增强 Mermaid 围栏与代码高亮解析。
+      globs:
+        - "packages/react-native-enriched-markdown/**"
+        - "packages/app/src/components/markdown/**"
+        - "packages/app/src/components/user-message/**"
+        - "packages/app/src/assistant-selection-copy/**"
+        - "packages/highlight/**"
+        - "docs/markdown-renderer.md"
+
+    - title: "8. Antigravity MCP 工具预算适配"
+      description: |
+        针对 `agy` CLI 1.5.20 对所有 ACP 注入 MCP 工具施加约 40 KiB 全局 Eager 声明预算并在超限时从大到小静默丢弃工具的问题，仅对 Antigravity 调用方（含原生、衍生 Provider 与 `antigravity-client`）在 `tools/list` 启用 32 KiB 预算压缩，非 Antigravity 零侵入。
+      globs:
+        - "packages/server/src/server/agent/antigravity-mcp-compaction*"
+        - "packages/server/src/server/agent/mcp-server*"
+
+    - title: "9. 协议 AOT 分片、主链路接入点与多语种文案"
+      description: |
+        将协议出站 AOT 校验器按体积分片以彻底避免 Metro 打包 OOM，并在 Protocol / Client / Server / App 核心主链路与 9 语种词典中挂载上述各模块扩展点。
+      globs:
+        - "packages/protocol/**"
+        - "packages/client/**"
+        - "packages/plugin/**"
+        - "packages/server/src/server/agent/agent-manager.ts"
+        - "packages/server/src/server/agent/agent-sdk-types.ts"
+        - "packages/server/src/server/agent/provider-registry.ts"
+        - "packages/server/src/server/agent/tools/paseo-tools.ts"
+        - "packages/server/src/server/authorization/operation-permissions.ts"
+        - "packages/server/src/server/bootstrap.ts"
+        - "packages/server/src/server/session.ts"
+        - "packages/server/src/server/websocket-server.ts"
+        - "packages/server/src/server/daemon-e2e/terminal-worker-lifecycle.e2e.test.ts"
+        - "packages/app/src/agent-stream/**"
+        - "packages/app/src/components/message.tsx"
+        - "packages/app/src/hooks/use-settings/**"
+        - "packages/app/src/i18n/resources/**"
+        - "packages/app/src/panels/**"
+        - "packages/app/src/plugins/**"
+        - "packages/app/src/runtime/replica-cache/index.ts"
+        - "packages/app/src/screens/**"
+        - "packages/app/src/tool-calls/**"
+        - "packages/app/test-stubs/**"
+
+    - title: "10. Fork 自更新、双源更新日志、发版与上游同步工程化"
+      description: |
+        包含 Fork 专属版本体系（`X.Y.50x`）、Linux Daemon 自更新、应用内双源更新日志混排、macOS 公证与 iOS TestFlight 发版流水线、上游 minor 自动巡检合并及本 Fork Diff 展示页基础设施。
+      globs:
+        - "FORK.md"
+        - "FORK_CHANGELOG.md"
+        - "fork.yaml"
+        - ".github/workflows/fork-*.yml"
+        - ".github/workflows/upstream-minor-merge.yml"
+        - "scripts/fork/**"
+        - "packages/server/src/server/session/daemon/**"
+        - "packages/server/scripts/**"
+        - "packages/app/src/changelog/**"
+
+ignore:
+  - ".artifacts/diff-subscription/**"

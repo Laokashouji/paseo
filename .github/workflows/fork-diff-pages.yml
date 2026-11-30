@@ -1,0 +1,85 @@
+name: Fork Diff Pages
+
+on:
+  push:
+    branches:
+      - fork
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream branch or tag on getpaseo/paseo to compute merge-base against"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: fork-diff-pages
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_URL: https://github.com/getpaseo/paseo.git
+  FORKDIFF_MODULE: github.com/protolambda/forkdiff@2f86c6bc60d8d963ec23d4f959fda8cdfff82c1e
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream baseline
+        env:
+          UPSTREAM_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.upstream_ref || 'main' }}
+        run: |
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream "$UPSTREAM_REF:refs/remotes/upstream/target"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+
+      - name: Install protolambda/forkdiff
+        run: |
+          go install "$FORKDIFF_MODULE"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build Fork Diff HTML report
+        run: |
+          node scripts/fork/forkdiff.mjs \
+            --out _site/index.html \
+            --upstream-ref refs/remotes/upstream/target \
+            --fork-ref HEAD
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
