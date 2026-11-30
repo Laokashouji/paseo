@@ -3,11 +3,19 @@ import type {
   CallToolResult,
   ServerContext,
   StandardSchemaWithJSON,
+  Tool,
 } from "@modelcontextprotocol/server";
 
-import { addModelVisibleStructuredContent } from "./tools/paseo-tool-serialization.js";
+import {
+  ANTIGRAVITY_MCP_CLIENT_NAME,
+  compactToolsForAntigravity,
+} from "./antigravity-mcp-compaction.js";
+import {
+  addModelVisibleStructuredContent,
+  serializePaseoToolInputParameters,
+} from "./tools/paseo-tool-serialization.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./tools/paseo-tools.js";
-import type { PaseoToolResult } from "./tools/types.js";
+import type { PaseoToolDefinition, PaseoToolResult } from "./tools/types.js";
 
 export type AgentMcpServerOptions = PaseoToolHostDependencies;
 
@@ -27,6 +35,34 @@ function toMcpToolResult(result: PaseoToolResult): CallToolResult {
   };
 }
 
+function toWireInputSchema(tool: PaseoToolDefinition): Tool["inputSchema"] {
+  const serialized = serializePaseoToolInputParameters(tool);
+  if (serialized.type !== "object") {
+    return { type: "object", properties: {} };
+  }
+  return {
+    ...serialized,
+    type: "object",
+  };
+}
+
+function toWireTool(tool: PaseoToolDefinition): Tool {
+  const inputSchema = toWireInputSchema(tool);
+  if (tool.title !== undefined) {
+    return {
+      name: tool.name,
+      title: tool.title,
+      description: tool.description,
+      inputSchema,
+    };
+  }
+  return {
+    name: tool.name,
+    description: tool.description,
+    inputSchema,
+  };
+}
+
 export async function createAgentMcpServer(options: AgentMcpServerOptions): Promise<McpServer> {
   const catalog = await createPaseoToolCatalog(options);
   const server = new McpServer({
@@ -34,7 +70,16 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
     version: "2.0.0",
   });
 
+  let callerProviderAdapter: string | undefined;
+  if (options.callerAgentId) {
+    callerProviderAdapter = options.agentManager.getAgentProviderAdapter(options.callerAgentId);
+  }
+  const shouldInterceptListTools =
+    callerProviderAdapter === "antigravity" || options.callerAgentId === undefined;
+
+  const registeredTools: PaseoToolDefinition[] = [];
   for (const tool of catalog.tools.values()) {
+    registeredTools.push(tool);
     server.registerTool(
       tool.name,
       {
@@ -51,6 +96,22 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
           await catalog.executeTool(tool.name, args, { signal: context?.mcpReq?.signal }),
         ),
     );
+  }
+
+  if (shouldInterceptListTools && registeredTools.length > 0) {
+    // COMPAT(antigravityMcpBudget): added in v0.18.502, remove after 2027-06-01. Override
+    // tools/list after McpServer initializes its tool handlers so Antigravity callers stay
+    // under agy's ~40 KiB global eager MCP cap.
+    server.server.setRequestHandler("tools/list", () => {
+      const wireTools = registeredTools.map(toWireTool);
+      const clientName = server.server.getClientVersion()?.name;
+      const isAntigravityRequest =
+        callerProviderAdapter === "antigravity" || clientName === ANTIGRAVITY_MCP_CLIENT_NAME;
+      if (isAntigravityRequest) {
+        return { tools: compactToolsForAntigravity(wireTools) };
+      }
+      return { tools: wireTools };
+    });
   }
 
   return server;

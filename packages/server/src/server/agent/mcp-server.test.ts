@@ -23,8 +23,14 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import {
+  ANTIGRAVITY_MCP_CLIENT_NAME,
+  ANTIGRAVITY_MCP_TOOLS_BUDGET_BYTES,
+  measureAntigravityToolBytes,
+} from "./antigravity-mcp-compaction.js";
 import { createAgentMcpServer as createAgentMcpServerWithDependencies } from "./mcp-server.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
+import type { AttachedAgentTool } from "../plugins/agent-tools.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
@@ -269,6 +275,7 @@ function buildAgentManagerSpies() {
     archiveAgent: vi.fn().mockResolvedValue({ archivedAt: new Date().toISOString() }),
     notifyAgentState: vi.fn(),
     getAgent: vi.fn(),
+    getAgentProviderAdapter: vi.fn().mockReturnValue(undefined),
     getAgentBackgroundWorkSummary: vi.fn().mockReturnValue(undefined),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
@@ -645,18 +652,31 @@ class BoundaryAgentManagerFake {
   onStop() {
     return () => {};
   }
+  private readonly pluginTools: readonly AttachedAgentTool[];
+
+  private readonly agent: ManagedAgent;
+
+  constructor(options?: { provider?: AgentProvider; pluginTools?: readonly AttachedAgentTool[] }) {
+    this.pluginTools = options?.pluginTools ?? [];
+    this.agent = createManagedAgent({
+      id: "agent-1",
+      provider: options?.provider ?? "claude",
+      cwd: REPO_CWD,
+      workspaceId: BROWSER_WORKSPACE_ID,
+    });
+  }
+
   hasPendingPermissions() {
     return false;
   }
-  public getPluginTools(): [] {
-    return [];
+
+  public getPluginTools(): readonly AttachedAgentTool[] {
+    return this.pluginTools;
   }
 
-  private readonly agent = createManagedAgent({
-    id: "agent-1",
-    cwd: REPO_CWD,
-    workspaceId: BROWSER_WORKSPACE_ID,
-  });
+  public getAgentProviderAdapter(agentId: string): AgentProvider | undefined {
+    return agentId === this.agent.id ? this.agent.provider : undefined;
+  }
 
   public getAgent(agentId: string): ManagedAgent | null {
     return agentId === this.agent.id ? this.agent : null;
@@ -712,8 +732,14 @@ class BoundaryProviderSnapshotManagerFake {
   }
 }
 
-async function connectInMemoryMcpClient(server: Awaited<ReturnType<typeof createAgentMcpServer>>) {
-  const client = new Client({ name: "paseo-test-client", version: "0.0.0" });
+async function connectInMemoryMcpClient(
+  server: Awaited<ReturnType<typeof createAgentMcpServer>>,
+  options?: { clientName?: string },
+) {
+  const client = new Client({
+    name: options?.clientName ?? "paseo-test-client",
+    version: "0.0.0",
+  });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -8443,6 +8469,379 @@ describe("modern MCP protocol (2026-07-28)", () => {
       expect(names).toContain("list_agents");
     } finally {
       await handler.close();
+      await server.close();
+    }
+  });
+});
+
+const StatelessToolSchema = z
+  .object({
+    name: z.string(),
+    description: z.string().optional(),
+    inputSchema: z
+      .object({
+        type: z.literal("object"),
+        properties: z.record(z.string(), z.unknown()).optional(),
+        required: z.array(z.string()).optional(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
+
+const StatelessListToolsResponseSchema = z.object({
+  result: z
+    .object({
+      tools: z.array(StatelessToolSchema),
+    })
+    .optional(),
+});
+
+type StatelessListedTool = z.infer<typeof StatelessToolSchema>;
+
+interface StatelessSessionObservation {
+  phase: "create" | "resume";
+  provider: AgentProvider;
+  agentWasRegistered: boolean;
+  resolvedAdapter: AgentProvider | undefined;
+  createAgentName: string | undefined;
+  createAgentHasSchemaKeyword: boolean;
+  totalWireBytes: number;
+}
+
+function createStatelessLegacyListToolsRequest(): Request {
+  return new Request("http://localhost/mcp/agents", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": "2025-11-25",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+      params: {},
+    }),
+  });
+}
+
+async function parseStatelessJsonRpcTools(response: Response): Promise<StatelessListedTool[]> {
+  const contentType = response.headers.get("content-type") ?? "";
+  const rawBody = await response.text();
+  const jsonText = contentType.includes("text/event-stream")
+    ? rawBody
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim())
+        .join("\n")
+    : rawBody;
+  const parsed = StatelessListToolsResponseSchema.parse(JSON.parse(jsonText));
+  return parsed.result?.tools ?? [];
+}
+
+describe("Antigravity MCP tools/list budget compaction", () => {
+  const logger = createTestLogger();
+
+  it("compacts tools/list for antigravity callers with plugin and browser tools while preserving create_agent and validation", async () => {
+    const progressPluginTools: AttachedAgentTool[] = [
+      {
+        pluginId: "progress",
+        pluginInstanceId: "inst-1",
+        name: "progress_question_ask",
+        description:
+          "Progress dashboard for this worktree in Paseo. Ask the user a question with detailed guidance. ".repeat(
+            12,
+          ),
+        inputSchema: {
+          type: "object",
+          additionalProperties: {},
+          properties: {
+            title: { type: "string", description: "Short question title" },
+            question: { type: "string", description: "Detailed question text" },
+            labels: {
+              type: "object",
+              additionalProperties: { type: "string" },
+            },
+          },
+          required: ["title", "question"],
+        },
+      },
+      {
+        pluginId: "progress",
+        pluginInstanceId: "inst-1",
+        name: "plugin_scalar_schema",
+        description: "Plugin tool declaring a non-object schema.",
+        inputSchema: { type: "string" },
+      },
+    ];
+    const agentManager = new BoundaryAgentManagerFake({
+      provider: "antigravity",
+      pluginTools: progressPluginTools,
+    });
+    const broker = new FakeBrowserToolsBroker({
+      requestId: "req-antigravity",
+      ok: true,
+      result: { command: "list_tabs", tabs: [] },
+    });
+    const server = await createAgentMcpServer({
+      agentManager: agentManager as unknown as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      browserToolsEnabled: true,
+      browserToolsBroker: broker as BrowserToolsBroker,
+      callerAgentId: "agent-1",
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+
+    try {
+      const { tools } = await client.listTools();
+      const createAgent = tools.find((tool) => tool.name === "create_agent");
+      const questionAsk = tools.find((tool) => tool.name === "progress_question_ask");
+      const scalarTool = tools.find((tool) => tool.name === "plugin_scalar_schema");
+      expect(createAgent?.name).toBe("create_agent");
+      expect(questionAsk?.name).toBe("progress_question_ask");
+      expect(scalarTool?.inputSchema).toEqual({ type: "object", properties: {} });
+      expect(createAgent?.inputSchema).not.toHaveProperty("$schema");
+      expect(createAgent?.inputSchema).not.toHaveProperty("additionalProperties");
+      expect(questionAsk?.inputSchema.properties).toMatchObject({
+        labels: {
+          type: "object",
+          additionalProperties: { type: "string" },
+        },
+      });
+      expect(createAgent?.inputSchema.required).toEqual(["title", "provider", "initialPrompt"]);
+      expect(Object.keys(createAgent?.inputSchema.properties ?? {})).toEqual(
+        expect.arrayContaining(["title", "provider", "initialPrompt", "settings", "workspaceId"]),
+      );
+
+      const totalWireBytes = tools.reduce(
+        (sum, tool) => sum + measureAntigravityToolBytes(tool),
+        0,
+      );
+      expect(totalWireBytes).toBeLessThanOrEqual(ANTIGRAVITY_MCP_TOOLS_BUDGET_BYTES);
+
+      // Server-side Zod validation must still reject inputs violating stripped JSON Schema bounds.
+      const invalidCall = await client.callTool({
+        name: "create_agent",
+        arguments: {
+          title: "x".repeat(61),
+          provider: "codex/gpt-5.4",
+          initialPrompt: "test",
+        },
+      });
+      expect(invalidCall.isError).toBe(true);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("compacts stateless tools/list during in-flight createSession and resumeSession for native and derived antigravity providers and cleans up failed launches", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-antigravity-stateless-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const observations: StatelessSessionObservation[] = [];
+    const broker = new FakeBrowserToolsBroker({
+      requestId: "req-stateless",
+      ok: true,
+      result: { command: "list_tabs", tabs: [] },
+    });
+
+    let manager!: AgentManager;
+    let shouldFailNextCreate = false;
+    let lastFailedAgentId: string | undefined;
+
+    async function probeStatelessToolsList(
+      phase: "create" | "resume",
+      provider: AgentProvider,
+      agentId: string,
+    ): Promise<void> {
+      const resolvedAdapter = manager.getAgentProviderAdapter(agentId);
+      const server = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        providerSnapshotManager:
+          new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+        browserToolsEnabled: true,
+        browserToolsBroker: broker as BrowserToolsBroker,
+        callerAgentId: agentId,
+        logger,
+      });
+      const handler = createMcpHandler(() => server, { legacy: "stateless" });
+      try {
+        const response = await handler.fetch(createStatelessLegacyListToolsRequest());
+        expect(response.status).toBe(200);
+        const tools = await parseStatelessJsonRpcTools(response);
+        const createAgent = tools.find((tool) => tool.name === "create_agent");
+        observations.push({
+          phase,
+          provider,
+          agentWasRegistered: manager.getAgent(agentId) !== null,
+          resolvedAdapter,
+          createAgentName: createAgent?.name,
+          createAgentHasSchemaKeyword:
+            createAgent !== undefined && "$schema" in createAgent.inputSchema,
+          totalWireBytes: tools.reduce((sum, tool) => sum + measureAntigravityToolBytes(tool), 0),
+        });
+      } finally {
+        await handler.close();
+        await server.close();
+      }
+    }
+
+    class StatelessMcpProbingClient extends HeldTurnAgentClient {
+      override async createSession(
+        _config?: unknown,
+        launchContext?: { agentId?: string },
+      ): Promise<AgentSession> {
+        const agentId = launchContext?.agentId;
+        if (!agentId) {
+          throw new Error("Expected launchContext.agentId during createSession");
+        }
+        if (shouldFailNextCreate) {
+          shouldFailNextCreate = false;
+          lastFailedAgentId = agentId;
+          expect(manager.getAgentProviderAdapter(agentId)).toBe("antigravity");
+          throw new Error("Simulated createSession launch failure");
+        }
+        await probeStatelessToolsList("create", this.provider, agentId);
+        return super.createSession();
+      }
+
+      override async resumeSession(
+        _handle: unknown,
+        _config?: unknown,
+        launchContext?: { agentId?: string },
+      ): Promise<AgentSession> {
+        const agentId = launchContext?.agentId;
+        if (!agentId) {
+          throw new Error("Expected launchContext.agentId during resumeSession");
+        }
+        await probeStatelessToolsList("resume", this.provider, agentId);
+        return super.createSession();
+      }
+    }
+
+    manager = new AgentManager({
+      clients: {
+        antigravity: new StatelessMcpProbingClient("antigravity", false),
+        "antigravity-custom": new StatelessMcpProbingClient("antigravity-custom", false),
+      },
+      providerDefinitions: {
+        antigravity: { enabled: true, derivedFromProviderId: null },
+        "antigravity-custom": { enabled: true, derivedFromProviderId: "antigravity" },
+      },
+      registry: storage,
+      mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+      logger,
+    });
+
+    try {
+      const nativeAgent = await manager.createAgent(
+        { provider: "antigravity", cwd: workdir },
+        undefined,
+        {
+          workspaceId: "wks_stateless",
+        },
+      );
+      await manager.createAgent({ provider: "antigravity-custom", cwd: workdir }, undefined, {
+        workspaceId: "wks_stateless",
+      });
+
+      const nativeRecord = await storage.get(nativeAgent.id);
+      if (!nativeRecord?.persistence) {
+        throw new Error("Expected persisted native antigravity session handle");
+      }
+      await manager.closeAgent(nativeAgent.id);
+      await manager.resumeAgentFromPersistence(
+        nativeRecord.persistence,
+        { cwd: workdir },
+        nativeAgent.id,
+      );
+
+      shouldFailNextCreate = true;
+      await expect(
+        manager.createAgent({ provider: "antigravity", cwd: workdir }, undefined, {
+          workspaceId: "wks_stateless",
+        }),
+      ).rejects.toThrow("Simulated createSession launch failure");
+      expect(lastFailedAgentId).toBeDefined();
+      expect(manager.getAgentProviderAdapter(lastFailedAgentId ?? "")).toBeUndefined();
+
+      expect(observations).toHaveLength(3);
+      expect(observations.map((entry) => `${entry.phase}:${entry.provider}`)).toEqual([
+        "create:antigravity",
+        "create:antigravity-custom",
+        "resume:antigravity",
+      ]);
+      for (const observation of observations) {
+        expect(observation.agentWasRegistered).toBe(false);
+        expect(observation.resolvedAdapter).toBe("antigravity");
+        expect(observation.createAgentName).toBe("create_agent");
+        expect(observation.createAgentHasSchemaKeyword).toBe(false);
+        expect(observation.totalWireBytes).toBeLessThanOrEqual(ANTIGRAVITY_MCP_TOOLS_BUDGET_BYTES);
+      }
+    } finally {
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
+
+  it("compacts tools/list when MCP clientInfo identifies antigravity-client", async () => {
+    const server = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake() as unknown as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server, {
+      clientName: ANTIGRAVITY_MCP_CLIENT_NAME,
+    });
+
+    try {
+      const { tools } = await client.listTools();
+      const createAgent = tools.find((tool) => tool.name === "create_agent");
+      expect(createAgent?.name).toBe("create_agent");
+      expect(createAgent?.inputSchema).not.toHaveProperty("$schema");
+      expect(createAgent?.inputSchema).not.toHaveProperty("additionalProperties");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("leaves tools/list byte-compatible with stock McpServer for non-antigravity callers", async () => {
+    const broker = new FakeBrowserToolsBroker({
+      requestId: "req-claude",
+      ok: true,
+      result: { command: "list_tabs", tabs: [] },
+    });
+    const server = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake({ provider: "claude" }) as unknown as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      browserToolsEnabled: true,
+      browserToolsBroker: broker as BrowserToolsBroker,
+      callerAgentId: "agent-1",
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+
+    try {
+      const { tools } = await client.listTools();
+      const createAgent = tools.find((tool) => tool.name === "create_agent");
+      const listHosts = tools.find((tool) => tool.name === "browser_list_hosts");
+      expect(createAgent?.name).toBe("create_agent");
+      expect(createAgent?.inputSchema).toHaveProperty("$schema");
+      expect(createAgent?.inputSchema).toHaveProperty("additionalProperties");
+      expect(listHosts?.inputSchema).toMatchObject({
+        type: "object",
+        properties: {},
+      });
+    } finally {
+      await client.close();
       await server.close();
     }
   });
