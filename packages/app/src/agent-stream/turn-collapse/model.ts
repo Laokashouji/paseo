@@ -1,4 +1,6 @@
+import { resolveInteractiveCardToolKind } from "@getpaseo/protocol/interactive-cards";
 import { isTurnBoundary, isTurnTrigger } from "../turn-membership";
+import { describeToolCall } from "@/tool-calls/detail-level/grouping";
 import {
   getStreamItemMessageId,
   getAssistantReply,
@@ -40,13 +42,30 @@ const EMPTY_IDS: ReadonlySet<string> = new Set();
 const EMPTY_ROWS: ReadonlyMap<string, TurnSummaryItem> = new Map();
 const EMPTY_HOSTS: ReadonlyMap<string, string> = new Map();
 
+function isLiveInteractiveCardItem(item: StreamItem): boolean {
+  if (item.kind !== "tool_call") {
+    return false;
+  }
+  const descriptor = describeToolCall(item);
+  return (
+    resolveInteractiveCardToolKind({
+      name: descriptor.name,
+      metadata: descriptor.metadata,
+    }) === "view_show"
+  );
+}
+
 function summarizeTurn(
   items: readonly StreamItem[],
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
 ): OverviewSummary {
   const calls: (ToolCallItem | ThoughtItem)[] = [];
   for (const item of items) {
-    if ((item.kind === "tool_call" || item.kind === "thought") && !isTurnTrigger(item))
+    if (
+      (item.kind === "tool_call" || item.kind === "thought") &&
+      !isTurnTrigger(item) &&
+      !isLiveInteractiveCardItem(item)
+    )
       calls.push(...(getGroupedCalls(item.id) ?? [item]));
   }
   return summarizeToolCalls(calls);
@@ -101,7 +120,7 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  return isTurnTrigger(item) || item.kind === "compaction";
+  return isTurnTrigger(item) || item.kind === "compaction" || isLiveInteractiveCardItem(item);
 }
 
 function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {

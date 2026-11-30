@@ -1,8 +1,45 @@
+import type { ComposerAttachment } from "@/attachments/types";
 import type { SendShortcut } from "@/hooks/use-settings";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
+
+export interface SendableComposerContentInput {
+  hasText: boolean;
+  attachments: readonly ComposerAttachment[];
+  hasExternalContent: boolean;
+}
+
+export function hasSendableComposerContent(input: SendableComposerContentInput): boolean {
+  return input.hasText || input.attachments.length > 0 || input.hasExternalContent;
+}
+
+export interface QueueMessageActionContext {
+  value: string;
+  attachments: ComposerAttachment[];
+  hasExternalContent: boolean;
+  cwd: string;
+  onQueue: ((payload: MessagePayload) => void) | undefined;
+  replaceText: (text: string) => void;
+  onMinimizeHeight: () => void;
+  exitFullscreen: () => void;
+}
+
+export function runQueueMessage(ctx: QueueMessageActionContext): void {
+  if (!ctx.onQueue) return;
+  const trimmed = ctx.value.trim();
+  const hasContent = hasSendableComposerContent({
+    hasText: trimmed.length > 0,
+    attachments: ctx.attachments,
+    hasExternalContent: ctx.hasExternalContent,
+  });
+  if (!hasContent) return;
+  ctx.exitFullscreen();
+  ctx.onQueue({ text: trimmed, attachments: ctx.attachments, cwd: ctx.cwd });
+  ctx.replaceText("");
+  ctx.onMinimizeHeight();
+}
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
 
