@@ -1712,14 +1712,19 @@ export async function createPaseoDaemon(
     // `sessionIdGenerator: undefined` transport.
     const createAgentMcpSession = async (callerAgentId?: string) => {
       if (callerAgentId) await agentManager.refreshPluginTools(callerAgentId);
-      const agentMcpServer = await createAgentMcpServer(
-        createAgentToolHostDependencies({
+      let callerProviderAdapter: AgentProvider | undefined;
+      if (callerAgentId) {
+        callerProviderAdapter = agentManager.getAgentProviderAdapter(callerAgentId);
+      }
+      const agentMcpServer = await createAgentMcpServer({
+        ...createAgentToolHostDependencies({
           callerAgentId,
           paseoToolPolicy: callerAgentId
             ? agentManager.getPaseoToolPolicy(callerAgentId)
             : undefined,
         }),
-      );
+        callerProviderAdapter,
+      });
 
       const handler = createMcpHandler(() => agentMcpServer, {
         legacy: "stateless",

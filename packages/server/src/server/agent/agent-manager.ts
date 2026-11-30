@@ -1008,6 +1008,10 @@ export class AgentManager {
   private paseoToolsEnabled = true;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private readonly paseoToolPolicies = new Map<string, ProviderPaseoToolsPolicy | undefined>();
+  // COMPAT(antigravityMcpBudget): added in v0.18.502, remove after 2027-06-01. Tracks each
+  // agent's resolved provider adapter before createSession/resumeSession completes so stateless
+  // tools/list requests during ACP session/new and session/load know when to compact schemas.
+  private readonly agentProviderAdapters = new Map<string, AgentProvider>();
   private readonly resolvePaseoToolPolicy: (
     provider: AgentProvider,
   ) => ProviderPaseoToolsPolicy | undefined;
@@ -1225,6 +1229,29 @@ export class AgentManager {
 
   getPaseoToolPolicy(agentId: string): ProviderPaseoToolsPolicy | undefined {
     return this.paseoToolPolicies.get(agentId);
+  }
+
+  getAgentProviderAdapter(agentId: string): AgentProvider | undefined {
+    const adapter = this.agentProviderAdapters.get(agentId);
+    if (adapter) {
+      return adapter;
+    }
+    const agent = this.agents.get(agentId);
+    if (!agent) {
+      return undefined;
+    }
+    return this.adapterOf(agent.provider);
+  }
+
+  private restoreAgentProviderAdapter(
+    agentId: string,
+    previousAdapter: AgentProvider | undefined,
+  ): void {
+    if (previousAdapter !== undefined) {
+      this.agentProviderAdapters.set(agentId, previousAdapter);
+      return;
+    }
+    this.agentProviderAdapters.delete(agentId);
   }
 
   /**
@@ -1800,6 +1827,7 @@ export class AgentManager {
       provider: storedConfig.provider,
     });
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
+    this.agentProviderAdapters.set(resolvedAgentId, this.adapterOf(storedConfig.provider));
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
       client,
@@ -1947,6 +1975,7 @@ export class AgentManager {
       );
     }
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
+    this.agentProviderAdapters.set(resolvedAgentId, this.adapterOf(storedConfig.provider));
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
       client,
@@ -2035,6 +2064,7 @@ export class AgentManager {
       { resolveDefaultModel: false },
     );
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
+    this.agentProviderAdapters.set(resolvedAgentId, this.adapterOf(storedConfig.provider));
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
       client,
@@ -2168,6 +2198,7 @@ export class AgentManager {
     );
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
+    const previousProviderAdapter = this.agentProviderAdapters.get(agentId);
     const launchContext = await this.buildLaunchContext(
       agentId,
       client,
@@ -2204,6 +2235,7 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
+      this.agentProviderAdapters.set(agentId, this.adapterOf(storedConfig.provider));
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
       session = handle
         ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
@@ -2259,6 +2291,7 @@ export class AgentManager {
         } else {
           this.paseoToolPolicies.delete(agentId);
         }
+        this.restoreAgentProviderAdapter(agentId, previousProviderAdapter);
         if (session) {
           await this.closeUnregisteredSession(session);
         }
@@ -5271,6 +5304,7 @@ export class AgentManager {
   private discardRetainedAgentState(agentId: string): void {
     this.timelineStore.delete(agentId);
     this.paseoToolPolicies.delete(agentId);
+    this.agentProviderAdapters.delete(agentId);
     this.detachPluginTools(agentId);
     for (const event of this.providerSubagents.deleteParent(agentId)) {
       this.dispatch({ type: "provider_subagent", event });
