@@ -157,8 +157,8 @@ describe("ChatQuoteTray auto-scroll", () => {
 
     scrollNode.scrollTop = 0;
     const quotes = useChatQuoteStore.getState().getQuotes(draftKey);
-    const firstQuote = quotes[0]!;
-    const lastQuote = quotes[quotes.length - 1]!;
+    const firstQuote = quotes[0];
+    const lastQuote = quotes[quotes.length - 1];
 
     // Removing the last comment changes the trailing id, but must not force-scroll.
     act(() => {
@@ -170,6 +170,39 @@ describe("ChatQuoteTray auto-scroll", () => {
     // Expanding the first comment for editing increases content size, but must not jump to end.
     act(() => {
       useChatQuoteStore.getState().setEditingQuoteId({ draftKey, id: firstQuote.id });
+    });
+    await waitForAnimationFrame();
+    expect(scrollNode.scrollTop).toBe(0);
+  });
+
+  it("does not jump back to the bottom when editing an earlier comment after MAX_QUOTE_STACK_ITEMS append", async () => {
+    const draftKey = "agent:srv-1:scroll-max-edit-earlier";
+    seedComments(draftKey, MAX_QUOTE_STACK_ITEMS);
+
+    const { container } = mountTray(<ChatQuoteTray draftKey={draftKey} />);
+    const scrollNode = getScrollNode(container);
+    scrollNode.scrollTop = 0;
+
+    act(() => {
+      useChatQuoteStore.getState().addComment({
+        draftKey,
+        text: "Appended at max stack",
+        role: "assistant",
+      });
+    });
+    await waitForAnimationFrame();
+    await waitForAnimationFrame();
+
+    const maxScrollTop = scrollNode.scrollHeight - scrollNode.clientHeight;
+    expect(scrollNode.scrollTop).toBeGreaterThanOrEqual(maxScrollTop - 2);
+
+    scrollNode.scrollTop = 0;
+    const firstPreview = container.querySelector('[data-testid="composer-comment-preview-1"]');
+    if (!(firstPreview instanceof HTMLElement)) {
+      throw new Error("composer-comment-preview-1 did not render");
+    }
+    act(() => {
+      firstPreview.click();
     });
     await waitForAnimationFrame();
     expect(scrollNode.scrollTop).toBe(0);

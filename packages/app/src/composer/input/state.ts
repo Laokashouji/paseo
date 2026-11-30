@@ -26,20 +26,19 @@ export interface QueueMessageActionContext {
   exitFullscreen: () => void;
 }
 
-export function runQueueMessage(ctx: QueueMessageActionContext): boolean {
-  if (!ctx.onQueue) return false;
+export function runQueueMessage(ctx: QueueMessageActionContext): void {
+  if (!ctx.onQueue) return;
   const trimmed = ctx.value.trim();
   const hasContent = hasSendableComposerContent({
     hasText: trimmed.length > 0,
     attachments: ctx.attachments,
     hasExternalContent: ctx.hasExternalContent,
   });
-  if (!hasContent) return false;
+  if (!hasContent) return;
   ctx.exitFullscreen();
   ctx.onQueue({ text: trimmed, attachments: ctx.attachments, cwd: ctx.cwd });
   ctx.replaceText("");
   ctx.onMinimizeHeight();
-  return true;
 }
 
 export type SendBehavior = ActiveTurnBehavior | "queue";

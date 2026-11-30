@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ComposerAttachment } from "@/attachments/types";
+import { composeMessageWithQuotes, type DraftQuote } from "@/chat-quotes";
+import { queueComposerMessage, type QueuedComposerMessage } from "@/composer/actions";
+import type { MessagePayload } from "@/composer/types";
 import {
   applyDictationTranscript,
   computeCanStartDictation,
@@ -617,6 +621,18 @@ describe("fullscreen glyph rail", () => {
   });
 });
 
+const SAMPLE_ATTACHMENT: ComposerAttachment = {
+  kind: "image",
+  metadata: {
+    id: "img-1",
+    mimeType: "image/png",
+    storageType: "web-indexeddb",
+    storageKey: "img-1",
+    byteSize: 128,
+    createdAt: 1,
+  },
+};
+
 describe("hasSendableComposerContent", () => {
   it("treats text, attachments, or external content such as draft comments as sendable", () => {
     expect(
@@ -624,6 +640,13 @@ describe("hasSendableComposerContent", () => {
     ).toBe(false);
     expect(
       hasSendableComposerContent({ hasText: true, attachments: [], hasExternalContent: false }),
+    ).toBe(true);
+    expect(
+      hasSendableComposerContent({
+        hasText: false,
+        attachments: [SAMPLE_ATTACHMENT],
+        hasExternalContent: false,
+      }),
     ).toBe(true);
     expect(
       hasSendableComposerContent({ hasText: false, attachments: [], hasExternalContent: true }),
@@ -634,28 +657,23 @@ describe("hasSendableComposerContent", () => {
 describe("runQueueMessage", () => {
   it("queues when the text input is empty but external content (e.g. comments) is present", () => {
     const events: string[] = [];
-    const payloads: Array<{ text: string; attachmentCount: number; cwd: string }> = [];
+    const payloads: MessagePayload[] = [];
 
-    const queued = runQueueMessage({
+    runQueueMessage({
       value: "   ",
       attachments: [],
       hasExternalContent: true,
       cwd: "/repo",
       onQueue: (payload) => {
         events.push("queue");
-        payloads.push({
-          text: payload.text,
-          attachmentCount: payload.attachments.length,
-          cwd: payload.cwd,
-        });
+        payloads.push(payload);
       },
       replaceText: (text) => events.push(`replace:${text}`),
       onMinimizeHeight: () => events.push("minimize"),
       exitFullscreen: () => events.push("exit-fullscreen"),
     });
 
-    expect(queued).toBe(true);
-    expect(payloads).toEqual([{ text: "", attachmentCount: 0, cwd: "/repo" }]);
+    expect(payloads).toEqual([{ text: "", attachments: [], cwd: "/repo" }]);
     expect(events).toEqual(["exit-fullscreen", "queue", "replace:", "minimize"]);
   });
 
@@ -665,7 +683,7 @@ describe("runQueueMessage", () => {
     const onMinimizeHeight = vi.fn();
     const exitFullscreen = vi.fn();
 
-    const queued = runQueueMessage({
+    runQueueMessage({
       value: "   ",
       attachments: [],
       hasExternalContent: false,
@@ -676,45 +694,120 @@ describe("runQueueMessage", () => {
       exitFullscreen,
     });
 
-    expect(queued).toBe(false);
     expect(onQueue).not.toHaveBeenCalled();
     expect(replaceText).not.toHaveBeenCalled();
     expect(onMinimizeHeight).not.toHaveBeenCalled();
     expect(exitFullscreen).not.toHaveBeenCalled();
   });
 
-  it("returns false when no queue handler is provided", () => {
+  it("does nothing when no queue handler is provided", () => {
     const replaceText = vi.fn();
-    const queued = runQueueMessage({
+    const onMinimizeHeight = vi.fn();
+    const exitFullscreen = vi.fn();
+
+    runQueueMessage({
       value: "follow up",
       attachments: [],
       hasExternalContent: true,
       cwd: "/repo",
       onQueue: undefined,
       replaceText,
-      onMinimizeHeight: vi.fn(),
-      exitFullscreen: vi.fn(),
+      onMinimizeHeight,
+      exitFullscreen,
     });
 
-    expect(queued).toBe(false);
     expect(replaceText).not.toHaveBeenCalled();
+    expect(onMinimizeHeight).not.toHaveBeenCalled();
+    expect(exitFullscreen).not.toHaveBeenCalled();
   });
 
   it("trims text and forwards attachments when queuing text messages", () => {
-    const payloads: Array<{ text: string; cwd: string }> = [];
+    const payloads: MessagePayload[] = [];
 
-    const queued = runQueueMessage({
+    runQueueMessage({
       value: "  queue this  ",
-      attachments: [],
+      attachments: [SAMPLE_ATTACHMENT],
       hasExternalContent: false,
       cwd: "/repo",
-      onQueue: (payload) => payloads.push({ text: payload.text, cwd: payload.cwd }),
+      onQueue: (payload) => payloads.push(payload),
       replaceText: () => undefined,
       onMinimizeHeight: () => undefined,
       exitFullscreen: () => undefined,
     });
 
-    expect(queued).toBe(true);
-    expect(payloads).toEqual([{ text: "queue this", cwd: "/repo" }]);
+    expect(payloads).toEqual([
+      { text: "queue this", attachments: [SAMPLE_ATTACHMENT], cwd: "/repo" },
+    ]);
+  });
+
+  it("queues comment-only drafts via Cmd+Enter while the agent is running", () => {
+    let draftComments: DraftQuote[] = [
+      {
+        id: "comment-1",
+        text: "Selected line",
+        role: "assistant",
+        comment: { body: "Please adjust this" },
+      },
+    ];
+    let queuedByAgent = new Map<string, QueuedComposerMessage[]>();
+    const queue = {
+      read: (id: string) => queuedByAgent.get(id) ?? [],
+      write: (
+        updater: (
+          prev: Map<string, QueuedComposerMessage[]>,
+        ) => Map<string, QueuedComposerMessage[]>,
+      ) => {
+        queuedByAgent = updater(queuedByAgent);
+      },
+    };
+    const onQueue = (payload: MessagePayload) => {
+      const composed = composeMessageWithQuotes(payload.text, draftComments);
+      const { queued } = queueComposerMessage({
+        agentId: "agent-1",
+        text: composed,
+        attachments: payload.attachments,
+        queue,
+      });
+      if (queued) {
+        draftComments = [];
+      }
+    };
+
+    const enterAction = resolveMessageInputEnterAction({
+      submitOnEnter: true,
+      sendShortcut: "enter",
+      shiftKey: false,
+      metaKey: true,
+      ctrlKey: false,
+      isAgentRunning: true,
+      onQueue,
+    });
+    expect(enterAction).toBe("alternate-send");
+
+    const sendCalls: string[] = [];
+    runAlternateSendAction({
+      defaultSendBehavior: "steer",
+      isAgentRunning: true,
+      onQueue,
+      handleSendMessage: () => sendCalls.push("send"),
+      handleQueueMessage: () =>
+        runQueueMessage({
+          value: "",
+          attachments: [],
+          hasExternalContent: draftComments.length > 0,
+          cwd: "/repo",
+          onQueue,
+          replaceText: () => undefined,
+          onMinimizeHeight: () => undefined,
+          exitFullscreen: () => undefined,
+        }),
+    });
+
+    expect(sendCalls).toEqual([]);
+    expect(draftComments).toEqual([]);
+    expect(queuedByAgent.get("agent-1")).toHaveLength(1);
+    expect(queuedByAgent.get("agent-1")?.[0]?.text).toBe(
+      "> Comment 1 · Assistant\n> Selected text:\n> > Selected line\n>\n> Please adjust this",
+    );
   });
 });
