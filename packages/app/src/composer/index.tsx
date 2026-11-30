@@ -1882,19 +1882,20 @@ function ComposerContentImpl({
   );
 
   const queueMessage = useCallback(
-    (queuedMessage: string, queuedAttachments: ComposerAttachment[]) => {
+    (queuedMessage: string, queuedAttachments: ComposerAttachment[]): boolean => {
       const result = queueComposerMessage({
         agentId,
         text: queuedMessage,
         attachments: queuedAttachments,
         queue: queueWriter,
       });
-      if (!result.queued) return;
+      if (!result.queued) return false;
 
       replaceUserInput("");
       setSelectedAttachments([]);
       resetSuppression();
       clearSentAttachments(queuedAttachments);
+      return true;
     },
     [
       agentId,
@@ -2292,8 +2293,8 @@ function ComposerContentImpl({
       const composedMessage = hasQuotedItems
         ? composeMessageWithQuotes(payload.text, activeQuotes)
         : payload.text;
-      queueMessage(composedMessage, outgoingAttachments);
-      if (hasQuotedItems) {
+      const didQueue = queueMessage(composedMessage, outgoingAttachments);
+      if (didQueue && hasQuotedItems) {
         useChatQuoteStore.getState().clearQuotes(quoteDraftKey);
       }
     },

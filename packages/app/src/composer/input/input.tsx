@@ -113,6 +113,7 @@ import {
 import {
   applyDictationTranscript,
   computeCanStartDictation,
+  hasSendableComposerContent,
   resolveAlternateSendAction,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
@@ -121,6 +122,7 @@ import {
   runAlternateSendAction,
   runDefaultSendAction,
   runMessageInputKeyboardAction,
+  runQueueMessage,
   stopRealtimeVoice,
 } from "./state";
 
@@ -971,14 +973,6 @@ function SendButtonTooltip({
 
 type PrimaryActionKind = "send" | "active" | "voiceMode" | "none";
 
-function hasSendableComposerContent(input: {
-  hasText: boolean;
-  attachments: readonly ComposerAttachment[];
-  hasExternalContent: boolean;
-}): boolean {
-  return input.hasText || input.attachments.length > 0 || input.hasExternalContent;
-}
-
 function resolvePrimaryActionKind(input: {
   hasSendableContent: boolean;
   allowEmptySubmit: boolean;
@@ -1105,12 +1099,12 @@ interface SendMessageContext {
 
 function sendMessageImpl(ctx: SendMessageContext): void {
   const trimmed = ctx.value.trim();
-  if (
-    !trimmed &&
-    ctx.attachments.length === 0 &&
-    !ctx.hasExternalContent &&
-    !ctx.allowEmptySubmit
-  ) {
+  const hasContent = hasSendableComposerContent({
+    hasText: trimmed.length > 0,
+    attachments: ctx.attachments,
+    hasExternalContent: ctx.hasExternalContent,
+  });
+  if (!hasContent && !ctx.allowEmptySubmit) {
     return;
   }
   ctx.exitFullscreen();
@@ -1125,26 +1119,6 @@ function sendMessageImpl(ctx: SendMessageContext): void {
   if (!ctx.preserveHeightOnSubmit) {
     ctx.onMinimizeHeight();
   }
-}
-
-interface QueueMessageContext {
-  value: string;
-  attachments: ComposerAttachment[];
-  cwd: string;
-  onQueue: ((payload: MessagePayload) => void) | undefined;
-  replaceText: (text: string) => void;
-  onMinimizeHeight: () => void;
-  exitFullscreen: () => void;
-}
-
-function queueMessageImpl(ctx: QueueMessageContext): void {
-  if (!ctx.onQueue) return;
-  const trimmed = ctx.value.trim();
-  if (!trimmed && ctx.attachments.length === 0) return;
-  ctx.exitFullscreen();
-  ctx.onQueue({ text: trimmed, attachments: ctx.attachments, cwd: ctx.cwd });
-  ctx.replaceText("");
-  ctx.onMinimizeHeight();
 }
 
 function computeIsRealtimeVoiceForAgent(
@@ -1887,16 +1861,25 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const handleQueueMessage = useCallback(
       () =>
-        queueMessageImpl({
+        runQueueMessage({
           value: textInputRef.current?.getText() ?? valueRef.current,
           attachments,
+          hasExternalContent,
           cwd,
           onQueue,
           replaceText,
           onMinimizeHeight: minimizeInputHeight,
           exitFullscreen,
         }),
-      [attachments, cwd, onQueue, replaceText, minimizeInputHeight, exitFullscreen],
+      [
+        attachments,
+        cwd,
+        hasExternalContent,
+        onQueue,
+        replaceText,
+        minimizeInputHeight,
+        exitFullscreen,
+      ],
     );
 
     const handleDefaultSendAction = useCallback(() => {
