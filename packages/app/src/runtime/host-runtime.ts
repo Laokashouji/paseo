@@ -52,6 +52,7 @@ import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
 import { readValidatedString } from "@/storage/validated-storage";
 import {
+  findFastestAvailableConnection,
   selectBestConnection,
   type ConnectionCandidate,
   type ConnectionProbeState,
@@ -258,15 +259,10 @@ const ADAPTIVE_SWITCH_CONSECUTIVE_PROBES = 3;
 const CONFIGURED_OVERRIDE_BOOTSTRAP_RETRY_MS = 1_000;
 const ROUTED_PROBE_TIMEOUT_MS = 5_000;
 
-interface AvailableConnectionSample {
-  connectionId: string;
-  latencyMs: number;
-}
-
 interface DiscoveredHostReconciliation {
   profiles: HostProfile[];
   enabledTargetIds: Set<string>;
-  prunedDirectServerIds: string[];
+  prunedNonRoutedServerIds: string[];
 }
 
 function isRoutedFromOrigin(connection: HostConnection, originServerId: string): boolean {
@@ -302,7 +298,7 @@ function reconcileDiscoveredHostRoutes(input: {
 
   const now = input.now ?? new Date().toISOString();
   let pruned = false;
-  const prunedDirectServerIds: string[] = [];
+  const prunedNonRoutedServerIds: string[] = [];
   const reconciled: HostProfile[] = [];
   for (const daemon of next) {
     const hasStaleRoute =
@@ -324,11 +320,9 @@ function reconcileDiscoveredHostRoutes(input: {
     );
     const fallbackPreferred =
       remaining.find((connection) => connection.type !== "routed") ?? remaining[0];
-    const nextPreferred = removedPreferred
-      ? (fallbackPreferred?.id ?? null)
-      : daemon.preferredConnectionId;
+    const nextPreferred = removedPreferred ? fallbackPreferred.id : daemon.preferredConnectionId;
     if (!remaining.some((connection) => connection.type === "routed")) {
-      prunedDirectServerIds.push(daemon.serverId);
+      prunedNonRoutedServerIds.push(daemon.serverId);
     }
     reconciled.push({
       ...daemon,
@@ -341,23 +335,8 @@ function reconcileDiscoveredHostRoutes(input: {
   return {
     profiles: pruned ? reconciled : next,
     enabledTargetIds,
-    prunedDirectServerIds,
+    prunedNonRoutedServerIds,
   };
-}
-
-function findFastestAvailableSample(input: {
-  candidates: HostConnection[];
-  probeByConnectionId: Map<string, ConnectionProbeState>;
-}): AvailableConnectionSample | null {
-  let fastest: AvailableConnectionSample | null = null;
-  for (const connection of input.candidates) {
-    const probe = input.probeByConnectionId.get(connection.id);
-    if (probe?.status !== "available") continue;
-    if (fastest === null || probe.latencyMs < fastest.latencyMs) {
-      fastest = { connectionId: connection.id, latencyMs: probe.latencyMs };
-    }
-  }
-  return fastest;
 }
 
 function toActiveConnection(connection: HostConnection): ActiveConnection {
@@ -977,11 +956,25 @@ export class HostRuntimeController {
       this.connectionLastProbedAt.delete(activeConnectionId);
       await this.switchToConnection({ connectionId: activeConnectionId });
     }
-    if (activeConnectionId && previousActiveConnection && !nextActiveConnection) {
-      this.connectionLastProbedAt.clear();
+    const activeConnectionRemoved = Boolean(
+      activeConnectionId && previousActiveConnection && !nextActiveConnection,
+    );
+    if (activeConnectionRemoved) {
+      this.switchRequestVersion += 1;
+      this.probeRequestVersion += 1;
+      await this.disposePreviousActiveClient();
+      this.resetSwitchCandidate();
+      this.clearActiveRttSamples();
+      this.applyConnectionEvent({ type: "stopped" });
+      this.updateSnapshot({
+        ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
+        client: null,
+      });
     }
-    if (passwordChanged) this.connectionLastProbedAt.clear();
-    if (passwordChanged) await this.probeCycleInFlight;
+    if (passwordChanged || activeConnectionRemoved) {
+      this.connectionLastProbedAt.clear();
+      await this.probeCycleInFlight;
+    }
     await this.runProbeCycleNow();
   }
 
@@ -1184,9 +1177,9 @@ export class HostRuntimeController {
     this.updateSnapshot({ probeByConnectionId: initialProbes });
 
     let remaining = connectionsToProbe.length;
-    let remainingNonRouted = connectionsToProbe.filter(
+    const hasNonRoutedInCycle = connectionsToProbe.some(
       (connection) => connection.type !== "routed",
-    ).length;
+    );
     let probeAuthFailure: "password_required" | "incorrect_password" | null = null;
     let activationLock: Promise<void> | null = null;
 
@@ -1279,11 +1272,8 @@ export class HostRuntimeController {
     };
 
     await new Promise<void>((resolve) => {
-      const settleProbe = (isNonRouted: boolean): void => {
+      const settleProbe = (): void => {
         remaining -= 1;
-        if (isNonRouted) {
-          remainingNonRouted -= 1;
-        }
         void finalizeProbeCycle().finally(() => {
           if (remaining === 0) {
             resolve();
@@ -1293,6 +1283,10 @@ export class HostRuntimeController {
 
       for (const connection of connectionsToProbe) {
         const isNonRouted = connection.type !== "routed";
+        const canActivateImmediately = isNonRouted || !hasNonRoutedInCycle;
+        const connectOptions = isNonRouted
+          ? { host: this.host, connection }
+          : { host: this.host, connection, timeoutMs: ROUTED_PROBE_TIMEOUT_MS };
         void (async () => {
           let connectedClient: DaemonClient | null = null;
           let shouldCloseClient = false;
@@ -1303,10 +1297,7 @@ export class HostRuntimeController {
             if (activeClient) {
               connectedClient = activeClient;
             } else {
-              const { client, serverId } = await this.deps.connectToDaemon({
-                host: this.host,
-                connection,
-              });
+              const { client, serverId } = await this.deps.connectToDaemon(connectOptions);
               if (serverId !== this.host.serverId) {
                 if (isPlaceholderServerId(this.host.serverId) && this.onReconcileServerId) {
                   this.onReconcileServerId(this.host.serverId, serverId);
@@ -1325,8 +1316,8 @@ export class HostRuntimeController {
               return;
             }
 
-            // Do not let a fast routed probe lock in while non-routed probes are still in flight.
-            const canActivateImmediately = isNonRouted || remainingNonRouted === 0;
+            // When non-routed candidates are in the cycle, defer routed activation to
+            // finalizeProbeCycle so non-routed links win and fallback picks the fastest route.
             const activated = canActivateImmediately
               ? await maybeActivateFirstAvailable(connection.id, connectedClient)
               : false;
@@ -1379,7 +1370,7 @@ export class HostRuntimeController {
             if (connectedClient && shouldCloseClient) {
               await connectedClient.close().catch(() => undefined);
             }
-            settleProbe(isNonRouted);
+            settleProbe();
           }
         })();
       }
@@ -1412,18 +1403,22 @@ export class HostRuntimeController {
     // When falling back over a routed hop, switch back to a non-routed connection as soon as
     // one becomes reachable instead of waiting for RTT-delta streaks.
     if (isCurrentActiveRouted) {
-      const directCandidates = sampledCandidates.filter(
+      const nonRoutedConnections = sampledCandidates.filter(
         (connection) => connection.type !== "routed",
       );
-      const fastestDirect = findFastestAvailableSample({
-        candidates: directCandidates,
+      const nonRoutedCandidates = nonRoutedConnections.map((connection) => ({
+        connectionId: connection.id,
+        connection,
+      }));
+      const fastestNonRouted = findFastestAvailableConnection({
+        candidates: nonRoutedCandidates,
         probeByConnectionId: input.probeByConnectionId,
       });
-      if (fastestDirect) {
+      if (fastestNonRouted) {
         this.resetSwitchCandidate();
         this.resetInactiveOnlineProbeBackoff();
         await this.switchToConnection({
-          connectionId: fastestDirect.connectionId,
+          connectionId: fastestNonRouted.connectionId,
           expectedProbeVersion: input.requestVersion,
           keepActiveUntilConnected: true,
         });
@@ -1431,14 +1426,18 @@ export class HostRuntimeController {
       }
     }
 
-    const eligibleCandidates = isCurrentActiveRouted
+    const eligibleConnections = isCurrentActiveRouted
       ? sampledCandidates
       : sampledCandidates.filter((connection) => connection.type !== "routed");
-    if (eligibleCandidates.length === 0) {
+    if (eligibleConnections.length === 0) {
       return;
     }
 
-    const fastest = findFastestAvailableSample({
+    const eligibleCandidates = eligibleConnections.map((connection) => ({
+      connectionId: connection.id,
+      connection,
+    }));
+    const fastest = findFastestAvailableConnection({
       candidates: eligibleCandidates,
       probeByConnectionId: input.probeByConnectionId,
     });
@@ -2955,7 +2954,7 @@ export class HostRuntimeStore {
         this.setHostsAndSync(reconciled.profiles);
         void this.persistHosts();
       }
-      for (const prunedServerId of reconciled.prunedDirectServerIds) {
+      for (const prunedServerId of reconciled.prunedNonRoutedServerIds) {
         this.fleetDirectoryDemand.get(prunedServerId)?.();
         this.fleetDirectoryDemand.delete(prunedServerId);
       }
