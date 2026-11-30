@@ -946,6 +946,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             );
           }
 
+          let toolOutput: unknown = null;
+          if (data.detail.type === "unknown") {
+            toolOutput = data.detail.output;
+          } else if (data.detail.type === "plain_text") {
+            toolOutput = data.detail.text;
+          }
+
           const interactiveLiveCard = renderInteractiveToolCard({
             serverId: resolvedServerId,
             agentId,
@@ -954,9 +961,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             workspaceRoot,
             onOpenFilePath: handleToolCallOpenFile,
             toolName: data.name,
+            toolMetadata: data.metadata,
             toolStatus: data.status,
             toolInput: data.detail.type === "unknown" ? data.detail.input : null,
-            toolOutput: data.detail.type === "unknown" ? data.detail.output : null,
+            toolOutput,
             error: data.error,
             renderMarkdown: renderLiveCardMarkdown,
           });

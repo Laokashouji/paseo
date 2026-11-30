@@ -7,6 +7,7 @@ import {
   INTERACTIVE_CARD_MAX_BYTES,
   isAllowedCardUrl,
   isInteractiveCardToolName,
+  resolveInteractiveCardToolKind,
   sha256HexSync,
   validateInteractiveCardView,
 } from "./interactive-cards.js";
@@ -198,10 +199,34 @@ describe("interactive-cards protocol", () => {
     ).toBe(true);
   });
 
-  it("recognizes bare and MCP-prefixed interactive card tool names", () => {
+  it("recognizes bare, MCP-prefixed, Antigravity, OpenCode, and ACP interactive card tool names", () => {
     expect(isInteractiveCardToolName("view_show")).toBe("view_show");
     expect(isInteractiveCardToolName("mcp__paseo__view_update")).toBe("view_update");
     expect(isInteractiveCardToolName("paseo:view_get")).toBe("view_get");
+    expect(isInteractiveCardToolName("paseo.view_show")).toBe("view_show");
+    expect(isInteractiveCardToolName("paseo/view_update")).toBe("view_update");
+    expect(isInteractiveCardToolName("mcp_paseo_view_show")).toBe("view_show");
+    expect(isInteractiveCardToolName("paseo_view_get")).toBe("view_get");
+    expect(isInteractiveCardToolName("Mcp paseo view show")).toBe("view_show");
+    expect(isInteractiveCardToolName("Mcp paseo view update")).toBe("view_update");
+    expect(isInteractiveCardToolName("Mcp paseo view get")).toBe("view_get");
+
+    expect(
+      resolveInteractiveCardToolKind({
+        name: "other",
+        metadata: { title: "Mcp paseo view show" },
+      }),
+    ).toBe("view_show");
+    expect(
+      resolveInteractiveCardToolKind({
+        name: "paseo.view_update",
+        metadata: { title: "Update card" },
+      }),
+    ).toBe("view_update");
+
+    expect(isInteractiveCardToolName("preview_show")).toBeNull();
+    expect(isInteractiveCardToolName("overview_get")).toBeNull();
+    expect(isInteractiveCardToolName("view_show_extra")).toBeNull();
     expect(isInteractiveCardToolName("other_tool")).toBeNull();
   });
 

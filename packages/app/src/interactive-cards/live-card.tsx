@@ -4,7 +4,7 @@ import { Blocks, RefreshCw } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {
-  isInteractiveCardToolName,
+  resolveInteractiveCardToolKind,
   validateInteractiveCardView,
 } from "@getpaseo/protocol/interactive-cards";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -47,6 +47,86 @@ export interface InteractiveLiveCardProps {
   renderMarkdown?: (content: string) => ReactNode;
 }
 
+const LIVE_CARD_ID_IN_TEXT_RE = /\b(view_[a-f0-9]{8,32})\b/;
+const LIVE_CARD_VERSION_IN_TEXT_RE = /(?:to version |\(version |\(v)(\d+)/i;
+
+function extractOutputText(value: unknown): string | null {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.text === "string") {
+    return obj.text;
+  }
+  if (typeof obj.output === "string") {
+    return obj.output;
+  }
+  if (Array.isArray(obj.content)) {
+    const parts: string[] = [];
+    for (const entry of obj.content) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        !Array.isArray(entry) &&
+        typeof (entry as Record<string, unknown>).text === "string"
+      ) {
+        parts.push((entry as Record<string, unknown>).text as string);
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join("\n");
+    }
+  }
+  return null;
+}
+
+function extractLiveCardId(
+  toolOutput: unknown,
+  outputObj: Record<string, unknown> | null,
+): string | null {
+  if (typeof outputObj?.id === "string" && outputObj.id.length > 0) {
+    return outputObj.id;
+  }
+  const text = extractOutputText(toolOutput);
+  if (!text) {
+    return null;
+  }
+  return LIVE_CARD_ID_IN_TEXT_RE.exec(text)?.[1] ?? null;
+}
+
+function extractLiveCardVersion(
+  toolOutput: unknown,
+  outputObj: Record<string, unknown> | null,
+): number | null {
+  if (typeof outputObj?.version === "number") {
+    return outputObj.version;
+  }
+  const text = extractOutputText(toolOutput);
+  if (!text) {
+    return null;
+  }
+  const rawVersion = LIVE_CARD_VERSION_IN_TEXT_RE.exec(text)?.[1];
+  if (!rawVersion) {
+    return null;
+  }
+  const parsed = Number.parseInt(rawVersion, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function isLiveCardErrorOutput(
+  toolOutput: unknown,
+  outputObj: Record<string, unknown> | null,
+): boolean {
+  if (outputObj?.ok === false || outputObj?.isError === true) {
+    return true;
+  }
+  const text = extractOutputText(toolOutput);
+  return Boolean(text?.startsWith("view_show validation failed:"));
+}
+
 const InteractiveLiveCard = memo(function InteractiveLiveCard({
   serverId,
   agentId,
@@ -64,7 +144,11 @@ const InteractiveLiveCard = memo(function InteractiveLiveCard({
   const outputObj = useMemo(() => asRecord(toolOutput), [toolOutput]);
   const inputObj = useMemo(() => asRecord(toolInput), [toolInput]);
 
-  const cardId = typeof outputObj?.id === "string" ? outputObj.id : null;
+  const cardId = useMemo(() => extractLiveCardId(toolOutput, outputObj), [outputObj, toolOutput]);
+  const outputVersion = useMemo(
+    () => extractLiveCardVersion(toolOutput, outputObj),
+    [outputObj, toolOutput],
+  );
   const liveRecord = useInteractiveCardsStore((s) =>
     cardId && serverId && agentId
       ? (getAgentCardsBucket(serverId, agentId, s).views[cardId] ?? null)
@@ -91,7 +175,7 @@ const InteractiveLiveCard = memo(function InteractiveLiveCard({
     [agentId, cardId, client, interactive, onOpenFilePath, serverId, workspaceRoot],
   );
 
-  if (toolStatus === "failed" || error || outputObj?.ok === false) {
+  if (toolStatus === "failed" || error || isLiveCardErrorOutput(toolOutput, outputObj)) {
     return (
       <View style={styles.quietRow} testID="interactive-live-card-error">
         <ThemedCardIcon size={13} uniProps={warningIconMapping} />
@@ -116,9 +200,7 @@ const InteractiveLiveCard = memo(function InteractiveLiveCard({
       <InteractiveCardShell
         cardKey={cardId ?? "pending_live_card"}
         view={fallbackView}
-        version={
-          liveRecord?.version ?? (typeof outputObj?.version === "number" ? outputObj.version : 1)
-        }
+        version={liveRecord?.version ?? outputVersion ?? 1}
         live
         renderMarkdown={renderMarkdown}
       />
@@ -135,7 +217,10 @@ const InteractiveLiveCardQuietReceipt = memo(function InteractiveLiveCardQuietRe
 }) {
   const { t } = useTranslation();
   const outputObj = useMemo(() => asRecord(toolOutput), [toolOutput]);
-  const version = typeof outputObj?.version === "number" ? outputObj.version : null;
+  const version = useMemo(
+    () => extractLiveCardVersion(toolOutput, outputObj),
+    [outputObj, toolOutput],
+  );
 
   let label: string;
   if (kind === "view_update") {
@@ -162,13 +247,17 @@ export function renderInteractiveToolCard(input: {
   workspaceRoot?: string;
   onOpenFilePath?: (filePath: string) => void;
   toolName: string;
+  toolMetadata?: Record<string, unknown>;
   toolStatus: string;
   toolInput: unknown;
   toolOutput: unknown;
   error?: unknown;
   renderMarkdown?: (content: string) => ReactNode;
 }): ReactElement | null {
-  const toolKind = isInteractiveCardToolName(input.toolName);
+  const toolKind = resolveInteractiveCardToolKind({
+    name: input.toolName,
+    metadata: input.toolMetadata,
+  });
   if (!toolKind) return null;
 
   if (toolKind === "view_show") {

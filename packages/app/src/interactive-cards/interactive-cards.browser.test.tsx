@@ -7,6 +7,8 @@ import {
   computeInlineCardKey,
   type InteractiveCardView,
 } from "@getpaseo/protocol/interactive-cards";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
+import type { ToastApi } from "@/components/toast-host";
 import { i18n as testI18n } from "@/i18n/i18next";
 import { InteractiveCardContext, type InteractiveCardHostContextValue } from "./context";
 import { InteractiveInlineCardFence } from "./inline-fence";
@@ -64,11 +66,17 @@ afterEach(() => {
   }
 });
 
+const NOOP_TOAST_API: ToastApi = {
+  show: () => () => {},
+  copied: () => {},
+  error: () => {},
+};
+
 function mount(element: React.ReactElement) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(element));
+  act(() => root.render(<ToastApiProvider api={NOOP_TOAST_API}>{element}</ToastApiProvider>));
   mounted.push({ root, container });
   return { container, queries: within(container) };
 }
@@ -512,5 +520,134 @@ describe("Interactive cards (browser)", () => {
     expect(receipt).not.toBeNull();
     const receiptMount = mount(receipt!);
     expect(receiptMount.queries.getByTestId("interactive-live-card-view_update")).toBeTruthy();
+  });
+
+  it("renders Antigravity (paseo.view_show) and generic ACP (other + title) live cards from plain-text MCP receipts", async () => {
+    const cardId = "view_604c70eaf824";
+    const acpView = {
+      version: 1 as const,
+      title: "Antigravity Live Card",
+      fallback: "Antigravity live card fallback",
+      sections: [
+        {
+          items: [
+            {
+              type: "row" as const,
+              title: "Proceed with PR",
+              action: {
+                kind: "reply" as const,
+                id: "proceed",
+                reply: "Proceed with PR",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    applyAgentCardsSnapshot("srv-1", "ag-acp", {
+      views: [
+        {
+          id: cardId,
+          agentId: "ag-acp",
+          version: 2,
+          view: acpView,
+          createdAt: "2026-11-30T00:00:00.000Z",
+          updatedAt: "2026-11-30T00:00:01.000Z",
+        },
+      ],
+      inlineBlockKeys: [],
+      actions: [],
+    });
+
+    const submitMock = vi.fn<DaemonClient["submitAgentCard"]>(async (req) => ({
+      requestId: "req-acp-1",
+      agentId: req.agentId,
+      cardKey: req.cardKey,
+      ok: true,
+      action: {
+        cardKey: req.cardKey,
+        actionId: req.actionId,
+        version: req.expectedVersion ?? 2,
+        clientMessageId: req.clientMessageId,
+        text: "Proceed with PR",
+        status: "sent",
+        revision: 1,
+        createdAt: "2026-11-30T00:00:02.000Z",
+        updatedAt: "2026-11-30T00:00:02.000Z",
+      },
+    }));
+    const client = { submitAgentCard: submitMock } as unknown as DaemonClient;
+
+    const antigravityNode = renderInteractiveToolCard({
+      serverId: "srv-1",
+      agentId: "ag-acp",
+      client,
+      interactive: true,
+      toolName: "paseo.view_show",
+      toolStatus: "completed",
+      toolInput: { view: acpView },
+      toolOutput: `Created live card ${cardId} (version 1).`,
+    });
+    expect(antigravityNode).not.toBeNull();
+    const antigravityMount = mount(antigravityNode!);
+    expect(antigravityMount.queries.getByText("Antigravity Live Card")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(antigravityMount.queries.getByText("Proceed with PR"));
+      await Promise.resolve();
+    });
+    expect(submitMock).toHaveBeenCalledTimes(1);
+    expect(submitMock.mock.calls[0]?.[0]).toMatchObject({
+      agentId: "ag-acp",
+      cardKey: cardId,
+      actionId: "proceed",
+      expectedVersion: 2,
+    });
+
+    const genericAcpNode = renderInteractiveToolCard({
+      serverId: "srv-1",
+      agentId: "ag-acp",
+      client: null,
+      interactive: true,
+      toolName: "other",
+      toolMetadata: { title: "Mcp paseo view show" },
+      toolStatus: "completed",
+      toolInput: null,
+      toolOutput: `Created live card ${cardId} (version 1).`,
+    });
+    expect(genericAcpNode).not.toBeNull();
+    const genericAcpMount = mount(genericAcpNode!);
+    expect(genericAcpMount.queries.getByText("Antigravity Live Card")).toBeTruthy();
+
+    const errorNode = renderInteractiveToolCard({
+      serverId: "srv-1",
+      agentId: "ag-acp",
+      client: null,
+      interactive: true,
+      toolName: "paseo.view_show",
+      toolStatus: "completed",
+      toolInput: { view: {} },
+      toolOutput: "view_show validation failed:\n- fallback: Required",
+    });
+    expect(errorNode).not.toBeNull();
+    const errorMount = mount(errorNode!);
+    expect(errorMount.queries.getByTestId("interactive-live-card-error")).toBeTruthy();
+
+    const updateReceipt = renderInteractiveToolCard({
+      serverId: "srv-1",
+      agentId: "ag-acp",
+      client: null,
+      interactive: true,
+      toolName: "paseo.view_update",
+      toolStatus: "completed",
+      toolInput: { id: cardId },
+      toolOutput: {
+        content: [{ type: "text", text: `Updated live card ${cardId} to version 2.` }],
+      },
+    });
+    expect(updateReceipt).not.toBeNull();
+    const updateMount = mount(updateReceipt!);
+    expect(updateMount.queries.getByTestId("interactive-live-card-view_update")).toBeTruthy();
+    expect(updateMount.queries.getByText(/v2/)).toBeTruthy();
   });
 });

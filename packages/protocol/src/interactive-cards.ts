@@ -705,20 +705,36 @@ export function isInlineCardKey(cardKey: string): boolean {
   return /^inline:[a-f0-9]{16}\/[0-2]$/.test(cardKey);
 }
 
+const INTERACTIVE_CARD_TOOL_NAME_RE = /(?:^|[.:/_\s])view[_\s](show|update|get)$/;
+
 export function isInteractiveCardToolName(toolName: string): InteractiveCardToolKind | null {
-  const lower = toolName.trim().toLowerCase();
-  if (lower === "view_show" || lower.endsWith("__view_show") || lower.endsWith(":view_show")) {
-    return "view_show";
+  const match = INTERACTIVE_CARD_TOOL_NAME_RE.exec(toolName.trim().toLowerCase());
+  if (!match) {
+    return null;
   }
-  if (
-    lower === "view_update" ||
-    lower.endsWith("__view_update") ||
-    lower.endsWith(":view_update")
-  ) {
-    return "view_update";
+  switch (match[1]) {
+    case "show":
+      return "view_show";
+    case "update":
+      return "view_update";
+    case "get":
+      return "view_get";
+    default:
+      return null;
   }
-  if (lower === "view_get" || lower.endsWith("__view_get") || lower.endsWith(":view_get")) {
-    return "view_get";
+}
+
+export function resolveInteractiveCardToolKind(input: {
+  name: string;
+  metadata?: Record<string, unknown>;
+}): InteractiveCardToolKind | null {
+  const fromName = isInteractiveCardToolName(input.name);
+  if (fromName) {
+    return fromName;
+  }
+  const title = input.metadata?.title;
+  if (typeof title === "string") {
+    return isInteractiveCardToolName(title);
   }
   return null;
 }
