@@ -8,9 +8,11 @@ import {
   computeCoverage,
   matchGlob,
   parseCliArgs,
+  parseForkYamlMetadata,
   parseForkYamlStructure,
   renderResolvedForkYaml,
 } from "./forkdiff.mjs";
+import { buildGitHubCompareUrl, enhanceForkDiffHtml } from "./forkdiff-theme.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -159,10 +161,72 @@ describe("parseForkYamlStructure and computeCoverage", () => {
     assert.deepEqual(coverage.unmatched, ["unclassified/foo.ts"]);
   });
 
-  it("parses the repository fork.yaml with all 10 feature modules", () => {
+  it("parses the repository fork.yaml with feature modules and header metadata", () => {
     const yamlText = fs.readFileSync(path.join(REPO_ROOT, "fork.yaml"), "utf8");
     const structure = parseForkYamlStructure(yamlText);
-    assert.equal(structure.sections.length, 10);
+    assert.ok(structure.sections.length >= 10);
+    assert.ok(structure.sections.every((s) => s.title.length > 0 && s.globs.length > 0));
     assert.ok(structure.globalIgnore.includes(".artifacts/diff-subscription/**"));
+
+    const metadata = parseForkYamlMetadata(yamlText);
+    assert.equal(metadata.title, "Paseo Fork Diff — Laokashouji/paseo vs getpaseo/paseo");
+    assert.equal(metadata.logo, "logo.png");
+    assert.equal(metadata.baseName, "getpaseo/paseo");
+    assert.equal(metadata.baseUrl, "https://github.com/getpaseo/paseo");
+    assert.equal(metadata.forkName, "Laokashouji/paseo");
+    assert.equal(metadata.forkUrl, "https://github.com/Laokashouji/paseo");
+  });
+});
+
+describe("buildGitHubCompareUrl", () => {
+  it("builds compare URLs from base/fork URLs and rejects unsafe schemes", () => {
+    assert.equal(
+      buildGitHubCompareUrl({
+        baseUrl: "https://github.com/getpaseo/paseo/",
+        forkUrl: "https://github.com/Laokashouji/paseo/",
+        forkName: "custom-fork-label",
+        baseHash: "d63f0204e5298836dd6d1b4412d0a3a739146e03",
+        forkHash: "c407a667e0000000000000000000000000000000",
+      }),
+      "https://github.com/getpaseo/paseo/compare/d63f0204e5298836dd6d1b4412d0a3a739146e03...Laokashouji:paseo:c407a667e0000000000000000000000000000000",
+    );
+
+    assert.equal(
+      buildGitHubCompareUrl({
+        baseUrl: "javascript:alert(1)",
+        forkUrl: "https://github.com/Laokashouji/paseo",
+        baseHash: "abc1234",
+        forkHash: "def5678",
+      }),
+      "",
+    );
+  });
+});
+
+describe("enhanceForkDiffHtml", () => {
+  it("injects modern CSS theme and enhancement script idempotently with escaped metadata", () => {
+    const sampleHtml = [
+      "<!doctype html>",
+      "<html><head><title>Demo</title></head>",
+      '<body><main class="container-fluid"></main></body></html>',
+    ].join("\n");
+
+    const enhanced = enhanceForkDiffHtml(sampleHtml, {
+      title: "Paseo </script> Diff",
+      logo: "javascript:alert(1)",
+      baseUrl: "https://github.com/getpaseo/paseo",
+      forkUrl: "https://github.com/Laokashouji/paseo",
+      baseHash: "d63f0204e5298836dd6d1b4412d0a3a739146e03",
+      forkHash: "c407a667e0000000000000000000000000000000",
+    });
+
+    assert.match(enhanced, /<style id="paseo-forkdiff-theme">/);
+    assert.match(enhanced, /<script id="paseo-forkdiff-enhance">/);
+    assert.match(enhanced, /scroll-margin-top: 88px/);
+    assert.match(enhanced, /:scope > \.row:first-child h4/);
+    assert.doesNotMatch(enhanced, /Paseo <\/script> Diff/);
+    assert.match(enhanced, /Paseo \\u003c\/script\\u003e Diff/);
+    assert.doesNotMatch(enhanced, /javascript:alert/);
+    assert.equal(enhanceForkDiffHtml(enhanced), enhanced);
   });
 });

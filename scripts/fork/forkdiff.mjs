@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { enhanceForkDiffHtml } from "./forkdiff-theme.mjs";
+
 export const PINNED_FORKDIFF_MODULE =
   "github.com/protolambda/forkdiff@2f86c6bc60d8d963ec23d4f959fda8cdfff82c1e";
 
@@ -285,6 +287,61 @@ export function computeCoverage(changedFiles, structure) {
     ignored,
     unmatched: [...remaining].sort(),
   };
+}
+
+/**
+ * Extract top-level page metadata (`title`, `logo`, `base.{name,url}`, `fork.{name,url}`)
+ * directly from `fork.yaml` so the HTML enhancement layer shares a single source of truth.
+ */
+const TOP_LEVEL_META_FIELDS = {
+  title: "title",
+  logo: "logo",
+};
+
+const NESTED_META_FIELDS = {
+  "base.name": "baseName",
+  "base.url": "baseUrl",
+  "fork.name": "forkName",
+  "fork.url": "forkUrl",
+};
+
+export function parseForkYamlMetadata(yamlText) {
+  const meta = {
+    title: "",
+    logo: "",
+    baseName: "",
+    baseUrl: "",
+    forkName: "",
+    forkUrl: "",
+  };
+
+  let section = null;
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (indent === 0) {
+      const topMatch = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(trimmed);
+      section = topMatch ? topMatch[1] : null;
+      const topField = section ? TOP_LEVEL_META_FIELDS[section] : undefined;
+      if (topField && topMatch[2]) {
+        meta[topField] = unquoteYamlScalar(topMatch[2]);
+      }
+      continue;
+    }
+
+    if (indent === 2 && section) {
+      const fieldMatch = /^(name|url):\s*(.+)$/.exec(trimmed);
+      const targetKey = fieldMatch ? NESTED_META_FIELDS[`${section}.${fieldMatch[1]}`] : undefined;
+      if (targetKey) {
+        meta[targetKey] = unquoteYamlScalar(fieldMatch[2]);
+      }
+    }
+  }
+
+  return meta;
 }
 
 /**
@@ -612,6 +669,15 @@ function main(argv) {
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+
+  const rawHtml = fs.readFileSync(outPath, "utf8");
+  const pageMeta = parseForkYamlMetadata(yamlText);
+  const styledHtml = enhanceForkDiffHtml(rawHtml, {
+    ...pageMeta,
+    baseHash,
+    forkHash,
+  });
+  fs.writeFileSync(outPath, styledHtml, "utf8");
 
   const logoSource = path.resolve(repoRoot, DEFAULT_LOGO_SOURCE);
   if (fs.existsSync(logoSource)) {
