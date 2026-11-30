@@ -1,5 +1,6 @@
 import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-locales";
 import { composerStatusLineLocales } from "./composer-statusline-locales";
+import { desktopZoomLocales } from "./desktop-zoom-locales";
 import { pluginGallery } from "./plugin-gallery";
 import { interactiveCardsI18n } from "./interactive-cards";
 
@@ -7,6 +8,7 @@ export const en = {
   interactiveCards: interactiveCardsI18n.en,
   chatQuotes: chatQuotesLocales.en,
   composerStatusLine: composerStatusLineLocales.en,
+  desktopZoom: desktopZoomLocales.en,
   pluginCombobox: {
     searching: "Searching…",
     empty: "No results",

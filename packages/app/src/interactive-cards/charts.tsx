@@ -985,7 +985,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   chartTitle: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13,
+    fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foreground,
   },
@@ -1014,14 +1014,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   donutCenterValue: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 16,
+    fontSize: theme.fontSize.lg,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foreground,
     textAlign: "center",
   },
   donutCenterLabel: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 10.5,
+    fontSize: Math.max(10, theme.fontSize.sm - 1),
     color: theme.colors.foregroundMuted,
     textAlign: "center",
   },
@@ -1047,7 +1047,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   axisLabel: {
     fontFamily: theme.fontFamily.mono,
-    fontSize: 10,
+    fontSize: Math.max(10, theme.fontSize.sm - 2),
     color: theme.colors.foregroundMuted,
   },
   xAxisLabel: {
@@ -1097,7 +1097,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   legendValue: {
     fontFamily: theme.fontFamily.mono,
-    fontSize: 11,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
     marginLeft: "auto",
   },
@@ -1130,7 +1130,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   tooltipText: {
     fontFamily: theme.fontFamily.mono,
-    fontSize: 11,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   rowPressed: {

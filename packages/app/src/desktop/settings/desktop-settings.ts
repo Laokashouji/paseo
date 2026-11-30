@@ -1,6 +1,7 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getIsElectron } from "@/constants/platform";
+import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { invokeDesktopCommand } from "@/desktop/electron/invoke";
 import {
   useDesktopIpcErrorReporter,
@@ -10,6 +11,14 @@ import type { ReleaseChannel } from "@/hooks/use-settings";
 import { i18n } from "@/i18n/i18next";
 
 const DESKTOP_SETTINGS_QUERY_KEY = ["desktop-settings"] as const;
+const DESKTOP_SETTINGS_CHANGED_EVENT = "desktop-settings-changed";
+
+export const DEFAULT_DESKTOP_ZOOM_FACTOR = 1;
+export const MIN_DESKTOP_ZOOM_FACTOR = 0.75;
+export const MAX_DESKTOP_ZOOM_FACTOR = 2;
+export const DESKTOP_ZOOM_FACTORS = [0.75, 0.85, 0.9, 1, 1.1, 1.25, 1.4, 1.5, 1.75, 2] as const;
+
+const ZOOM_STEP_EPSILON = 0.001;
 
 export type DesktopUpdateMode = "automatic" | "notify" | "off";
 
@@ -25,6 +34,9 @@ export interface DesktopSettings {
     manageBuiltInDaemon: boolean;
     keepRunningAfterQuit: boolean;
   };
+  display: {
+    zoomFactor: number;
+  };
 }
 
 export interface DesktopSettingsPatch {
@@ -32,6 +44,7 @@ export interface DesktopSettingsPatch {
   updates?: Partial<DesktopSettings["updates"]>;
   notifications?: Partial<DesktopSettings["notifications"]>;
   daemon?: Partial<DesktopSettings["daemon"]>;
+  display?: Partial<DesktopSettings["display"]>;
 }
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
@@ -46,7 +59,117 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
     manageBuiltInDaemon: true,
     keepRunningAfterQuit: false,
   },
+  display: {
+    zoomFactor: DEFAULT_DESKTOP_ZOOM_FACTOR,
+  },
 };
+
+export function clampDesktopZoomFactor(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_DESKTOP_ZOOM_FACTOR;
+  }
+  const clamped = Math.min(MAX_DESKTOP_ZOOM_FACTOR, Math.max(MIN_DESKTOP_ZOOM_FACTOR, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function stepDesktopZoomFactor(current: number, direction: "in" | "out"): number {
+  const normalized = clampDesktopZoomFactor(current);
+  if (direction === "in") {
+    for (const step of DESKTOP_ZOOM_FACTORS) {
+      if (step > normalized + ZOOM_STEP_EPSILON) {
+        return step;
+      }
+    }
+    return MAX_DESKTOP_ZOOM_FACTOR;
+  }
+
+  for (let index = DESKTOP_ZOOM_FACTORS.length - 1; index >= 0; index -= 1) {
+    const step = DESKTOP_ZOOM_FACTORS[index];
+    if (step !== undefined && step < normalized - ZOOM_STEP_EPSILON) {
+      return step;
+    }
+  }
+  return MIN_DESKTOP_ZOOM_FACTOR;
+}
+
+export function formatDesktopZoomPercent(zoomFactor: number): string {
+  return `${Math.round(clampDesktopZoomFactor(zoomFactor) * 100)}%`;
+}
+
+// Lightweight external store so providers mounted above ToastProvider (such as
+// WindowChromeProvider) can subscribe to zoomFactor without invoking useToast.
+let desktopZoomFactorSnapshot = DEFAULT_DESKTOP_ZOOM_FACTOR;
+const zoomFactorListeners = new Set<() => void>();
+
+function setDesktopZoomFactorSnapshot(next: number): void {
+  const clamped = clampDesktopZoomFactor(next);
+  if (clamped === desktopZoomFactorSnapshot) {
+    return;
+  }
+  desktopZoomFactorSnapshot = clamped;
+  for (const listener of zoomFactorListeners) {
+    listener();
+  }
+}
+
+function subscribeDesktopZoomFactor(listener: () => void): () => void {
+  zoomFactorListeners.add(listener);
+  return () => {
+    zoomFactorListeners.delete(listener);
+  };
+}
+
+function getDesktopZoomFactorSnapshot(): number {
+  return desktopZoomFactorSnapshot;
+}
+
+export function useDesktopZoomFactor(): number {
+  return useSyncExternalStore(
+    subscribeDesktopZoomFactor,
+    getDesktopZoomFactorSnapshot,
+    () => DEFAULT_DESKTOP_ZOOM_FACTOR,
+  );
+}
+
+export function useSyncDesktopSettingsEvents(): void {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (!getIsElectron()) {
+      return;
+    }
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    void (async () => {
+      try {
+        const dispose = await listenToDesktopEvent<unknown>(
+          DESKTOP_SETTINGS_CHANGED_EVENT,
+          (payload) => {
+            if (!active) {
+              return;
+            }
+            const next = parseDesktopSettings(payload);
+            setDesktopZoomFactorSnapshot(next.display.zoomFactor);
+            queryClient.setQueryData<DesktopSettings>(DESKTOP_SETTINGS_QUERY_KEY, next);
+          },
+        );
+        if (active) {
+          unlisten = dispose;
+        } else {
+          dispose();
+        }
+      } catch (error) {
+        console.warn("[DesktopSettings] Failed to subscribe to settings updates", error);
+      }
+    })();
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [queryClient]);
+}
 
 export function useDesktopSettings(): {
   settings: DesktopSettings;
@@ -85,17 +208,18 @@ export function useDesktopSettings(): {
       const previous =
         queryClient.getQueryData<DesktopSettings>(DESKTOP_SETTINGS_QUERY_KEY) ??
         DEFAULT_DESKTOP_SETTINGS;
-      queryClient.setQueryData<DesktopSettings>(
-        DESKTOP_SETTINGS_QUERY_KEY,
-        mergeDesktopSettings(previous, updates),
-      );
+      const optimistic = mergeDesktopSettings(previous, updates);
+      setDesktopZoomFactorSnapshot(optimistic.display.zoomFactor);
+      queryClient.setQueryData<DesktopSettings>(DESKTOP_SETTINGS_QUERY_KEY, optimistic);
       return { previous };
     },
     onSuccess: (persisted) => {
+      setDesktopZoomFactorSnapshot(persisted.display.zoomFactor);
       queryClient.setQueryData<DesktopSettings>(DESKTOP_SETTINGS_QUERY_KEY, persisted);
     },
     onError: (saveError, _updates, context) => {
       if (context) {
+        setDesktopZoomFactorSnapshot(context.previous.display.zoomFactor);
         queryClient.setQueryData<DesktopSettings>(DESKTOP_SETTINGS_QUERY_KEY, context.previous);
       }
       reportError({
@@ -134,7 +258,9 @@ export async function loadDesktopSettings(): Promise<DesktopSettings> {
   if (!getIsElectron()) {
     return DEFAULT_DESKTOP_SETTINGS;
   }
-  return parseDesktopSettings(await invokeDesktopCommand<unknown>("get_desktop_settings"));
+  const parsed = parseDesktopSettings(await invokeDesktopCommand<unknown>("get_desktop_settings"));
+  setDesktopZoomFactorSnapshot(parsed.display.zoomFactor);
+  return parsed;
 }
 
 export async function updatePersistedDesktopSettings(
@@ -143,9 +269,11 @@ export async function updatePersistedDesktopSettings(
   if (!getIsElectron()) {
     return DEFAULT_DESKTOP_SETTINGS;
   }
-  return parseDesktopSettings(
+  const parsed = parseDesktopSettings(
     await invokeDesktopCommand<unknown>("patch_desktop_settings", normalizePatch(updates)),
   );
+  setDesktopZoomFactorSnapshot(parsed.display.zoomFactor);
+  return parsed;
 }
 
 export async function migrateLegacyDesktopSettings(input: {
@@ -165,11 +293,12 @@ function parseUpdateMode(value: unknown): DesktopUpdateMode {
   return DEFAULT_DESKTOP_SETTINGS.updates.mode;
 }
 
-function parseDesktopSettings(raw: unknown): DesktopSettings {
+export function parseDesktopSettings(raw: unknown): DesktopSettings {
   const record = isRecord(raw) ? raw : {};
   const updates = isRecord(record.updates) ? record.updates : {};
   const notifications = isRecord(record.notifications) ? record.notifications : {};
   const daemon = isRecord(record.daemon) ? record.daemon : {};
+  const display = isRecord(record.display) ? record.display : {};
 
   return {
     releaseChannel: record.releaseChannel === "beta" ? "beta" : "stable",
@@ -192,6 +321,12 @@ function parseDesktopSettings(raw: unknown): DesktopSettings {
           ? daemon.keepRunningAfterQuit
           : DEFAULT_DESKTOP_SETTINGS.daemon.keepRunningAfterQuit,
     },
+    display: {
+      zoomFactor:
+        typeof display.zoomFactor === "number" && Number.isFinite(display.zoomFactor)
+          ? clampDesktopZoomFactor(display.zoomFactor)
+          : DEFAULT_DESKTOP_SETTINGS.display.zoomFactor,
+    },
   };
 }
 
@@ -199,6 +334,10 @@ function mergeDesktopSettings(
   current: DesktopSettings,
   updates: DesktopSettingsPatch,
 ): DesktopSettings {
+  const nextZoom =
+    updates.display?.zoomFactor !== undefined
+      ? clampDesktopZoomFactor(updates.display.zoomFactor)
+      : current.display.zoomFactor;
   return {
     releaseChannel: updates.releaseChannel ?? current.releaseChannel,
     updates: {
@@ -213,6 +352,11 @@ function mergeDesktopSettings(
       ...current.daemon,
       ...updates.daemon,
     },
+    display: {
+      ...current.display,
+      ...updates.display,
+      zoomFactor: nextZoom,
+    },
   };
 }
 
@@ -222,6 +366,7 @@ function normalizePatch(updates: DesktopSettingsPatch): Record<string, unknown> 
     ...(updates.updates ? { updates: updates.updates } : {}),
     ...(updates.notifications ? { notifications: updates.notifications } : {}),
     ...(updates.daemon ? { daemon: updates.daemon } : {}),
+    ...(updates.display ? { display: updates.display } : {}),
   };
 }
 

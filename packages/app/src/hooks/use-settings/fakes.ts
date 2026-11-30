@@ -42,6 +42,9 @@ const DEFAULT_DESKTOP: DesktopSettings = {
     manageBuiltInDaemon: true,
     keepRunningAfterQuit: false,
   },
+  display: {
+    zoomFactor: 1,
+  },
 };
 
 export function createFakeDesktopBridge(

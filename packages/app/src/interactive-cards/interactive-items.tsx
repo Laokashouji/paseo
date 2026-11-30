@@ -83,12 +83,16 @@ const webDateInputNormalMapping = (theme: Theme) => ({
   color: theme.colors.foreground,
   backgroundColor: theme.colors.surface1,
   borderColor: theme.colors.border,
+  fontFamily: theme.fontFamily.ui,
+  fontSize: theme.fontSize.base,
 });
 
 const webDateInputErrorMapping = (theme: Theme) => ({
   color: theme.colors.foreground,
   backgroundColor: theme.colors.surface1,
   borderColor: theme.colors.statusDanger,
+  fontFamily: theme.fontFamily.ui,
+  fontSize: theme.fontSize.base,
 });
 
 const IconBadge = memo(function IconBadge({
@@ -383,6 +387,8 @@ function WebDateTimeInput({
   color,
   backgroundColor,
   borderColor,
+  fontFamily,
+  fontSize,
 }: {
   kind: "date" | "time" | "datetime";
   value: string;
@@ -391,6 +397,8 @@ function WebDateTimeInput({
   color: string;
   backgroundColor: string;
   borderColor: string;
+  fontFamily: string;
+  fontSize: number;
 }) {
   const inputType = kind === "datetime" ? "datetime-local" : kind;
   return createElement("input", {
@@ -405,7 +413,8 @@ function WebDateTimeInput({
       border: `1px solid ${borderColor}`,
       backgroundColor,
       color,
-      fontSize: 13,
+      fontFamily,
+      fontSize,
       outline: "none",
       maxWidth: 260,
       opacity: disabled ? 0.6 : 1,
@@ -1090,8 +1099,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   rowTitle: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.45),
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
   },
@@ -1100,18 +1109,18 @@ const styles = StyleSheet.create((theme) => ({
   },
   rowSubtitle: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 12.5,
-    lineHeight: 18,
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.sm * 1.5),
     color: theme.colors.foregroundMuted,
   },
   rowValue: {
     fontFamily: theme.fontFamily.mono,
-    fontSize: 12.5,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   linkTitle: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13.5,
+    fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.accent,
   },
@@ -1138,8 +1147,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   toggleLabel: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.45),
     color: theme.colors.foreground,
   },
   fieldBlock: {
@@ -1149,7 +1158,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   fieldLabel: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 12.5,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foregroundMuted,
   },
@@ -1158,13 +1167,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   fieldDetail: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.sm * 1.45),
     color: theme.colors.foregroundMuted,
   },
   fieldError: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 12,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.statusDanger,
   },
   choiceList: {
@@ -1189,8 +1198,8 @@ const styles = StyleSheet.create((theme) => ({
   choiceOptionIndex: {
     minWidth: 22,
     fontFamily: theme.fontFamily.mono,
-    fontSize: 12.5,
-    lineHeight: 19,
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.base * 1.4),
     color: theme.colors.foregroundMuted,
   },
   choiceOptionIndexActive: {
@@ -1204,8 +1213,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   choiceOptionLabel: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13.5,
-    lineHeight: 19,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.4),
     color: theme.colors.foreground,
   },
   choiceOptionLabelActive: {
@@ -1214,8 +1223,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   choiceOptionDescription: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.sm * 1.45),
     color: theme.colors.foregroundMuted,
   },
   choiceOptionCheckSlot: {
@@ -1252,7 +1261,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[1.5],
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13,
+    fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
   },
   textInput: {
@@ -1264,7 +1273,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13.5,
+    fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
   },
   textInputNarrow: {

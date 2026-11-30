@@ -1152,13 +1152,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   cardTitle: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 15,
+    fontSize: theme.fontSize.lg,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foreground,
   },
   cardSubtitle: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 12.5,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   cardSurface: {
@@ -1180,7 +1180,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   sectionTitle: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13,
+    fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foreground,
   },
@@ -1261,7 +1261,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   statusFooterText: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 12.5,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   retryFooter: {
@@ -1305,8 +1305,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   modalBody: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13.5,
-    lineHeight: 20,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.45),
     color: theme.colors.foreground,
   },
   modalPreview: {

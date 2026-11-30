@@ -503,7 +503,7 @@ const styles = StyleSheet.create((theme) => ({
   excerptText: {
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
-    lineHeight: 18,
+    lineHeight: Math.round(theme.fontSize.sm * 1.5),
     color: theme.colors.foreground,
     ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
@@ -520,9 +520,9 @@ const styles = StyleSheet.create((theme) => ({
   commentBadgeText: {
     color: "#ffffff",
     fontFamily: theme.fontFamily.ui,
-    fontSize: 10,
+    fontSize: Math.max(10, theme.fontSize.sm - 2),
     fontWeight: theme.fontWeight.semibold,
-    lineHeight: 12,
+    lineHeight: Math.max(12, theme.fontSize.sm),
   },
   commentExcerptBox: {
     backgroundColor: theme.colors.surface1,
@@ -534,7 +534,7 @@ const styles = StyleSheet.create((theme) => ({
   commentExcerptText: {
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
-    lineHeight: 17,
+    lineHeight: Math.round(theme.fontSize.sm * 1.45),
     color: theme.colors.foregroundMuted,
     ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
@@ -552,12 +552,12 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     fontFamily: theme.fontFamily.ui,
-    fontSize: 11,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   commentCounterText: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 11,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   commentBodyPreviewButton: {
@@ -569,14 +569,14 @@ const styles = StyleSheet.create((theme) => ({
   commentBodyPreviewText: {
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
-    lineHeight: 18,
+    lineHeight: Math.round(theme.fontSize.sm * 1.5),
     color: theme.colors.foreground,
     ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
   commentBodyPlaceholderText: {
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
-    lineHeight: 18,
+    lineHeight: Math.round(theme.fontSize.sm * 1.5),
     color: theme.colors.foregroundMuted,
     fontStyle: "italic",
   },

@@ -138,8 +138,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   fallbackText: {
     fontFamily: theme.fontFamily.ui,
-    fontSize: 13.5,
-    lineHeight: 20,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.45),
     color: theme.colors.foregroundMuted,
   },
 }));

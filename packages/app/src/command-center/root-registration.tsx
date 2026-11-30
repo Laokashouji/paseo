@@ -14,12 +14,22 @@ import {
   Keyboard,
   PanelLeft,
   Plus,
+  RotateCcw,
   Settings,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { getIsElectron } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
 import { getDesktopHost } from "@/desktop/host";
+import {
+  DEFAULT_DESKTOP_ZOOM_FACTOR,
+  formatDesktopZoomPercent,
+  stepDesktopZoomFactor,
+  useDesktopSettings,
+} from "@/desktop/settings/desktop-settings";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useImportSession } from "@/hooks/use-import-session";
@@ -69,6 +79,81 @@ const ThemedPanelLeft = withUnistyles(PanelLeft, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const BrowserHostCopyIcon = getCommandCenterIcon(Copy);
+const ZoomInIcon = getCommandCenterIcon(ZoomIn);
+const ZoomOutIcon = getCommandCenterIcon(ZoomOut);
+const ZoomResetIcon = getCommandCenterIcon(RotateCcw);
+
+function buildDesktopZoomContributions(input: {
+  zoomFactor: number;
+  sectionTitle: string;
+  labels: {
+    zoomIn: string;
+    zoomOut: string;
+    zoomReset: string;
+    currentSubtitle: string;
+  };
+  onSetZoomFactor: (next: number) => void;
+}): CommandCenterContribution[] {
+  return [
+    {
+      id: "desktop-zoom-in",
+      group: "actions",
+      groupRank: 0,
+      rank: 10,
+      keywords: ["zoom", "in", "larger", "bigger", "scale", "font", "size", "放大", "缩放", "字体"],
+      visibility: "query",
+      run: () => {
+        input.onSetZoomFactor(stepDesktopZoomFactor(input.zoomFactor, "in"));
+      },
+      presentation: {
+        kind: "action",
+        title: input.labels.zoomIn,
+        subtitle: input.labels.currentSubtitle,
+        sectionTitle: input.sectionTitle,
+        icon: ZoomInIcon,
+        shortcutKeys: [["mod", "="]],
+      },
+    },
+    {
+      id: "desktop-zoom-out",
+      group: "actions",
+      groupRank: 0,
+      rank: 11,
+      keywords: ["zoom", "out", "smaller", "scale", "font", "size", "缩小", "缩放", "字体"],
+      visibility: "query",
+      run: () => {
+        input.onSetZoomFactor(stepDesktopZoomFactor(input.zoomFactor, "out"));
+      },
+      presentation: {
+        kind: "action",
+        title: input.labels.zoomOut,
+        subtitle: input.labels.currentSubtitle,
+        sectionTitle: input.sectionTitle,
+        icon: ZoomOutIcon,
+        shortcutKeys: [["mod", "-"]],
+      },
+    },
+    {
+      id: "desktop-zoom-reset",
+      group: "actions",
+      groupRank: 0,
+      rank: 12,
+      keywords: ["zoom", "reset", "actual", "100%", "default", "scale", "重置", "缩放", "恢复"],
+      visibility: "query",
+      run: () => {
+        input.onSetZoomFactor(DEFAULT_DESKTOP_ZOOM_FACTOR);
+      },
+      presentation: {
+        kind: "action",
+        title: input.labels.zoomReset,
+        subtitle: input.labels.currentSubtitle,
+        sectionTitle: input.sectionTitle,
+        icon: ZoomResetIcon,
+        shortcutKeys: [["mod", "0"]],
+      },
+    },
+  ];
+}
 
 function PlusIcon({ size }: CommandCenterIconProps) {
   return <ThemedPlus size={size} strokeWidth={2.4} />;
@@ -119,6 +204,9 @@ export function CommandCenterRootActions() {
   const { t } = useTranslation();
   const toast = useToast();
   const browserHostLabel = getDesktopHost()?.browserHostLabel;
+  const isElectron = getIsElectron();
+  const { settings: desktopSettings, updateSettings: updateDesktopSettings } = useDesktopSettings();
+  const desktopZoomFactor = desktopSettings.display.zoomFactor;
   const { overrides } = useKeyboardShortcutOverrides();
   const shortcutsAvailable = useHardwareKeyboardPresent();
   const openAddProject = useOpenAddProject();
@@ -351,6 +439,25 @@ export function CommandCenterRootActions() {
       });
     }
 
+    if (isElectron) {
+      const percent = formatDesktopZoomPercent(desktopZoomFactor);
+      availableActions.push(
+        ...buildDesktopZoomContributions({
+          zoomFactor: desktopZoomFactor,
+          sectionTitle: t("shell.commandCenter.actions"),
+          labels: {
+            zoomIn: t("desktopZoom.commandZoomIn"),
+            zoomOut: t("desktopZoom.commandZoomOut"),
+            zoomReset: t("desktopZoom.commandZoomReset"),
+            currentSubtitle: t("desktopZoom.currentPercent", { percent }),
+          },
+          onSetZoomFactor: (next) => {
+            void updateDesktopSettings({ display: { zoomFactor: next } });
+          },
+        }),
+      );
+    }
+
     availableActions.push(
       buildGroupingContribution({
         groupMode,
@@ -367,8 +474,10 @@ export function CommandCenterRootActions() {
     return availableActions;
   }, [
     browserHostLabel,
+    desktopZoomFactor,
     groupMode,
     homeRoute,
+    isElectron,
     keyboardActionDispatcher,
     openAddProject,
     openImportSession,
@@ -383,6 +492,7 @@ export function CommandCenterRootActions() {
     t,
     toast,
     toggleAgentList,
+    updateDesktopSettings,
   ]);
 
   useCommandCenterActions({ sourceId: "root", enabled: true, actions });

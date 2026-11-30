@@ -28,9 +28,16 @@ import {
   type AppSettings,
   type ContentWidthPreset,
 } from "@/hooks/use-settings";
+import {
+  DEFAULT_DESKTOP_ZOOM_FACTOR,
+  DESKTOP_ZOOM_FACTORS,
+  formatDesktopZoomPercent,
+  useDesktopSettings,
+} from "@/desktop/settings/desktop-settings";
 import { DEFAULT_MONO_FONT_STACK, DEFAULT_UI_FONT_STACK } from "@/styles/theme";
-import { isNative } from "@/constants/platform";
+import { getIsElectron, isNative } from "@/constants/platform";
 import { settingsStyles } from "@/styles/settings";
+import { getShortcutOs } from "@/utils/shortcut-platform";
 import { AppearancePreview } from "./appearance-preview";
 
 // Subscribe the input leaf to numeric theme changes without resetting its editing state.
@@ -200,6 +207,70 @@ function ContentWidthRow({
           { value: "full", label: t("settings.appearance.layout.contentWidthFull") },
         ]}
       />
+    </View>
+  );
+}
+
+function ZoomMenuItem({
+  factor,
+  selected,
+  onSelect,
+}: {
+  factor: number;
+  selected: boolean;
+  onSelect: (factor: number) => void;
+}) {
+  const { t } = useTranslation();
+  const handleSelect = useCallback(() => {
+    onSelect(factor);
+  }, [factor, onSelect]);
+  const percent = formatDesktopZoomPercent(factor);
+  const label =
+    factor === DEFAULT_DESKTOP_ZOOM_FACTOR ? t("desktopZoom.defaultOption", { percent }) : percent;
+  return (
+    <DropdownMenuItem selected={selected} onSelect={handleSelect}>
+      {label}
+    </DropdownMenuItem>
+  );
+}
+
+function InterfaceZoomRow() {
+  const { t } = useTranslation();
+  const { settings: desktopSettings, updateSettings: updateDesktopSettings } = useDesktopSettings();
+  const currentZoom = desktopSettings.display.zoomFactor;
+  const selectedLabel = formatDesktopZoomPercent(currentZoom);
+  const hintKey = getShortcutOs() === "mac" ? "desktopZoom.hintMac" : "desktopZoom.hintOther";
+
+  const handleSelectZoom = useCallback(
+    (zoomFactor: number) => {
+      void updateDesktopSettings({ display: { zoomFactor } });
+    },
+    [updateDesktopSettings],
+  );
+
+  return (
+    <View style={styles.rowWithBorder}>
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>{t("desktopZoom.label")}</Text>
+        <Text style={settingsStyles.rowHint}>{t(hintKey)}</Text>
+      </View>
+      <DropdownMenu>
+        <DropdownTrigger
+          accessibilityLabel={t("desktopZoom.accessibilityLabel", { value: selectedLabel })}
+        >
+          {selectedLabel}
+        </DropdownTrigger>
+        <DropdownMenuContent side="bottom" align="end" width={160}>
+          {DESKTOP_ZOOM_FACTORS.map((factor) => (
+            <ZoomMenuItem
+              key={factor}
+              factor={factor}
+              selected={Math.abs(currentZoom - factor) < 0.005}
+              onSelect={handleSelectZoom}
+            />
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </View>
   );
 }
@@ -471,6 +542,7 @@ export function AppearanceSection() {
       <SettingsSection title={t("settings.appearance.layout.title")}>
         <View style={settingsStyles.card}>
           <ContentWidthRow value={settings.contentWidth} onChange={handleContentWidthChange} />
+          {getIsElectron() ? <InterfaceZoomRow /> : null}
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.syntax.title")}>

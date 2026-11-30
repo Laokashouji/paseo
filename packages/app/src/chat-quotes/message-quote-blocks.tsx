@@ -233,7 +233,7 @@ const styles = StyleSheet.create((theme) => ({
   summaryText: {
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
-    lineHeight: 19,
+    lineHeight: Math.round(theme.fontSize.sm * 1.55),
     color: theme.colors.foregroundMuted,
     ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
@@ -244,7 +244,7 @@ const styles = StyleSheet.create((theme) => ({
   expandedText: {
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
-    lineHeight: 19,
+    lineHeight: Math.round(theme.fontSize.sm * 1.55),
     color: theme.colors.foreground,
     ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
@@ -271,9 +271,9 @@ const styles = StyleSheet.create((theme) => ({
   commentBadgeText: {
     color: "#ffffff",
     fontFamily: theme.fontFamily.ui,
-    fontSize: 10,
+    fontSize: Math.max(10, theme.fontSize.sm - 2),
     fontWeight: theme.fontWeight.semibold,
-    lineHeight: 12,
+    lineHeight: Math.max(12, theme.fontSize.sm),
   },
   commentExcerptBox: {
     backgroundColor: theme.colors.surface1,
@@ -285,14 +285,14 @@ const styles = StyleSheet.create((theme) => ({
   commentExcerptText: {
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
-    lineHeight: 17,
+    lineHeight: Math.round(theme.fontSize.sm * 1.45),
     color: theme.colors.foregroundMuted,
     ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
   commentBodyText: {
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
-    lineHeight: 20,
+    lineHeight: Math.round(theme.fontSize.sm * 1.6),
     color: theme.colors.foreground,
     ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
