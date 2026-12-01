@@ -2,6 +2,12 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.18.508 - 2026-12-01
+
+### 修复
+
+- 修复开启输入框下挂状态栏时，打开或切换至带有 PR 的工作区触发渲染死循环导致应用报错崩溃的问题
+
 ## 0.18.507 - 2026-11-30
 
 ### 修复
