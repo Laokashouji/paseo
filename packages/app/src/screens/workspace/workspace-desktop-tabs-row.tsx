@@ -54,7 +54,10 @@ import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
-import { retainWorkspaceTabMeasuredWidth } from "@/screens/workspace/workspace-tab-layout";
+import {
+  retainWorkspaceTabMeasuredWidth,
+  scaleWorkspaceTabWidthCap,
+} from "@/screens/workspace/workspace-tab-layout";
 import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabIcon,
@@ -75,7 +78,8 @@ import {
   resolveWorkspaceTabChipBackdrop,
   type WorkspaceTabRailSurface,
 } from "@/screens/workspace/workspace-tab-chip-backdrop";
-import type { Theme } from "@/styles/theme";
+import { FONT_SIZE, type Theme } from "@/styles/theme";
+import { useAppSettings } from "@/hooks/use-settings";
 import { RenderProfile } from "@/utils/render-profiler";
 import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
@@ -122,8 +126,17 @@ const TAB_MODIFIED_DOT_SIZE = 8;
 // The tab rail only renders in the wide layout, so the device alone picks its glyph size.
 const TAB_RAIL_GLYPH_SIZE = paneContentToolbarIconSize(false);
 const TAB_MIN_WIDTH = 64;
-const TAB_MAX_WIDTH = 160;
+// 14px 基线字号下 240px 足以容纳 14 个中文字（对齐服务端自动命名上限）
+const TAB_BASE_MAX_WIDTH = 240;
+// 标签栏右侧存在富余空间时允许长标题继续展开，避免单/少标签场景过早截断
+const TAB_EXPANDED_MAX_WIDTH = 400;
+const TAB_EXPANDED_MAX_WIDTH_RATIO = 0.7;
 const TAB_CLOSE_BUTTON_RESERVED_WIDTH = 0;
+const TAB_CHROME_WIDTH =
+  TAB_ICON_WIDTH +
+  TAB_CONTENT_GAP +
+  TAB_CHIP_HORIZONTAL_PADDING * 2 +
+  TAB_CLOSE_BUTTON_RESERVED_WIDTH;
 const TAB_LABEL_LAYOUT_ALLOWANCE = 4;
 const AGENT_TOOLTIP_TITLE_MAX_LENGTH = 80;
 
@@ -182,7 +195,7 @@ function AgentTabTooltipBody({
 
   return (
     <View style={styles.tooltipAgentContent}>
-      <Text style={styles.agentTooltipTitle} numberOfLines={1} ellipsizeMode="tail">
+      <Text style={styles.agentTooltipTitle} numberOfLines={4} ellipsizeMode="tail">
         {title}
       </Text>
       <View style={styles.tooltipAgentMetadata}>
@@ -201,15 +214,17 @@ function AgentTabTooltipBody({
 function TabLabelMeasurement({
   tabKey,
   label,
+  fontSize,
   onMeasure,
 }: {
   tabKey: string;
   label: string;
-  onMeasure: (tabKey: string, label: string, event: LayoutChangeEvent) => void;
+  fontSize: number;
+  onMeasure: (tabKey: string, label: string, fontSize: number, event: LayoutChangeEvent) => void;
 }) {
   const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => onMeasure(tabKey, label, event),
-    [label, onMeasure, tabKey],
+    (event: LayoutChangeEvent) => onMeasure(tabKey, label, fontSize, event),
+    [fontSize, label, onMeasure, tabKey],
   );
 
   return (
@@ -489,6 +504,7 @@ interface WorkspaceTabLabel {
 interface WorkspaceTabLabelMeasurement {
   label: string;
   width: number;
+  fontSize: number;
 }
 
 const TabMeasurementCache = createContext<Map<string, WorkspaceTabLabelMeasurement> | null>(null);
@@ -505,18 +521,24 @@ interface WorkspaceTabTrackSnapshot {
   labelWidths: number[];
 }
 
-function workspaceTabLabelSignature(labels: WorkspaceTabLabel[]): string {
-  return JSON.stringify(labels);
+function workspaceTabLabelSignature(labels: WorkspaceTabLabel[], fontSize: number): string {
+  return JSON.stringify({ fontSize, labels });
 }
 
 function completeWorkspaceTabLabelWidths(
   labels: WorkspaceTabLabel[],
   measurements: Map<string, WorkspaceTabLabelMeasurement>,
+  fontSize: number,
 ): number[] | null {
   const widths: number[] = [];
   for (const { key, label, modified } of labels) {
     const measurement = measurements.get(key);
-    if (!measurement || measurement.label !== label || measurement.width <= 0) {
+    if (
+      !measurement ||
+      measurement.label !== label ||
+      measurement.fontSize !== fontSize ||
+      measurement.width <= 0
+    ) {
       return null;
     }
     // The modified dot sits in the content row, so a modified tab needs that much more width
@@ -1115,6 +1137,8 @@ function ResolvedWorkspaceDesktopTabsRow({
 }: ResolvedWorkspaceDesktopTabsRowProps) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
+  const { settings: appSettings } = useAppSettings();
+  const uiBaseFontSize = appSettings.uiBaseFontSize;
   const newTabKeys = useShortcutKeys("workspace-tab-new");
   const [tabsContainerWidth, setTabsContainerWidth] = useState<number>(0);
   const tabsScrollRef = useRef<ScrollView>(null);
@@ -1147,16 +1171,35 @@ function ResolvedWorkspaceDesktopTabsRow({
           (showPaneSplitActions ? PANE_SPLIT_ACTIONS_RESERVED_WIDTH : 0) +
           (showPaneMaximizeAction ? PANE_MAXIMIZE_ACTION_RESERVED_WIDTH : 0),
       ),
-      rowPaddingHorizontal: TAB_ROW_PADDING_HORIZONTAL,
+      // 首尾 tabSlot 各带有 TAB_CHIP_GAP / 2 外边距，计入行内边距以防展开后贴边裁切 + 按钮
+      rowPaddingHorizontal: TAB_ROW_PADDING_HORIZONTAL + TAB_CHIP_GAP / 2,
       tabGap: TAB_CHIP_GAP,
       minTabWidth: TAB_MIN_WIDTH,
-      maxTabWidth: TAB_MAX_WIDTH,
+      maxTabWidth: scaleWorkspaceTabWidthCap({
+        baseWidth: TAB_BASE_MAX_WIDTH,
+        chromeWidth: TAB_CHROME_WIDTH,
+        fontSize: uiBaseFontSize,
+        baseFontSize: FONT_SIZE.base,
+      }),
+      expandedMaxTabWidth: scaleWorkspaceTabWidthCap({
+        baseWidth: TAB_EXPANDED_MAX_WIDTH,
+        chromeWidth: TAB_CHROME_WIDTH,
+        fontSize: uiBaseFontSize,
+        baseFontSize: FONT_SIZE.base,
+      }),
+      expandedMaxWidthRatio: TAB_EXPANDED_MAX_WIDTH_RATIO,
       tabIconWidth: TAB_ICON_WIDTH,
       tabContentGap: TAB_CONTENT_GAP,
       tabHorizontalPadding: TAB_CHIP_HORIZONTAL_PADDING,
       closeButtonWidth: TAB_CLOSE_BUTTON_RESERVED_WIDTH,
     }),
-    [exitFocusModeWidth, focusModeEnabled, showPaneMaximizeAction, showPaneSplitActions],
+    [
+      exitFocusModeWidth,
+      focusModeEnabled,
+      showPaneMaximizeAction,
+      showPaneSplitActions,
+      uiBaseFontSize,
+    ],
   );
 
   const panePanelKinds = useMemo(() => tabs.map(({ tab }) => tab.kind), [tabs]);
@@ -1202,7 +1245,10 @@ function ResolvedWorkspaceDesktopTabsRow({
       }),
     [fallbackTabLabels, tabs],
   );
-  const tabLabelSignature = useMemo(() => workspaceTabLabelSignature(tabLabels), [tabLabels]);
+  const tabLabelSignature = useMemo(
+    () => workspaceTabLabelSignature(tabLabels, uiBaseFontSize),
+    [tabLabels, uiBaseFontSize],
+  );
   const currentTabLabelKeys = useMemo(() => new Set(tabLabels.map(({ key }) => key)), [tabLabels]);
   useEffect(() => {
     setLabelMeasurements((current) => {
@@ -1221,7 +1267,11 @@ function ResolvedWorkspaceDesktopTabsRow({
     if (tabsContainerWidth <= 0) {
       return;
     }
-    const labelWidths = completeWorkspaceTabLabelWidths(tabLabels, labelMeasurements);
+    const labelWidths = completeWorkspaceTabLabelWidths(
+      tabLabels,
+      labelMeasurements,
+      uiBaseFontSize,
+    );
     if (!labelWidths) {
       return;
     }
@@ -1240,25 +1290,29 @@ function ResolvedWorkspaceDesktopTabsRow({
         labelWidths,
       };
     });
-  }, [labelMeasurements, tabLabelSignature, tabLabels, tabs, tabsContainerWidth]);
+  }, [labelMeasurements, tabLabelSignature, tabLabels, tabs, tabsContainerWidth, uiBaseFontSize]);
 
   useLayoutEffect(() => {
     publishMeasuredTrack();
   }, [publishMeasuredTrack]);
 
   const handleTabLabelLayout = useCallback(
-    (key: string, label: string, event: LayoutChangeEvent) => {
+    (key: string, label: string, fontSize: number, event: LayoutChangeEvent) => {
       const width = Math.ceil(event.nativeEvent.layout.width);
       if (width <= 0) {
         return;
       }
       setLabelMeasurements((current) => {
         const measurement = current.get(key);
-        if (measurement?.label === label && measurement.width === width) {
+        if (
+          measurement?.label === label &&
+          measurement.fontSize === fontSize &&
+          measurement.width === width
+        ) {
           return current;
         }
         const next = new Map(current);
-        next.set(key, { label, width });
+        next.set(key, { label, width, fontSize });
         return next;
       });
     },
@@ -1420,9 +1474,10 @@ function ResolvedWorkspaceDesktopTabsRow({
       >
         {tabLabels.map(({ key, label }) => (
           <TabLabelMeasurement
-            key={`${key}:${label}`}
+            key={`${key}:${label}:${uiBaseFontSize}`}
             tabKey={key}
             label={label}
+            fontSize={uiBaseFontSize}
             onMeasure={handleTabLabelLayout}
           />
         ))}
@@ -1819,6 +1874,7 @@ const styles = StyleSheet.create((theme) => ({
   agentTooltipTitle: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.4),
   },
   tooltipAgentMetadata: {
     flexDirection: "row",

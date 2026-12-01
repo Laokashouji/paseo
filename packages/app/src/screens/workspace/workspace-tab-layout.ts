@@ -6,6 +6,8 @@ export function shouldUseCompactWorkspaceHeader(width: number): boolean {
 
 export type WorkspaceTabCloseButtonPolicy = "all" | "none";
 
+export const BASE_TAB_FONT_SIZE = 14;
+
 export interface WorkspaceTabLayoutMetrics {
   rowHorizontalInset: number;
   actionsReservedWidth: number;
@@ -13,6 +15,10 @@ export interface WorkspaceTabLayoutMetrics {
   tabGap: number;
   minTabWidth: number;
   maxTabWidth: number;
+  /** Upper bound a long tab may expand to when the row has unused horizontal space. */
+  expandedMaxTabWidth?: number;
+  /** Maximum fraction of `availableTabsWidth` a single tab may occupy via expansion. */
+  expandedMaxWidthRatio?: number;
   tabIconWidth: number;
   tabContentGap: number;
   tabHorizontalPadding: number;
@@ -62,6 +68,67 @@ function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
+export function scaleWorkspaceTabWidthCap(input: {
+  baseWidth: number;
+  chromeWidth: number;
+  fontSize: number;
+  baseFontSize?: number;
+}): number {
+  const baseFontSize = input.baseFontSize ?? BASE_TAB_FONT_SIZE;
+  const scale =
+    Number.isFinite(input.fontSize) && input.fontSize > 0 && baseFontSize > 0
+      ? input.fontSize / baseFontSize
+      : 1;
+  // 仅按字号缩放文本区预算，图标与内边距保持固定像素
+  const textBudget = Math.max(0, input.baseWidth - input.chromeWidth);
+  return Math.round(input.chromeWidth + textBudget * scale);
+}
+
+function expandWorkspaceTabWidths(input: {
+  baseWidths: number[];
+  unclampedWidths: number[];
+  availableTabsWidth: number;
+  maxExpandedWidth: number;
+}): number[] {
+  const widths = input.baseWidths.map((width) => Math.round(width));
+  const targets = input.unclampedWidths.map((width, index) =>
+    Math.max(widths[index], Math.round(Math.min(width, input.maxExpandedWidth))),
+  );
+  const baseTotal = widths.reduce((total, width) => total + width, 0);
+  let remaining = Math.max(0, Math.floor(input.availableTabsWidth) - baseTotal);
+
+  // 注水分配剩余空间：优先让缺口较小的长标签完整显示，且总宽严格不超过可用宽度
+  while (remaining > 0) {
+    const needy: number[] = [];
+    for (let index = 0; index < widths.length; index += 1) {
+      if (widths[index] < targets[index]) {
+        needy.push(index);
+      }
+    }
+    if (needy.length === 0) {
+      break;
+    }
+    if (remaining < needy.length) {
+      needy.sort(
+        (left, right) =>
+          targets[right] - widths[right] - (targets[left] - widths[left]) || left - right,
+      );
+      for (let index = 0; index < remaining; index += 1) {
+        widths[needy[index]] += 1;
+      }
+      break;
+    }
+    const share = Math.floor(remaining / needy.length);
+    for (const index of needy) {
+      const grant = Math.min(share, targets[index] - widths[index]);
+      widths[index] += grant;
+      remaining -= grant;
+    }
+  }
+
+  return widths;
+}
+
 export function computeWorkspaceTabLayout(
   input: WorkspaceTabLayoutInput,
 ): WorkspaceTabLayoutResult {
@@ -87,8 +154,12 @@ export function computeWorkspaceTabLayout(
     input.metrics.tabContentGap +
     input.metrics.tabHorizontalPadding * 2 +
     input.metrics.closeButtonWidth;
-  const naturalWidths = input.tabLabelWidths.map((labelWidth) =>
-    clamp(tabChromeWidth + labelWidth, input.metrics.minTabWidth, input.metrics.maxTabWidth),
+  const unclampedWidths = input.tabLabelWidths.map((labelWidth) =>
+    Math.max(input.metrics.minTabWidth, tabChromeWidth + labelWidth),
+  );
+  const baseMaxTabWidth = Math.max(input.metrics.minTabWidth, input.metrics.maxTabWidth);
+  const naturalWidths = unclampedWidths.map((width) =>
+    clamp(width, input.metrics.minTabWidth, baseMaxTabWidth),
   );
   const naturalTotalWidth = naturalWidths.reduce((total, width) => total + width, 0);
   const minimumTotalWidth = input.metrics.minTabWidth * tabCount;
@@ -99,6 +170,18 @@ export function computeWorkspaceTabLayout(
     ? naturalTotalWidth > availableTabsWidth
     : availableTabsWidth < minimumTotalWidth;
 
+  const rawExpandedMaxWidth = Math.max(
+    baseMaxTabWidth,
+    input.metrics.expandedMaxTabWidth ?? baseMaxTabWidth,
+  );
+  const ratioCap =
+    typeof input.metrics.expandedMaxWidthRatio === "number" &&
+    Number.isFinite(input.metrics.expandedMaxWidthRatio) &&
+    input.metrics.expandedMaxWidthRatio > 0
+      ? Math.floor(availableTabsWidth * input.metrics.expandedMaxWidthRatio)
+      : rawExpandedMaxWidth;
+  const effectiveExpandedMaxWidth = clamp(ratioCap, baseMaxTabWidth, rawExpandedMaxWidth);
+
   let resolvedWidths = naturalWidths;
   if (
     !requiresHorizontalScrollFallback &&
@@ -107,14 +190,25 @@ export function computeWorkspaceTabLayout(
   ) {
     const widthToRemove = naturalTotalWidth - availableTabsWidth;
     const shrinkCapacity = naturalTotalWidth - minimumTotalWidth;
-    const shrinkRatio = widthToRemove / shrinkCapacity;
+    const shrinkRatio = shrinkCapacity > 0 ? widthToRemove / shrinkCapacity : 0;
     resolvedWidths = naturalWidths.map(
       (width) => width - (width - input.metrics.minTabWidth) * shrinkRatio,
     );
+  } else if (
+    !requiresHorizontalScrollFallback &&
+    availableTabsWidth > naturalTotalWidth &&
+    effectiveExpandedMaxWidth > baseMaxTabWidth
+  ) {
+    resolvedWidths = expandWorkspaceTabWidths({
+      baseWidths: naturalWidths,
+      unclampedWidths,
+      availableTabsWidth,
+      maxExpandedWidth: effectiveExpandedMaxWidth,
+    });
   }
 
   const roundedWidths = resolvedWidths.map((width) =>
-    Math.round(clamp(width, input.metrics.minTabWidth, input.metrics.maxTabWidth)),
+    Math.round(clamp(width, input.metrics.minTabWidth, effectiveExpandedMaxWidth)),
   );
 
   return {
