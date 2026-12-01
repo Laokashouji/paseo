@@ -35,7 +35,7 @@ import {
   PluginComposerStatusItemHost,
   usePluginComposerStatusItemsByKey,
 } from "@/plugins/composer-status-items";
-import { useSessionStore } from "@/stores/session-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import type { Theme } from "@/styles/theme";
 import { useHostReportsUsage } from "@/usage";
@@ -87,11 +87,29 @@ interface StatusLineAgentData {
   sessionMetrics: AgentMetric[];
 }
 
+type WorkspacePullRequest = NonNullable<
+  NonNullable<WorkspaceDescriptor["githubRuntime"]>["pullRequest"]
+>;
+
+interface StatusLineWorkspaceSnapshot {
+  currentBranch: string | null;
+  diffStat: WorkspaceDescriptor["diffStat"];
+  pullRequest: WorkspacePullRequest | null;
+  forge: string | null;
+}
+
 interface StatusLineWorkspaceData {
   currentBranch: string | null;
-  diffStat: { additions: number; deletions: number } | null;
+  diffStat: WorkspaceDescriptor["diffStat"];
   prHint: PrHint | null;
 }
+
+const EMPTY_WORKSPACE_SNAPSHOT: StatusLineWorkspaceSnapshot = {
+  currentBranch: null,
+  diffStat: null,
+  pullRequest: null,
+  forge: null,
+};
 
 function selectAgentData(
   state: ReturnType<typeof useSessionStore.getState>,
@@ -111,16 +129,17 @@ function selectAgentData(
   };
 }
 
-function selectWorkspaceData(
+function selectWorkspaceSnapshot(
   state: ReturnType<typeof useSessionStore.getState>,
   serverId: string,
   workspaceId: string | null | undefined,
-): StatusLineWorkspaceData {
+): StatusLineWorkspaceSnapshot {
   const workspace = workspaceId ? state.sessions[serverId]?.workspaces.get(workspaceId) : undefined;
   const currentBranch = workspace?.gitRuntime?.currentBranch ?? null;
   const diffStat = workspace?.diffStat ?? null;
-  const prHint = selectPrHintFromStatus(workspace?.githubRuntime?.pullRequest, workspace?.forge);
-  return { currentBranch, diffStat, prHint };
+  const pullRequest = workspace?.githubRuntime?.pullRequest ?? null;
+  const forge = workspace?.forge ?? null;
+  return { currentBranch, diffStat, pullRequest, forge };
 }
 
 /**
@@ -140,12 +159,26 @@ export const ComposerStatusLine = memo(function ComposerStatusLine({
   const agentData = useSessionStore(
     useShallow((state) => (preferences.enabled ? selectAgentData(state, serverId, agentId) : null)),
   );
-  const workspaceData = useSessionStore(
+  // Keep raw store references in the Zustand selector; `selectPrHintFromStatus` allocates a fresh
+  // object per call, which would break `useShallow` / `useSyncExternalStore` snapshot stability.
+  const workspaceSnapshot = useSessionStore(
     useShallow((state) =>
       preferences.enabled
-        ? selectWorkspaceData(state, serverId, workspaceId)
-        : { currentBranch: null, diffStat: null, prHint: null },
+        ? selectWorkspaceSnapshot(state, serverId, workspaceId)
+        : EMPTY_WORKSPACE_SNAPSHOT,
     ),
+  );
+  const prHint = useMemo(
+    () => selectPrHintFromStatus(workspaceSnapshot.pullRequest, workspaceSnapshot.forge),
+    [workspaceSnapshot.pullRequest, workspaceSnapshot.forge],
+  );
+  const workspaceData = useMemo<StatusLineWorkspaceData>(
+    () => ({
+      currentBranch: workspaceSnapshot.currentBranch,
+      diffStat: workspaceSnapshot.diffStat,
+      prHint,
+    }),
+    [workspaceSnapshot.currentBranch, workspaceSnapshot.diffStat, prHint],
   );
 
   const { line1, line2 } = useMemo(() => partitionStatusLineItems(items), [items]);
