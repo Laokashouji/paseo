@@ -533,6 +533,40 @@ describe("checkout git utilities", () => {
     expect(branch).toBe("feature/rebase-test");
   });
 
+  it("populates display-only headLabel on detached HEAD while keeping currentBranch null", async () => {
+    execFileSync("git", ["checkout", "-b", "fork"], { cwd: repoDir });
+    const attached = await getCheckoutStatus(repoDir);
+    expect(attached.isGit).toBe(true);
+    if (!attached.isGit) return;
+    expect(attached.currentBranch).toBe("fork");
+    expect(attached.headLabel).toBeUndefined();
+
+    // Detach HEAD at a commit pointed to by both `main` and `fork`: prefer non-default branch `fork`.
+    execFileSync("git", ["checkout", "--detach", "HEAD"], { cwd: repoDir });
+    const detachedAtBranch = await getCheckoutStatus(repoDir);
+    expect(detachedAtBranch.isGit).toBe(true);
+    if (!detachedAtBranch.isGit) return;
+    expect(detachedAtBranch.currentBranch).toBeNull();
+    expect(detachedAtBranch.headLabel).toBe("fork");
+
+    // Advance detached HEAD to a commit with no local branch ref: fall back to `@<shortSha>`.
+    writeFileSync(join(repoDir, "detached.txt"), "orphan\n");
+    execFileSync("git", ["add", "detached.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "detached commit"], {
+      cwd: repoDir,
+    });
+    const shortSha = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+
+    const detachedNoBranch = await getCheckoutStatus(repoDir);
+    expect(detachedNoBranch.isGit).toBe(true);
+    if (!detachedNoBranch.isGit) return;
+    expect(detachedNoBranch.currentBranch).toBeNull();
+    expect(detachedNoBranch.headLabel).toBe(`@${shortSha}`);
+  });
+
   it("renames the checked out branch and returns concrete branch names", async () => {
     execSync("git checkout -b feature/old-name", { cwd: repoDir });
 

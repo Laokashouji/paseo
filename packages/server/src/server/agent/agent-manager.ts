@@ -711,6 +711,51 @@ function providerHistoryEntries(event: AgentStreamEvent): ProviderHistoryEntry[]
   return [];
 }
 
+function stripUndefinedUsageFields(usage: AgentUsage): AgentUsage {
+  const cleaned: AgentUsage = {};
+  if (usage.inputTokens !== undefined) cleaned.inputTokens = usage.inputTokens;
+  if (usage.cachedInputTokens !== undefined) cleaned.cachedInputTokens = usage.cachedInputTokens;
+  if (usage.outputTokens !== undefined) cleaned.outputTokens = usage.outputTokens;
+  if (usage.totalCostUsd !== undefined) cleaned.totalCostUsd = usage.totalCostUsd;
+  if (usage.contextWindowMaxTokens !== undefined) {
+    cleaned.contextWindowMaxTokens = usage.contextWindowMaxTokens;
+  }
+  if (usage.contextWindowUsedTokens !== undefined) {
+    cleaned.contextWindowUsedTokens = usage.contextWindowUsedTokens;
+  }
+  return cleaned;
+}
+
+function mergeAgentUsage(
+  previous: AgentUsage | undefined,
+  next: AgentUsage | undefined,
+): AgentUsage | undefined {
+  if (!next) {
+    return previous;
+  }
+  const cleanedNext = stripUndefinedUsageFields(next);
+  const hasTokenAccounting =
+    cleanedNext.inputTokens !== undefined ||
+    cleanedNext.cachedInputTokens !== undefined ||
+    cleanedNext.outputTokens !== undefined;
+  if (!hasTokenAccounting) {
+    return {
+      ...previous,
+      ...cleanedNext,
+    };
+  }
+  return {
+    ...(previous?.contextWindowMaxTokens !== undefined
+      ? { contextWindowMaxTokens: previous.contextWindowMaxTokens }
+      : {}),
+    ...(previous?.contextWindowUsedTokens !== undefined
+      ? { contextWindowUsedTokens: previous.contextWindowUsedTokens }
+      : {}),
+    ...(previous?.totalCostUsd !== undefined ? { totalCostUsd: previous.totalCostUsd } : {}),
+    ...cleanedNext,
+  };
+}
+
 function attachManagedTurnIdentity(
   agent: ActiveManagedAgent,
   event: AgentStreamEvent,
@@ -2144,6 +2189,7 @@ export class AgentManager {
             metadata: record.metadata,
             attention: extractAttention(record),
             // Shown until the reopened session reports its own.
+            lastUsage: record.lastUsage,
             sessionMetrics: record.sessionMetrics,
           }
         : {}),
@@ -2895,7 +2941,7 @@ export class AgentManager {
         persistence: record.persistence ?? null,
         historyPrimed: true,
         lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
-        lastUsage: undefined,
+        lastUsage: record.lastUsage,
         sessionMetrics: record.sessionMetrics,
         lastError: record.lastError ?? undefined,
         attention,
@@ -6310,7 +6356,7 @@ export class AgentManager {
         this.onStreamThreadStarted(agent);
         return undefined;
       case "usage_updated":
-        agent.lastUsage = event.usage;
+        agent.lastUsage = mergeAgentUsage(agent.lastUsage, event.usage);
         this.emitState(agent);
         return undefined;
       case "session_metrics_updated":
@@ -6492,7 +6538,7 @@ export class AgentManager {
     );
     if (terminalDisposition === "stale") return;
     if (event.usage) {
-      agent.lastUsage = { ...agent.lastUsage, ...event.usage };
+      agent.lastUsage = mergeAgentUsage(agent.lastUsage, event.usage);
     }
     // If no usage on turn_completed, keep lastUsage as-is so context window
     // data accumulated during streaming isn't lost when the provider omits

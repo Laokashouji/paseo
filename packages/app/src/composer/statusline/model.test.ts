@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PluginComposerStatusItemGroup } from "@/plugins/composer-status-items";
 import {
+  computeCacheHitDetails,
   computeCacheHitPercent,
   DEFAULT_COMPOSER_STATUS_LINE_PREFERENCES,
   formatElapsedSeconds,
@@ -135,14 +136,66 @@ describe("composer statusline model", () => {
     expect(formatStatusLineCwd("")).toBeNull();
   });
 
-  it("computes cache hit rate accurately for both Claude and Codex usage semantics", () => {
+  it("computes cache hit details with 1-decimal precision across additive and inclusive providers", () => {
+    expect(
+      computeCacheHitDetails({ inputTokens: 200, cachedInputTokens: 18_000 }, "claude"),
+    ).toEqual({
+      percent: 98.9,
+      percentText: "98.9",
+      cachedTokens: 18_000,
+      totalInputTokens: 18_200,
+    });
+    expect(
+      computeCacheHitDetails({ inputTokens: 3_896, cachedInputTokens: 353_751 }, "antigravity"),
+    ).toEqual({
+      percent: 98.9,
+      percentText: "98.9",
+      cachedTokens: 353_751,
+      totalInputTokens: 357_647,
+    });
+    // Additive providers (including Antigravity/ACP) report uncached input separately even when cached <= input.
+    expect(
+      computeCacheHitDetails({ inputTokens: 8_000, cachedInputTokens: 2_000 }, "antigravity"),
+    ).toEqual({
+      percent: 20,
+      percentText: "20.0",
+      cachedTokens: 2_000,
+      totalInputTokens: 10_000,
+    });
+    // Codex/OpenAI reports inputTokens inclusive of cachedInputTokens.
+    expect(
+      computeCacheHitDetails({ inputTokens: 10_000, cachedInputTokens: 8_200 }, "codex"),
+    ).toEqual({
+      percent: 82,
+      percentText: "82.0",
+      cachedTokens: 8_200,
+      totalInputTokens: 10_000,
+    });
+    expect(
+      computeCacheHitDetails({ inputTokens: 10_000, cachedInputTokens: 8_200 }, "codex-sub2api"),
+    ).toEqual({
+      percent: 82,
+      percentText: "82.0",
+      cachedTokens: 8_200,
+      totalInputTokens: 10_000,
+    });
+    expect(computeCacheHitDetails({ inputTokens: 5_000, cachedInputTokens: 0 }, "claude")).toEqual({
+      percent: 0,
+      percentText: "0",
+      cachedTokens: 0,
+      totalInputTokens: 5_000,
+    });
+    expect(
+      computeCacheHitDetails({ inputTokens: 0, cachedInputTokens: 5_000 }, "antigravity"),
+    ).toEqual({
+      percent: 100,
+      percentText: "100",
+      cachedTokens: 5_000,
+      totalInputTokens: 5_000,
+    });
     expect(computeCacheHitPercent({ inputTokens: 200, cachedInputTokens: 18_000 }, "claude")).toBe(
-      99,
+      98.9,
     );
-    expect(computeCacheHitPercent({ inputTokens: 10_000, cachedInputTokens: 8_200 }, "codex")).toBe(
-      82,
-    );
-    expect(computeCacheHitPercent({ inputTokens: 5_000, cachedInputTokens: 0 }, "claude")).toBe(0);
     expect(computeCacheHitPercent({ inputTokens: 5_000 }, "claude")).toBeNull();
   });
 

@@ -49,7 +49,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { openComposerChanges } from "@/workspace-tabs/open-supporting-view";
 import {
-  computeCacheHitPercent,
+  computeCacheHitDetails,
   formatElapsedSeconds,
   formatSessionCostUsd,
   formatStatusLineCwd,
@@ -135,7 +135,8 @@ function selectWorkspaceSnapshot(
   workspaceId: string | null | undefined,
 ): StatusLineWorkspaceSnapshot {
   const workspace = workspaceId ? state.sessions[serverId]?.workspaces.get(workspaceId) : undefined;
-  const currentBranch = workspace?.gitRuntime?.currentBranch ?? null;
+  const currentBranch =
+    workspace?.gitRuntime?.currentBranch ?? workspace?.gitRuntime?.headLabel ?? null;
   const diffStat = workspace?.diffStat ?? null;
   const pullRequest = workspace?.githubRuntime?.pullRequest ?? null;
   const forge = workspace?.forge ?? null;
@@ -821,16 +822,36 @@ function quotaFillStyle(tone: UsageTone) {
 }
 
 function CacheSegment({ usage, provider }: { usage: AgentUsage | null; provider: string }) {
-  const { t } = useTranslation();
-  const percentage = computeCacheHitPercent(usage, provider);
-  if (percentage === null) return null;
+  const { t, i18n } = useTranslation();
+  const details = computeCacheHitDetails(usage, provider);
+  if (!details) return null;
+
+  const numberFormatter = new Intl.NumberFormat(i18n.resolvedLanguage);
+  const tooltipText = t("composerStatusLine.cacheTooltip", {
+    cached: numberFormatter.format(Math.round(details.cachedTokens)),
+    total: numberFormatter.format(Math.round(details.totalInputTokens)),
+    percentage: details.percentText,
+  });
 
   return (
-    <View style={styles.staticSegment} testID="composer-statusline-cache">
-      <Text style={styles.monoText} numberOfLines={1}>
-        {t("composerStatusLine.cacheLabel", { percentage })}
-      </Text>
-    </View>
+    <Tooltip delayDuration={150} enabledOnDesktop enabledOnMobile>
+      <TooltipTrigger asChild triggerRefProp="ref">
+        <Pressable
+          testID="composer-statusline-cache"
+          accessibilityRole="button"
+          accessibilityLabel={tooltipText}
+          style={pressableSegmentStyle}
+          hitSlop={4}
+        >
+          <Text style={styles.monoText} numberOfLines={1}>
+            {t("composerStatusLine.cacheLabel", { percentage: details.percentText })}
+          </Text>
+        </Pressable>
+      </TooltipTrigger>
+      <TooltipContent side="top" align="end" offset={6} maxWidth={340}>
+        <Text style={styles.tooltipText}>{tooltipText}</Text>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -1064,5 +1085,11 @@ const styles = StyleSheet.create((theme) => ({
   usagePopover: {
     padding: theme.spacing[3],
     gap: theme.spacing[3],
+  },
+  tooltipText: {
+    color: theme.colors.popoverForeground,
+    fontSize: theme.fontSize.sm,
+    lineHeight: 16,
+    fontFamily: theme.fontFamily.mono,
   },
 }));

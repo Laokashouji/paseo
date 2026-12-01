@@ -338,15 +338,30 @@ export function formatStatusLineCwd(cwd: string | null | undefined): string | nu
   return `…/${parts.slice(-2).join("/")}`;
 }
 
+export interface CacheHitDetails {
+  /** Cache hit rate (0..100), rounded to 1 decimal place. */
+  percent: number;
+  /** Formatted percentage string without trailing `%` (e.g. `98.9`, `0`, `100`). */
+  percentText: string;
+  cachedTokens: number;
+  totalInputTokens: number;
+}
+
+function formatCacheHitPercentText(percent: number): string {
+  if (percent <= 0) return "0";
+  if (percent >= 100) return "100";
+  return percent.toFixed(1);
+}
+
 /**
- * Computes prompt cache hit percentage (0..100) across providers.
- * Claude reports `inputTokens` excluding `cachedInputTokens`; Codex/OpenAI reports `inputTokens`
- * including `cachedInputTokens`.
+ * Computes prompt cache hit details across providers.
+ * Codex/OpenAI reports `inputTokens` inclusive of `cachedInputTokens`; Claude, Antigravity (ACP),
+ * OpenCode, Pi, and OMP report uncached `inputTokens` separately from `cachedInputTokens`.
  */
-export function computeCacheHitPercent(
+export function computeCacheHitDetails(
   usage: AgentUsage | null | undefined,
   provider?: AgentProvider | string | null,
-): number | null {
+): CacheHitDetails | null {
   if (!usage) return null;
   const cached = usage.cachedInputTokens;
   if (typeof cached !== "number" || !Number.isFinite(cached) || cached < 0) {
@@ -359,11 +374,31 @@ export function computeCacheHitPercent(
       ? usage.inputTokens
       : 0;
 
-  const isAdditive = provider === "claude" || cached > input;
+  const normalizedProvider = typeof provider === "string" ? provider.trim().toLowerCase() : "";
+  const isInclusiveProvider =
+    normalizedProvider === "codex" || normalizedProvider.startsWith("codex-");
+  const isAdditive = !isInclusiveProvider || cached > input;
   const totalInput = isAdditive ? input + cached : input;
   if (totalInput <= 0) return null;
 
-  return Math.round(Math.max(0, Math.min(100, (cached / totalInput) * 100)));
+  const clamped = Math.max(0, Math.min(100, (cached / totalInput) * 100));
+  const percent = Math.round(clamped * 10) / 10;
+  return {
+    percent,
+    percentText: formatCacheHitPercentText(percent),
+    cachedTokens: cached,
+    totalInputTokens: totalInput,
+  };
+}
+
+/**
+ * Computes prompt cache hit percentage (0..100, 1 decimal place) across providers.
+ */
+export function computeCacheHitPercent(
+  usage: AgentUsage | null | undefined,
+  provider?: AgentProvider | string | null,
+): number | null {
+  return computeCacheHitDetails(usage, provider)?.percent ?? null;
 }
 
 export function formatSessionCostUsd(costUsd: number | null | undefined): string | null {

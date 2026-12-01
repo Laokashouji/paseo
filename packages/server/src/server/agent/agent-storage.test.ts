@@ -762,4 +762,42 @@ describe("AgentStorage", () => {
     const after = await afterReload.listAll();
     expect(after.some((r) => r.id === agentId)).toBe(false);
   });
+
+  test("persists lastUsage across reloads and preserves it when a later snapshot omits usage", async () => {
+    const agentId = "agent-usage-persist";
+    const usage = {
+      inputTokens: 3_896,
+      cachedInputTokens: 353_751,
+      outputTokens: 612,
+      contextWindowUsedTokens: 294_000,
+      contextWindowMaxTokens: 1_000_000,
+    };
+
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        cwd: tmpDir,
+        provider: "antigravity",
+        lastUsage: usage,
+      }),
+    );
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    const storedAfterFirst = await reloaded.get(agentId);
+    expect(storedAfterFirst?.lastUsage).toEqual(usage);
+
+    // A later snapshot without usage (e.g. cold metadata write before first turn) keeps stored usage.
+    await reloaded.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        cwd: tmpDir,
+        provider: "antigravity",
+        lastUsage: undefined,
+      }),
+    );
+
+    const reloadedAgain = new AgentStorage(storagePath, createTestLogger());
+    const storedAfterSecond = await reloadedAgain.get(agentId);
+    expect(storedAfterSecond?.lastUsage).toEqual(usage);
+  });
 });

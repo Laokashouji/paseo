@@ -90,6 +90,27 @@ describe("createSidebarWorkspaceEntry workspace directory label", () => {
 
     expect(entry.workspaceDirectoryLabel).toBe("~/external/feature");
   });
+
+  it("falls back to gitRuntime.headLabel when currentBranch is null (detached HEAD)", () => {
+    const descriptor = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
+    descriptor.gitRuntime = {
+      currentBranch: null,
+      headLabel: "fork",
+      remoteUrl: null,
+      isPaseoOwnedWorktree: false,
+      isDirty: false,
+      aheadBehind: null,
+      aheadOfOrigin: null,
+      behindOfOrigin: null,
+    };
+
+    const detachedEntry = createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor });
+    expect(detachedEntry.currentBranch).toBe("fork");
+
+    descriptor.gitRuntime = { ...descriptor.gitRuntime, currentBranch: "feat/real-branch" };
+    const attachedEntry = createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor });
+    expect(attachedEntry.currentBranch).toBe("feat/real-branch");
+  });
 });
 
 interface OrderedItem {

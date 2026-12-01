@@ -6550,6 +6550,7 @@ export class Session {
 
     return {
       currentBranch: snapshot.git.currentBranch,
+      ...(snapshot.git.headLabel ? { headLabel: snapshot.git.headLabel } : {}),
       remoteUrl: snapshot.git.remoteUrl,
       isPaseoOwnedWorktree: snapshot.git.isPaseoOwnedWorktree,
       isDirty: snapshot.git.isDirty,

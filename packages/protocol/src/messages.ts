@@ -569,7 +569,7 @@ const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
   })
   .catchall(z.boolean());
 
-const AgentUsageSchema: z.ZodType<AgentUsage> = z.object({
+export const AgentUsageSchema: z.ZodType<AgentUsage> = z.object({
   inputTokens: z.number().optional(),
   cachedInputTokens: z.number().optional(),
   outputTokens: z.number().optional(),
@@ -4673,6 +4673,8 @@ export type ForgeWeb = z.infer<typeof ForgeWebSchema>;
 const WorkspaceGitRuntimePayloadSchema = z
   .object({
     currentBranch: z.string().nullable().optional(),
+    /** Display-only label for detached HEAD (local branch at HEAD or `@<shortSha>`). */
+    headLabel: z.string().nullable().optional(),
     remoteUrl: z.string().nullable().optional(),
     isPaseoOwnedWorktree: z.boolean().optional(),
     isDirty: z.boolean().nullable().optional(),

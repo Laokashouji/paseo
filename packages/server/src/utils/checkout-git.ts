@@ -903,6 +903,7 @@ export interface CheckoutStatusGitNonPaseo {
   repoRoot: string;
   mainRepoRoot: string | null;
   currentBranch: string | null;
+  headLabel?: string | null;
   isDirty: boolean;
   baseRef: string | null;
   baseRefExact?: string | null;
@@ -933,6 +934,7 @@ export interface CheckoutStatusGitPaseo {
   repoRoot: string;
   mainRepoRoot: string;
   currentBranch: string | null;
+  headLabel?: string | null;
   isDirty: boolean;
   baseRef: string;
   baseRefExact?: string | null;
@@ -1061,6 +1063,47 @@ export async function getCurrentBranch(
       return await getRebaseHeadBranch(cwd, context);
     }
     return branch.length > 0 ? branch : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves a read-only display label when HEAD is detached (e.g. colocated Jujutsu repos
+ * or `git checkout <sha>`): prefers a local branch pointing at HEAD, otherwise falls back
+ * to `@<shortSha>`. Keeps `currentBranch` null so Git mutations still see detached HEAD.
+ */
+export async function resolveDetachedHeadLabel(
+  cwd: string,
+  context?: CheckoutContext,
+): Promise<string | null> {
+  const runGit = getRunGitCommand(context);
+  try {
+    const { stdout } = await runGit(
+      ["for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)", "refs/heads"],
+      {
+        cwd,
+        envOverlay: READ_ONLY_GIT_ENV,
+      },
+    );
+    const branches = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && line !== "HEAD");
+    if (branches.length > 0) {
+      return branches.find((name) => name !== "main" && name !== "master") ?? branches[0] ?? null;
+    }
+  } catch {
+    // Fall through to short SHA fallback.
+  }
+
+  try {
+    const { stdout } = await runGit(["rev-parse", "--short", "HEAD"], {
+      cwd,
+      envOverlay: READ_ONLY_GIT_ENV,
+    });
+    const shortSha = stdout.trim();
+    return shortSha.length > 0 ? `@${shortSha}` : null;
   } catch {
     return null;
   }
@@ -2649,6 +2692,7 @@ export async function getCheckoutStatus(
 
   const worktreeRoot = facts.worktreeRoot;
   const currentBranch = facts.currentBranch;
+  const headLabel = currentBranch ? null : await resolveDetachedHeadLabel(cwd, context);
   const remoteUrl = facts.remoteUrl;
   const paseoWorktree = facts.paseoWorktree;
   const isDirty = await isWorkingTreeDirty(cwd, context);
@@ -2686,6 +2730,7 @@ export async function getCheckoutStatus(
       repoRoot: worktreeRoot,
       mainRepoRoot: mainRepoRoot ?? worktreeRoot,
       currentBranch,
+      ...(headLabel ? { headLabel } : {}),
       isDirty,
       baseRef: displayBaseRef ?? baseRef,
       baseRefExact: baseRef,
@@ -2704,6 +2749,7 @@ export async function getCheckoutStatus(
     mainRepoRoot:
       mainRepoRoot && resolve(mainRepoRoot) !== resolve(worktreeRoot) ? mainRepoRoot : null,
     currentBranch,
+    ...(headLabel ? { headLabel } : {}),
     isDirty,
     baseRef: displayBaseRef,
     baseRefExact: baseRef,

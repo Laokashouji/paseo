@@ -32,6 +32,7 @@ import {
   type ComposerStatusLineRow,
   type ResolvedComposerStatusLineItem,
 } from "@/composer/statusline/model";
+import { StatusLinePreview } from "@/composer/statusline/preview";
 import { useComposerStatusLine } from "@/composer/statusline/use-composer-statusline";
 import { useToast } from "@/contexts/toast-context";
 import { PluginIconView } from "@/plugins/icons";
@@ -268,6 +269,9 @@ export function StatusLineSection(): ReactElement {
             </>
           ) : null}
         </SettingsCard>
+        <View style={styles.preview}>
+          <StatusLinePreview preferences={preferences} items={items} />
+        </View>
       </SettingsSection>
 
       {preferences.enabled ? (
@@ -298,6 +302,9 @@ export function StatusLineSection(): ReactElement {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  preview: {
+    marginTop: theme.spacing[3],
+  },
   row: {
     gap: theme.spacing[2],
   },
