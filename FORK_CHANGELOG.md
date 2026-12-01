@@ -2,6 +2,21 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.18.509 - 2026-12-01
+
+- **状态栏设置页实时预览**：调整状态栏启停、单双行布局、去重开关及各展示项的顺序和分区时，可直接通过仿真输入框预览最终效果。
+- **顶部标签自适应宽度**：桌面端对话顶部标签按剩余空间自动展开，并随正文字号调整文字预算，悬停标题支持最多 4 行自动换行。
+
+### 改进
+
+- 持久化对话最近一次上下文与缓存用量，重启 daemon 后无需重新发消息即可直接回显
+- 缓存命中率展示精度提升至 1 位小数，桌面端悬停或移动端点击可查看原始命中与总输入 token 数
+- 游离 HEAD 仓库（含 colocated `jj` 仓库）在状态栏与侧边栏中自动回退展示对应分支名或短提交号
+
+### 修复
+
+- 修复非 Codex Provider（Claude、Antigravity、OpenCode、Pi、OMP）在低命中场景下的缓存命中率分母计算偏差
+
 ## 0.18.508 - 2026-12-01
 
 ### 修复
