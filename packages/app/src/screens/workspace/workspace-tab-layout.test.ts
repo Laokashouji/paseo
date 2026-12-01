@@ -7,6 +7,7 @@ import {
   selectWorkspaceChrome,
   computeWorkspaceTabLayout,
   retainWorkspaceTabMeasuredWidth,
+  scaleWorkspaceTabWidthCap,
 } from "@/screens/workspace/workspace-tab-layout";
 
 const metrics = {
@@ -172,6 +173,138 @@ describe("computeWorkspaceTabLayout", () => {
     });
 
     expect(result.items.map((item) => item.width)).toEqual([102, 138]);
+  });
+
+  it("expands a single long tab into unused space up to the expanded ceiling", () => {
+    const adaptiveMetrics = {
+      ...metrics,
+      maxTabWidth: 240,
+      expandedMaxTabWidth: 400,
+      expandedMaxWidthRatio: 0.7,
+    };
+
+    const fitsCompletely = computeWorkspaceTabLayout({
+      viewportWidth: 1000,
+      tabLabelWidths: [312],
+      metrics: adaptiveMetrics,
+      compact: false,
+    });
+    expect(fitsCompletely.requiresHorizontalScrollFallback).toBe(false);
+    expect(fitsCompletely.items.map((item) => item.width)).toEqual([346]);
+
+    const clampedAtExpandedMax = computeWorkspaceTabLayout({
+      viewportWidth: 1000,
+      tabLabelWidths: [520],
+      metrics: adaptiveMetrics,
+      compact: false,
+    });
+    expect(clampedAtExpandedMax.items.map((item) => item.width)).toEqual([400]);
+  });
+
+  it("caps single-tab expansion by available-width ratio without dropping below base max", () => {
+    const adaptiveMetrics = {
+      ...metrics,
+      actionsReservedWidth: 80,
+      rowPaddingHorizontal: 6,
+      maxTabWidth: 240,
+      expandedMaxTabWidth: 400,
+      expandedMaxWidthRatio: 0.7,
+    };
+
+    // availableTabsWidth = 592 - 80 - 12 = 500 -> floor(500 * 0.7) = 350
+    const mediumPane = computeWorkspaceTabLayout({
+      viewportWidth: 592,
+      tabLabelWidths: [480],
+      metrics: adaptiveMetrics,
+      compact: false,
+    });
+    expect(mediumPane.items.map((item) => item.width)).toEqual([350]);
+
+    // availableTabsWidth = 392 - 80 - 12 = 300 -> floor(300 * 0.7) = 210, floored at base max 240
+    const narrowPane = computeWorkspaceTabLayout({
+      viewportWidth: 392,
+      tabLabelWidths: [480],
+      metrics: adaptiveMetrics,
+      compact: false,
+    });
+    expect(narrowPane.items.map((item) => item.width)).toEqual([240]);
+  });
+
+  it("water-fills leftover space across multiple long tabs without overflowing available width", () => {
+    const adaptiveMetrics = {
+      ...metrics,
+      actionsReservedWidth: 80,
+      rowPaddingHorizontal: 6,
+      tabGap: 4,
+      maxTabWidth: 240,
+      expandedMaxTabWidth: 400,
+      expandedMaxWidthRatio: 0.7,
+    };
+
+    // availableTabsWidth = 912 - 80 - 12 - 8 = 812
+    // unclamped = [318, 262, 234], base = [240, 240, 234] (sum 714, remaining 98)
+    // tab 1 finishes at 262 (+22), tab 0 receives the rest (+76 -> 316); sum = 812
+    const waterFilled = computeWorkspaceTabLayout({
+      viewportWidth: 912,
+      tabLabelWidths: [284, 228, 200],
+      metrics: adaptiveMetrics,
+      compact: false,
+    });
+    expect(waterFilled.requiresHorizontalScrollFallback).toBe(false);
+    expect(waterFilled.items.map((item) => item.width)).toEqual([316, 262, 234]);
+    expect(waterFilled.items.reduce((sum, item) => sum + item.width, 0)).toBe(812);
+
+    // Remainder tie-breaking when remaining < needy count: availableTabsWidth = 800
+    // base = [240, 240, 240] (sum 720, remaining 80 -> 26*3 + 2 extra pixels)
+    const remainderSplit = computeWorkspaceTabLayout({
+      viewportWidth: 900,
+      tabLabelWidths: [340, 300, 280],
+      metrics: adaptiveMetrics,
+      compact: false,
+    });
+    expect(remainderSplit.items.map((item) => item.width)).toEqual([267, 267, 266]);
+    expect(remainderSplit.items.reduce((sum, item) => sum + item.width, 0)).toBe(800);
+  });
+
+  it("expands compact tabs only when they fit without scrolling and caps scrolling tabs at base max", () => {
+    const adaptiveMetrics = {
+      ...metrics,
+      actionsReservedWidth: 40,
+      rowPaddingHorizontal: 6,
+      maxTabWidth: 240,
+      expandedMaxTabWidth: 400,
+      expandedMaxWidthRatio: 0.7,
+    };
+
+    // availableTabsWidth = 552 - 40 - 12 = 500 -> single tab fits and expands to 320
+    const compactFits = computeWorkspaceTabLayout({
+      viewportWidth: 552,
+      tabLabelWidths: [286],
+      metrics: adaptiveMetrics,
+      compact: true,
+    });
+    expect(compactFits.requiresHorizontalScrollFallback).toBe(false);
+    expect(compactFits.items.map((item) => item.width)).toEqual([320]);
+
+    // availableTabsWidth = 400 - 40 - 12 - 4 = 344 < base total (240 + 240 = 480) -> scrolls at base max
+    const compactScrolls = computeWorkspaceTabLayout({
+      viewportWidth: 400,
+      tabLabelWidths: [320, 320],
+      metrics: adaptiveMetrics,
+      compact: true,
+    });
+    expect(compactScrolls.requiresHorizontalScrollFallback).toBe(true);
+    expect(compactScrolls.items.map((item) => item.width)).toEqual([240, 240]);
+  });
+});
+
+describe("scaleWorkspaceTabWidthCap", () => {
+  it("scales only the label text budget proportionally to the UI base font size", () => {
+    expect(scaleWorkspaceTabWidthCap({ baseWidth: 240, chromeWidth: 34, fontSize: 14 })).toBe(240);
+    expect(scaleWorkspaceTabWidthCap({ baseWidth: 240, chromeWidth: 34, fontSize: 16 })).toBe(269);
+    expect(scaleWorkspaceTabWidthCap({ baseWidth: 400, chromeWidth: 34, fontSize: 16 })).toBe(452);
+    expect(scaleWorkspaceTabWidthCap({ baseWidth: 240, chromeWidth: 34, fontSize: 12 })).toBe(211);
+    expect(scaleWorkspaceTabWidthCap({ baseWidth: 240, chromeWidth: 34, fontSize: 0 })).toBe(240);
   });
 });
 
