@@ -17117,3 +17117,130 @@ describe("unattended Hub execution permission auto-deny", () => {
     }
   });
 });
+
+test("persists lastUsage across daemon restarts and merges context-window-only updates without dropping token counts", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-usage-persist-"));
+  const storageDir = join(workdir, "agents");
+  let capturedSession: TestAgentSession | null = null;
+
+  class UsageEventClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      capturedSession = new TestAgentSession(config);
+      return capturedSession;
+    }
+
+    override async resumeSession(
+      handle: AgentPersistenceHandle,
+      overrides?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      const session = new TestAgentSession({
+        provider: handle.provider,
+        cwd: overrides?.cwd ?? workdir,
+      });
+      session.describePersistence = () => handle;
+      capturedSession = session;
+      return session;
+    }
+  }
+
+  const storage1 = new AgentStorage(storageDir, logger);
+  const manager1 = new AgentManager({
+    clients: { codex: new UsageEventClient() },
+    registry: storage1,
+    logger,
+  });
+
+  try {
+    const created = await manager1.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+
+    // ACP-style mid-turn usage_update carries context window occupancy only.
+    capturedSession!.pushEvent({
+      type: "usage_updated",
+      provider: "codex",
+      usage: {
+        contextWindowUsedTokens: 250_000,
+        contextWindowMaxTokens: 1_000_000,
+      },
+    });
+    // Turn completion reports token accounting without repeating context window fields.
+    capturedSession!.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      usage: {
+        inputTokens: 3_896,
+        cachedInputTokens: 353_751,
+        outputTokens: 612,
+      },
+    });
+    // Subsequent context-window-only update preserves prior token accounting.
+    capturedSession!.pushEvent({
+      type: "usage_updated",
+      provider: "codex",
+      usage: {
+        contextWindowUsedTokens: 294_000,
+        contextWindowMaxTokens: 1_000_000,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(manager1.getAgent(created.id)?.lastUsage).toEqual({
+        inputTokens: 3_896,
+        cachedInputTokens: 353_751,
+        outputTokens: 612,
+        contextWindowUsedTokens: 294_000,
+        contextWindowMaxTokens: 1_000_000,
+      });
+    });
+
+    await storage1.flush();
+    await manager1.closeAgent(created.id);
+    await storage1.flush();
+
+    // Simulate daemon restart: load from disk and resume via ensureAgentLoaded.
+    const storage2 = new AgentStorage(storageDir, logger);
+    const manager2 = new AgentManager({
+      clients: { codex: new UsageEventClient() },
+      registry: storage2,
+      logger,
+    });
+
+    const resumed = await ensureAgentLoaded(created.id, {
+      agentManager: manager2,
+      agentStorage: storage2,
+      logger,
+    });
+    expect(resumed.lastUsage).toEqual({
+      inputTokens: 3_896,
+      cachedInputTokens: 353_751,
+      outputTokens: 612,
+      contextWindowUsedTokens: 294_000,
+      contextWindowMaxTokens: 1_000_000,
+    });
+
+    // A later turn with fresh token accounting replaces previous turn's token counts atomically.
+    capturedSession!.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      usage: {
+        inputTokens: 1_200,
+        outputTokens: 90,
+      },
+    });
+    await vi.waitFor(() => {
+      expect(manager2.getAgent(created.id)?.lastUsage).toEqual({
+        inputTokens: 1_200,
+        outputTokens: 90,
+        contextWindowUsedTokens: 294_000,
+        contextWindowMaxTokens: 1_000_000,
+      });
+    });
+
+    await manager2.closeAgent(created.id);
+    await storage2.flush();
+  } finally {
+    await storage1.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

@@ -129,6 +129,7 @@ export function toStoredAgentRecord(
     runtimeInfo,
     controls: normalizeControls(agent.controls),
     persistence,
+    ...projectLastUsage(agent.lastUsage),
     ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
     requiresAttention: agent.attention.requiresAttention,
@@ -366,6 +367,7 @@ export function buildStoredAgentPayload(
     labels: normalizeLabels(record.labels),
     metadata: record.metadata,
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
+    ...projectLastUsage(record.lastUsage),
     ...projectSessionMetrics(record.sessionMetrics),
     ...(providerAvailable ? {} : { providerUnavailable: true }),
   };
@@ -630,6 +632,14 @@ function projectSessionMetrics(metrics: AgentMetric[] | undefined): {
   sessionMetrics?: AgentMetric[];
 } {
   return metrics?.length ? { sessionMetrics: metrics.map((metric) => ({ ...metric })) } : {};
+}
+
+/** A session with no valid usage carries no field, on the wire and on disk. */
+function projectLastUsage(usage: AgentUsage | undefined): {
+  lastUsage?: AgentUsage;
+} {
+  const sanitized = sanitizeUsage(usage);
+  return sanitized ? { lastUsage: sanitized } : {};
 }
 
 type UsageNumericField = Exclude<keyof AgentUsage, never>;

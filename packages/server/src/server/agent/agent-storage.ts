@@ -10,6 +10,7 @@ import {
   AgentMetricSchema,
   AgentOptionControlSchema,
   AgentStatusSchema,
+  AgentUsageSchema,
 } from "../messages.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
@@ -104,6 +105,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Read-only; becomes controls.
   features: z.array(AgentFeatureSchema).optional(),
   persistence: PERSISTENCE_HANDLE_SCHEMA,
+  lastUsage: AgentUsageSchema.optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().nullable().optional(),
   requiresAttention: z.boolean().optional(),
@@ -642,6 +644,26 @@ export class AgentStorage {
   }
 }
 
+function preserveExistingDerivedMetadata(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null,
+  agent: ManagedAgent,
+  options?: { autoTitle?: StoredAgentAutoTitle },
+): void {
+  const resolvedAutoTitle = options?.autoTitle ?? agent.autoTitle ?? existing?.autoTitle;
+  if (resolvedAutoTitle) {
+    record.autoTitle = resolvedAutoTitle;
+  }
+  if (agent.idleRecap === null) {
+    delete record.idleRecap;
+  } else if (!record.idleRecap && existing?.idleRecap) {
+    record.idleRecap = existing.idleRecap;
+  }
+  if (!record.lastUsage && existing?.lastUsage) {
+    record.lastUsage = existing.lastUsage;
+  }
+}
+
 function preserveExistingSnapshotFields(
   record: StoredAgentRecord,
   existing: StoredAgentRecord | null,
@@ -659,15 +681,7 @@ function preserveExistingSnapshotFields(
   if (!record.createdBy && existing?.createdBy) {
     record.createdBy = existing.createdBy;
   }
-  const resolvedAutoTitle = options?.autoTitle ?? agent.autoTitle ?? existing?.autoTitle;
-  if (resolvedAutoTitle) {
-    record.autoTitle = resolvedAutoTitle;
-  }
-  if (agent.idleRecap === null) {
-    delete record.idleRecap;
-  } else if (!record.idleRecap && existing?.idleRecap) {
-    record.idleRecap = existing.idleRecap;
-  }
+  preserveExistingDerivedMetadata(record, existing, agent, options);
 }
 
 function projectDirNameFromCwd(cwd: string): string {

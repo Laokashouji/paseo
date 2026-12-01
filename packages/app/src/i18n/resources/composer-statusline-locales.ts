@@ -2,6 +2,7 @@ export const composerStatusLineLocales = {
   en: {
     copiedPath: "Copied path",
     cacheLabel: "cache {{percentage}}%",
+    cacheTooltip: "Cache hit {{cached}} / {{total}} input ({{percentage}}%)",
     contextAccessibility: "Context window {{percentage}}%",
     copyPathAccessibility: "Copy working directory {{path}}",
     settings: {
@@ -30,6 +31,13 @@ export const composerStatusLineLocales = {
       moveDown: "Move down",
       resetDefaults: "Reset defaults",
       resetToast: "Status line reset to defaults",
+      previewTitle: "Live preview",
+      previewPlaceholder: "Message agent, tag @files, or use /commands",
+      previewStatusOff: "Off",
+      previewSummaryOneLine: "1 line · {{left}} left / {{right}} right",
+      previewSummaryTwoLines: "2 lines · L1 {{line1}} / L2 {{line2}}",
+      previewHiddenHint: "Status line hidden below composer",
+      previewEmptyHint: "No visible items selected",
       items: {
         cwd: "Working directory (pwd)",
         branch: "Git branch",
@@ -48,6 +56,7 @@ export const composerStatusLineLocales = {
   "zh-CN": {
     copiedPath: "已复制工作目录",
     cacheLabel: "缓存 {{percentage}}%",
+    cacheTooltip: "缓存命中 {{cached}} / {{total}} 输入（{{percentage}}%）",
     contextAccessibility: "上下文已使用 {{percentage}}%",
     copyPathAccessibility: "复制工作目录 {{path}}",
     settings: {
@@ -75,6 +84,13 @@ export const composerStatusLineLocales = {
       moveDown: "下移",
       resetDefaults: "恢复默认",
       resetToast: "状态栏已恢复默认配置",
+      previewTitle: "实时预览",
+      previewPlaceholder: "给 Agent 发消息，标记 @files，或使用 /commands",
+      previewStatusOff: "已关闭",
+      previewSummaryOneLine: "单行 · 左侧 {{left}} / 右侧 {{right}}",
+      previewSummaryTwoLines: "双行 · 第 1 行 {{line1}} / 第 2 行 {{line2}}",
+      previewHiddenHint: "状态栏已关闭，不显示在输入框下方",
+      previewEmptyHint: "当前未勾选任何展示项",
       items: {
         cwd: "工作目录 (pwd)",
         branch: "Git 分支",
@@ -93,6 +109,7 @@ export const composerStatusLineLocales = {
   ar: {
     copiedPath: "تم نسخ المسار",
     cacheLabel: "ذاكرة {{percentage}}%",
+    cacheTooltip: "إصابة الذاكرة {{cached}} / {{total}} ({{percentage}}%)",
     contextAccessibility: "نافذة السياق {{percentage}}%",
     copyPathAccessibility: "نسخ دليل العمل {{path}}",
     settings: {
@@ -120,6 +137,13 @@ export const composerStatusLineLocales = {
       moveDown: "تحريك لأسفل",
       resetDefaults: "استعادة الافتراضي",
       resetToast: "تمت إعادة تعيين شريط الحالة",
+      previewTitle: "معاينة مباشرة",
+      previewPlaceholder: "أرسل رسالة إلى الوكيل أو استخدم @files و /commands",
+      previewStatusOff: "متوقف",
+      previewSummaryOneLine: "سطر واحد · يسار {{left}} / يمين {{right}}",
+      previewSummaryTwoLines: "سطران · س1 {{line1}} / س2 {{line2}}",
+      previewHiddenHint: "شريط الحالة مخفي أسفل المحرر",
+      previewEmptyHint: "لم يتم تحديد عناصر مرئية",
       items: {
         cwd: "دليل العمل (pwd)",
         branch: "فرع Git",
@@ -138,6 +162,7 @@ export const composerStatusLineLocales = {
   es: {
     copiedPath: "Ruta copiada",
     cacheLabel: "caché {{percentage}}%",
+    cacheTooltip: "Aciertos de caché {{cached}} / {{total}} ({{percentage}}%)",
     contextAccessibility: "Ventana de contexto al {{percentage}}%",
     copyPathAccessibility: "Copiar directorio {{path}}",
     settings: {
@@ -166,6 +191,13 @@ export const composerStatusLineLocales = {
       moveDown: "Bajar",
       resetDefaults: "Restablecer valores",
       resetToast: "Barra de estado restablecida",
+      previewTitle: "Vista previa en vivo",
+      previewPlaceholder: "Escribe al agente, usa @files o /commands",
+      previewStatusOff: "Desactivada",
+      previewSummaryOneLine: "1 línea · {{left}} izq. / {{right}} der.",
+      previewSummaryTwoLines: "2 líneas · L1 {{line1}} / L2 {{line2}}",
+      previewHiddenHint: "Barra de estado oculta bajo el editor",
+      previewEmptyHint: "No hay elementos visibles seleccionados",
       items: {
         cwd: "Directorio actual (pwd)",
         branch: "Rama Git",
@@ -184,6 +216,7 @@ export const composerStatusLineLocales = {
   fr: {
     copiedPath: "Chemin copié",
     cacheLabel: "cache {{percentage}}%",
+    cacheTooltip: "Cache {{cached}} / {{total}} entrée ({{percentage}}%)",
     contextAccessibility: "Fenêtre de contexte à {{percentage}}%",
     copyPathAccessibility: "Copier le répertoire {{path}}",
     settings: {
@@ -214,6 +247,13 @@ export const composerStatusLineLocales = {
       moveDown: "Descendre",
       resetDefaults: "Réinitialiser",
       resetToast: "Barre d'état réinitialisée",
+      previewTitle: "Aperçu en direct",
+      previewPlaceholder: "Écrire à l'agent, @files ou /commands",
+      previewStatusOff: "Désactivée",
+      previewSummaryOneLine: "1 ligne · {{left}} gauche / {{right}} droite",
+      previewSummaryTwoLines: "2 lignes · L1 {{line1}} / L2 {{line2}}",
+      previewHiddenHint: "Barre d'état masquée sous le champ",
+      previewEmptyHint: "Aucun élément visible sélectionné",
       items: {
         cwd: "Répertoire de travail (pwd)",
         branch: "Branche Git",
@@ -232,6 +272,7 @@ export const composerStatusLineLocales = {
   ja: {
     copiedPath: "パスをコピーしました",
     cacheLabel: "キャッシュ {{percentage}}%",
+    cacheTooltip: "キャッシュヒット {{cached}} / {{total}} 入力 ({{percentage}}%)",
     contextAccessibility: "コンテキスト使用率 {{percentage}}%",
     copyPathAccessibility: "作業ディレクトリ {{path}} をコピー",
     settings: {
@@ -260,6 +301,13 @@ export const composerStatusLineLocales = {
       moveDown: "下へ移動",
       resetDefaults: "デフォルトに戻す",
       resetToast: "ステータスバーを初期化しました",
+      previewTitle: "リアルタイムプレビュー",
+      previewPlaceholder: "エージェントへ入力、@files や /commands を使用",
+      previewStatusOff: "オフ",
+      previewSummaryOneLine: "1行 · 左 {{left}} / 右 {{right}}",
+      previewSummaryTwoLines: "2行 · 1行目 {{line1}} / 2行目 {{line2}}",
+      previewHiddenHint: "ステータスバーは非表示です",
+      previewEmptyHint: "表示項目が選択されていません",
       items: {
         cwd: "作業ディレクトリ (pwd)",
         branch: "Git ブランチ",
@@ -278,6 +326,7 @@ export const composerStatusLineLocales = {
   ko: {
     copiedPath: "경로를 복사했습니다",
     cacheLabel: "캐시 {{percentage}}%",
+    cacheTooltip: "캐시 적중 {{cached}} / {{total}} 입력 ({{percentage}}%)",
     contextAccessibility: "컨텍스트 사용률 {{percentage}}%",
     copyPathAccessibility: "작업 디렉터리 {{path}} 복사",
     settings: {
@@ -305,6 +354,13 @@ export const composerStatusLineLocales = {
       moveDown: "아래로 이동",
       resetDefaults: "기본값 복원",
       resetToast: "상태 표시줄이 기본값으로 재설정되었습니다",
+      previewTitle: "실시간 미리보기",
+      previewPlaceholder: "에이전트에게 메시지 입력, @files 또는 /commands",
+      previewStatusOff: "꺼짐",
+      previewSummaryOneLine: "1줄 · 왼쪽 {{left}} / 오른쪽 {{right}}",
+      previewSummaryTwoLines: "2줄 · 1줄 {{line1}} / 2줄 {{line2}}",
+      previewHiddenHint: "입력창 아래 상태 표시줄이 숨겨져 있습니다",
+      previewEmptyHint: "표시할 항목이 선택되지 않았습니다",
       items: {
         cwd: "작업 디렉터리 (pwd)",
         branch: "Git 브랜치",
@@ -323,6 +379,7 @@ export const composerStatusLineLocales = {
   "pt-BR": {
     copiedPath: "Caminho copiado",
     cacheLabel: "cache {{percentage}}%",
+    cacheTooltip: "Acertos de cache {{cached}} / {{total}} ({{percentage}}%)",
     contextAccessibility: "Janela de contexto em {{percentage}}%",
     copyPathAccessibility: "Copiar diretório {{path}}",
     settings: {
@@ -351,6 +408,13 @@ export const composerStatusLineLocales = {
       moveDown: "Mover para baixo",
       resetDefaults: "Restaurar padrões",
       resetToast: "Barra de status restaurada",
+      previewTitle: "Pré-visualização ao vivo",
+      previewPlaceholder: "Enviar mensagem ao agente, @files ou /commands",
+      previewStatusOff: "Desativada",
+      previewSummaryOneLine: "1 linha · {{left}} esq. / {{right}} dir.",
+      previewSummaryTwoLines: "2 linhas · L1 {{line1}} / L2 {{line2}}",
+      previewHiddenHint: "Barra de status oculta abaixo do campo",
+      previewEmptyHint: "Nenhum item visível selecionado",
       items: {
         cwd: "Diretório atual (pwd)",
         branch: "Branch Git",
@@ -369,6 +433,7 @@ export const composerStatusLineLocales = {
   ru: {
     copiedPath: "Путь скопирован",
     cacheLabel: "кэш {{percentage}}%",
+    cacheTooltip: "Попадания в кэш {{cached}} / {{total}} ({{percentage}}%)",
     contextAccessibility: "Контекстное окно {{percentage}}%",
     copyPathAccessibility: "Копировать каталог {{path}}",
     settings: {
@@ -396,6 +461,13 @@ export const composerStatusLineLocales = {
       moveDown: "Вниз",
       resetDefaults: "Сбросить настройки",
       resetToast: "Строка состояния сброшена",
+      previewTitle: "Предпросмотр",
+      previewPlaceholder: "Напишите агенту, укажите @files или /commands",
+      previewStatusOff: "Выкл.",
+      previewSummaryOneLine: "1 строка · {{left}} слева / {{right}} справа",
+      previewSummaryTwoLines: "2 строки · С1 {{line1}} / С2 {{line2}}",
+      previewHiddenHint: "Строка состояния скрыта под полем ввода",
+      previewEmptyHint: "Видимые элементы не выбраны",
       items: {
         cwd: "Рабочий каталог (pwd)",
         branch: "Ветка Git",

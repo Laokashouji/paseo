@@ -120,11 +120,15 @@ def:
       globs:
         - "packages/app/src/components/sidebar/sidebar-workspace-row-content.tsx"
         - "packages/app/src/components/sidebar/workspace-meta-row/**"
+        - "packages/app/src/hooks/sidebar-workspaces-view-model*"
         - "packages/app/src/hosts/host-badge.tsx"
         - "packages/app/src/composer/statusline/**"
         - "packages/app/src/plugins/composer-status-items/**"
         - "packages/app/src/screens/settings/chat/statusline-section.tsx"
         - "packages/app/src/i18n/resources/composer-statusline-locales.ts"
+        - "packages/server/src/server/workspace-git-service.ts"
+        - "packages/server/src/utils/checkout-git.ts"
+        - "packages/server/src/utils/checkout-git.test.ts"
 
     - title: "11. 桌面端整窗缩放持久化（Desktop Zoom）"
       description: |
@@ -150,9 +154,12 @@ def:
         - "packages/client/**"
         - "packages/plugin/**"
         - "packages/server/src/server/agent/agent-manager.ts"
+        - "packages/server/src/server/agent/agent-manager.test.ts"
         - "packages/server/src/server/agent/agent-projections.ts"
+        - "packages/server/src/server/agent/agent-projections.test.ts"
         - "packages/server/src/server/agent/agent-sdk-types.ts"
         - "packages/server/src/server/agent/agent-storage.ts"
+        - "packages/server/src/server/agent/agent-storage.test.ts"
         - "packages/server/src/server/agent/create-agent/create.ts"
         - "packages/server/src/server/agent/provider-registry.ts"
         - "packages/server/src/server/agent/tools/paseo-tools.ts"

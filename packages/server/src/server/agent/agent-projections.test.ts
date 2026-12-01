@@ -532,6 +532,38 @@ describe("toAgentPayload", () => {
     const agent = createManagedAgent({ lastUsage: undefined });
     const payload = toAgentPayload(agent);
     expect(payload).not.toHaveProperty("lastUsage");
+    expect(toStoredAgentRecord(agent)).not.toHaveProperty("lastUsage");
+  });
+
+  it("persists valid lastUsage and projects it on closed stored agent payloads", () => {
+    const usage = {
+      inputTokens: 3_896,
+      cachedInputTokens: 353_751,
+      outputTokens: 612,
+      contextWindowUsedTokens: 294_000,
+      contextWindowMaxTokens: 1_000_000,
+    };
+    const agent = createManagedAgent({
+      provider: "antigravity",
+      config: { provider: "antigravity" },
+      lastUsage: usage,
+    });
+
+    const record = toStoredAgentRecord(agent);
+
+    expect(record.lastUsage).toEqual(usage);
+    expect(buildStoredAgentPayload(record, ["antigravity"], ownOptionsOnly).lastUsage).toEqual(
+      usage,
+    );
+
+    const invalidRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "antigravity",
+        config: { provider: "antigravity" },
+        lastUsage: { ...usage, totalCostUsd: Number.NaN },
+      }),
+    );
+    expect(invalidRecord).not.toHaveProperty("lastUsage");
   });
 
   it("preserves context window usage fields when they are valid numbers", () => {
