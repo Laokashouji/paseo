@@ -1642,6 +1642,13 @@ export async function createPaseoDaemon(
     logger,
   });
   const unsubscribeIdleRecap = connectIdleRecapConfig(daemonConfigStore, agentIdleRecap);
+  const unsubscribeIdleRecapProviders = pluginRuntime.subscribeProviderRegistrations(() => {
+    agentIdleRecap.notifyProvidersChanged();
+  });
+  const onHttpUpgradeForIdleRecap = () => {
+    agentIdleRecap.recheckDue();
+  };
+  httpServer.on("upgrade", onHttpUpgradeForIdleRecap);
 
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
@@ -2057,6 +2064,9 @@ export async function createPaseoDaemon(
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             providerSnapshotManager.settlePluginProviders();
+            void agentIdleRecap.start().catch((error) => {
+              logger.warn({ err: error }, "Initial agent idle recap reconciliation failed");
+            });
             restartRecovery.resumePending();
             await finishSubscriptions.start();
             await changeRequestWatches.start();
@@ -2083,6 +2093,7 @@ export async function createPaseoDaemon(
                   },
                   async (secured) => {
                     if (!wsServer) throw new Error("WebSocket server is not ready");
+                    agentIdleRecap.recheckDue();
                     await wsServer.attachExternalSocket(secured.socket, {
                       ...metadata,
                       transport: "relay",
@@ -2154,6 +2165,8 @@ export async function createPaseoDaemon(
     await idleRuntimeCleanup.close();
     unsubscribeAutoAgentTitle();
     agentAutoTitle.close();
+    httpServer.off("upgrade", onHttpUpgradeForIdleRecap);
+    unsubscribeIdleRecapProviders();
     unsubscribeIdleRecap();
     agentIdleRecap.close();
     // Freeze both ingress and registration before taking the agent closure snapshot.
@@ -2303,7 +2316,8 @@ export function connectAutoAgentTitleConfig(
 
 export function connectIdleRecapConfig(
   store: DaemonConfigStore,
-  idleRecap: Pick<ReturnType<typeof createAgentIdleRecap>, "updateConfig">,
+  idleRecap: Pick<ReturnType<typeof createAgentIdleRecap>, "updateConfig"> &
+    Partial<Pick<ReturnType<typeof createAgentIdleRecap>, "notifyProvidersChanged">>,
 ): () => void {
   const apply = () =>
     idleRecap.updateConfig(
@@ -2313,8 +2327,12 @@ export function connectIdleRecapConfig(
   apply();
   const unsubIdle = store.onFieldChange("idleRecap", apply);
   const unsubTitle = store.onFieldChange("autoAgentTitle", apply);
+  const unsubMetadata = store.onFieldChange("metadataGeneration", () => {
+    idleRecap.notifyProvidersChanged?.();
+  });
   return () => {
     unsubIdle();
     unsubTitle();
+    unsubMetadata();
   };
 }

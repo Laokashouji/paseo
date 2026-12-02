@@ -151,7 +151,12 @@ import {
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import {
+  buildConfigOverrides,
+  buildSessionConfig,
+  extractAttention,
+  toAgentPersistenceHandle,
+} from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
@@ -168,6 +173,35 @@ const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsRewindFiles: false,
   supportsRewindBoth: false,
 };
+
+export type AgentSummaryTimelineReadResult =
+  | { status: "ready"; items: AgentTimelineItem[] }
+  | { status: "unavailable"; reason: "agent_active" | "provider_unavailable" | "shutting_down" }
+  | { status: "empty" };
+
+async function collectSessionHistoryItems(
+  agentId: string,
+  session: AgentSession,
+): Promise<AgentTimelineItem[]> {
+  const tempTimeline = new InMemoryAgentTimelineStore();
+  tempTimeline.initialize(agentId);
+  for await (const rawEvent of session.streamHistory()) {
+    const event = limitAgentStreamEventContent(rawEvent);
+    if (event.type === "provider_subagent") {
+      continue;
+    }
+    for (const entry of providerHistoryEntries(event)) {
+      if (entry.type === "row") {
+        tempTimeline.append(
+          agentId,
+          limitAgentTimelineItemContent(entry.event.item),
+          entry.event.timestamp ? { timestamp: entry.event.timestamp } : undefined,
+        );
+      }
+    }
+  }
+  return tempTimeline.getItems(agentId);
+}
 
 type TimeoutResult = "completed" | "timed_out";
 
@@ -3209,14 +3243,121 @@ export class AgentManager {
   }
 
   async readTimelineItemsForSummary(agentId: string): Promise<AgentTimelineItem[]> {
+    const result = await this.readTimelineForSummary(agentId);
+    return result.status === "ready" ? result.items : [];
+  }
+
+  async readTimelineForSummary(agentId: string): Promise<AgentSummaryTimelineReadResult> {
     if (this.timelineStore.has(agentId)) {
-      return this.timelineStore.getItems(agentId);
+      const items = this.timelineStore.getItems(agentId);
+      return items.length > 0 ? { status: "ready", items } : { status: "empty" };
     }
-    if (!this.durableTimelineStore) {
-      return [];
+    if (this.durableTimelineStore) {
+      const rows = await this.durableTimelineStore.getCommittedRows(agentId);
+      if (rows.length > 0) {
+        return { status: "ready", items: rows.map((row) => row.item) };
+      }
     }
-    const rows = await this.durableTimelineStore.getCommittedRows(agentId);
-    return rows.map((row) => row.item);
+    if (!this.registry) {
+      return { status: "empty" };
+    }
+    return this.readPersistedTimelineForSummary(agentId);
+  }
+
+  private async readPersistedTimelineForSummary(
+    agentId: string,
+  ): Promise<AgentSummaryTimelineReadResult> {
+    if (!this.acceptingAgentRegistrations) {
+      return { status: "unavailable", reason: "shutting_down" };
+    }
+    return this.runLifecycleMutation(agentId, async () => {
+      if (!this.acceptingAgentRegistrations) {
+        return { status: "unavailable", reason: "shutting_down" };
+      }
+      if (this.timelineStore.has(agentId)) {
+        const items = this.timelineStore.getItems(agentId);
+        return items.length > 0 ? { status: "ready", items } : { status: "empty" };
+      }
+      const liveAgent = this.agents.get(agentId);
+      if (liveAgent) {
+        return liveAgent.lifecycle === "running" || liveAgent.lifecycle === "initializing"
+          ? { status: "unavailable", reason: "agent_active" }
+          : { status: "empty" };
+      }
+      const record = this.registry ? await this.registry.get(agentId) : null;
+      if (!record || record.archivedAt || record.internal || record.background) {
+        return { status: "empty" };
+      }
+      if (record.lastStatus === "running" || record.lastStatus === "initializing") {
+        return { status: "unavailable", reason: "agent_active" };
+      }
+      const persisted = record.persistence;
+      if (!persisted?.sessionId) {
+        return { status: "empty" };
+      }
+      const client = this.clients.get(persisted.provider);
+      const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), persisted);
+      if (!client || !handle) {
+        return { status: "unavailable", reason: "provider_unavailable" };
+      }
+      if (!(await client.isAvailable())) {
+        return { status: "unavailable", reason: "provider_unavailable" };
+      }
+      if (!this.acceptingAgentRegistrations) {
+        return { status: "unavailable", reason: "shutting_down" };
+      }
+      return this.streamTransientPersistedHistory(agentId, record, client, handle);
+    });
+  }
+
+  private async streamTransientPersistedHistory(
+    agentId: string,
+    record: StoredAgentRecord,
+    client: AgentClient,
+    handle: AgentPersistenceHandle,
+  ): Promise<AgentSummaryTimelineReadResult> {
+    const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+    const mergedConfig = {
+      ...metadata,
+      ...buildConfigOverrides(record),
+      provider: handle.provider,
+    } as AgentSessionConfig;
+    const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
+      mergedConfig,
+      agentId,
+      { purpose: "history", env: record.launchEnv, resolveDefaultModel: false },
+    );
+    const launchContext = await this.buildLaunchContext(
+      agentId,
+      client,
+      storedConfig.cwd,
+      paseoToolPolicy,
+      record.launchEnv,
+      {
+        reason: "resume",
+        purpose: "history",
+        workspaceId: record.workspaceId,
+        title: record.title ?? mergedConfig.title ?? null,
+        background: record.background,
+        ...agentEntityData(record),
+      },
+    );
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    // 后台总结只读历史，不驻留运行态会话，读完立刻关闭以释放 provider 进程。
+    const session = await client.resumeSession(handle, providerLaunchConfig, launchContext, {
+      purpose: "history",
+    });
+    try {
+      const items = await collectSessionHistoryItems(agentId, session);
+      return items.length > 0 ? { status: "ready", items } : { status: "empty" };
+    } finally {
+      await session.close().catch((error: unknown) => {
+        this.logger.warn(
+          { err: error, agentId, provider: handle.provider },
+          "Failed to close transient history session after summary read",
+        );
+      });
+    }
   }
 
   async applyAutoGeneratedTitle(
