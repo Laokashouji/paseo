@@ -2,6 +2,12 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.18.510 - 2026-12-02
+
+### 改进
+
+- 收紧闲置会话回顾卡片与输入框之间的底部间距，输入框上方无状态胶囊时移除多余占位空白，有状态胶囊时按实际可见状态保留间距避免遮挡
+
 ## 0.18.509 - 2026-12-01
 
 - **状态栏设置页实时预览**：调整状态栏启停、单双行布局、去重开关及各展示项的顺序和分区时，可直接通过仿真输入框预览最终效果。
