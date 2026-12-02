@@ -38,6 +38,7 @@ import {
 import {
   resolveComposerTrackControlClearance,
   resolveComposerTrackTailClearance,
+  resolveIdleRecapTrackTailClearance,
 } from "@/composer/pill-styles";
 import { getActiveMessageSubmissions } from "@/composer/submission/model";
 import {
@@ -1193,6 +1194,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     agentId,
   });
   const hasActiveComposer = !agentState.archivedAt && !isArchivingCurrentAgent;
+  const [hasVisibleTrackPills, setHasVisibleTrackPills] = useState(false);
   const focusRestoredComposer = useStableEvent(() => {
     if (isPaneFocused && showsComposer && hasActiveComposer) {
       composerEditingSession.focus();
@@ -1329,6 +1331,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           }
           revealInitialHistory={hasCachedHistory || showHistorySyncError}
           hasActiveComposer={hasActiveComposer}
+          hasVisibleTrackPills={hasVisibleTrackPills}
           toast={toastApi}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
         />
@@ -1347,6 +1350,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             agentId={agentId}
             parentAgentId={parentPillAgentId}
             toast={toastApi}
+            onHasVisiblePillsChange={setHasVisibleTrackPills}
           />
         </>
       ) : null}
@@ -1522,6 +1526,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   isInitialHistoryLoading,
   revealInitialHistory,
   hasActiveComposer,
+  hasVisibleTrackPills,
   toast,
   onOpenWorkspaceFile,
 }: {
@@ -1535,6 +1540,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   isInitialHistoryLoading: boolean;
   revealInitialHistory: boolean;
   hasActiveComposer: boolean;
+  hasVisibleTrackPills: boolean;
   toast: ReturnType<typeof useToastHost>["api"];
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
@@ -1544,6 +1550,10 @@ const AgentStreamSection = memo(function AgentStreamSection({
   const bottomOverlayTailClearance = hasActiveComposer
     ? resolveComposerTrackTailClearance(isCompactFormFactor)
     : 0;
+  const idleRecapBottomOverlayTailClearance =
+    hasActiveComposer && !draft && hasVisibleTrackPills
+      ? resolveIdleRecapTrackTailClearance(isCompactFormFactor)
+      : 0;
   const bottomOverlayControlClearance = hasActiveComposer
     ? resolveComposerTrackControlClearance(isCompactFormFactor)
     : 0;
@@ -1627,6 +1637,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
       isInitialHistoryLoading={isInitialHistoryLoading}
       revealInitialHistory={revealInitialHistory}
       bottomOverlayTailClearance={bottomOverlayTailClearance}
+      idleRecapBottomOverlayTailClearance={idleRecapBottomOverlayTailClearance}
       bottomOverlayControlClearance={bottomOverlayControlClearance}
       toast={toast}
       pendingMessageSubmissions={pendingMessageSubmissions}

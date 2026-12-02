@@ -43,12 +43,14 @@ export const AgentTracks = memo(function AgentTracks({
   agentId,
   parentAgentId,
   toast,
+  onHasVisiblePillsChange,
 }: {
   serverId: string;
   workspaceId: string;
   agentId: string;
   parentAgentId: string | null;
   toast?: ToastApi;
+  onHasVisiblePillsChange?: (hasVisiblePills: boolean) => void;
 }): ReactElement {
   const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
   const branchRows = useBranchesForAgent({ serverId, agentId });
@@ -168,7 +170,7 @@ export const AgentTracks = memo(function AgentTracks({
   }, [isCompact, openInSidePane, workspaceKey]);
 
   return (
-    <ComposerTrackBar>
+    <ComposerTrackBar onHasVisiblePillsChange={onHasVisiblePillsChange}>
       <BackgroundWorkTrack model={backgroundModel} count={backgroundWorkCount} />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList tasks={tasks} />

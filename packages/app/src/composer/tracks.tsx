@@ -1,5 +1,13 @@
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import Animated from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
@@ -42,9 +50,52 @@ import { COMPOSER_PILL_CLEARANCE, composerPillStyles } from "./pill-styles";
  * or without pills: that keeps the final footer clear, and pills that come and go every turn do not
  * move the transcript.
  */
-export function ComposerTrackBar({ children }: { children: ReactNode }): ReactElement {
+export function ComposerTrackBar({
+  children,
+  onHasVisiblePillsChange,
+}: {
+  children: ReactNode;
+  onHasVisiblePillsChange?: (hasVisiblePills: boolean) => void;
+}): ReactElement {
   const scrollGesture = usePanelAwareHorizontalScrollGesture();
   const scrollBoundary = useHorizontalScrollBoundary();
+  const lastReportedHasPillsRef = useRef<boolean | null>(null);
+  const reportHasVisiblePills = useCallback(
+    (width: number, height: number) => {
+      if (!onHasVisiblePillsChange) {
+        return;
+      }
+      const hasVisiblePills = width > 0 && height > 0;
+      if (lastReportedHasPillsRef.current === hasVisiblePills) {
+        return;
+      }
+      lastReportedHasPillsRef.current = hasVisiblePills;
+      onHasVisiblePillsChange(hasVisiblePills);
+    },
+    [onHasVisiblePillsChange],
+  );
+  const handleTrackLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      reportHasVisiblePills(width, height);
+    },
+    [reportHasVisiblePills],
+  );
+  const handleContentSizeChange = useCallback(
+    (width: number, height: number) => {
+      scrollBoundary.onContentSizeChange(width);
+      reportHasVisiblePills(width, height);
+    },
+    [reportHasVisiblePills, scrollBoundary],
+  );
+  useEffect(() => {
+    return () => {
+      if (lastReportedHasPillsRef.current) {
+        lastReportedHasPillsRef.current = false;
+        onHasVisiblePillsChange?.(false);
+      }
+    };
+  }, [onHasVisiblePillsChange]);
   return (
     <View style={styles.bar} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
       <View style={styles.trackViewport} pointerEvents="box-none">
@@ -56,11 +107,11 @@ export function ComposerTrackBar({ children }: { children: ReactNode }): ReactEl
             keyboardShouldPersistTaps="handled"
             showsHorizontalScrollIndicator={false}
             onLayout={scrollBoundary.onLayout}
-            onContentSizeChange={scrollBoundary.onContentSizeChange}
+            onContentSizeChange={handleContentSizeChange}
             onScroll={scrollBoundary.onScroll}
             scrollEventThrottle={16}
           >
-            <View style={styles.track} pointerEvents="box-none">
+            <View style={styles.track} pointerEvents="box-none" onLayout={handleTrackLayout}>
               {children}
             </View>
           </Animated.ScrollView>

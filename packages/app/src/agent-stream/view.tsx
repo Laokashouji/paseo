@@ -107,7 +107,10 @@ import {
   type InFlightTurnForkHandler,
   type TurnContentStrategy,
 } from "./turn-footer";
-import { resolveBottomOverlayTailInset } from "./bottom-overlay-inset";
+import {
+  resolveLiveAuxiliaryBottomOverlayInset,
+  STREAM_CONTENT_PADDING_BOTTOM,
+} from "./bottom-overlay-inset";
 import { IdleRecapCard } from "./idle-recap-card";
 import { layoutStream, type StreamLayoutItem } from "./layout";
 import {
@@ -306,6 +309,8 @@ export interface AgentStreamViewProps {
   revealInitialHistory?: boolean;
   /** Tail space required by a transparent overlay rendered at the bottom edge. */
   bottomOverlayTailClearance?: number;
+  /** Tail space required below an idle recap card based on currently visible overlay pills. */
+  idleRecapBottomOverlayTailClearance?: number;
   /** Bottom offset required for controls floating above that overlay. */
   bottomOverlayControlClearance?: number;
   toast?: ToastApi | null;
@@ -500,6 +505,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       isInitialHistoryLoading,
       revealInitialHistory,
       bottomOverlayTailClearance = 0,
+      idleRecapBottomOverlayTailClearance,
       bottomOverlayControlClearance,
       toast,
       onOpenWorkspaceFile,
@@ -1376,13 +1382,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         }),
     );
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
-      const existingTailSpacing =
-        auxiliary.turnFooter && !auxiliary.pendingPermissions && !auxiliary.idleRecap
-          ? TURN_FOOTER_BOTTOM_SPACING
-          : 0;
-      const bottomOverlayInset = resolveBottomOverlayTailInset({
-        requiredTailClearance: bottomOverlayTailClearance,
-        existingTailSpacing,
+      const bottomOverlayInset = resolveLiveAuxiliaryBottomOverlayInset({
+        hasTurnFooter: Boolean(auxiliary.turnFooter),
+        hasPendingPermissions: Boolean(auxiliary.pendingPermissions),
+        hasIdleRecap: Boolean(auxiliary.idleRecap),
+        turnFooterBottomSpacing: TURN_FOOTER_BOTTOM_SPACING,
+        bottomOverlayTailClearance,
+        idleRecapBottomOverlayTailClearance,
       });
       return renderLiveAuxiliaryNode({
         pendingPermissions: auxiliary.pendingPermissions,
@@ -1395,6 +1401,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       auxiliary.pendingPermissions,
       auxiliary.turnFooter,
       bottomOverlayTailClearance,
+      idleRecapBottomOverlayTailClearance,
     ]);
 
     const renderers = useMemo<StreamSegmentRenderers>(
@@ -1622,6 +1629,26 @@ function historyPaginationPropsEqual(
   );
 }
 
+function collectBottomOverlayClearanceDiffs(
+  left: AgentStreamViewProps,
+  right: AgentStreamViewProps,
+): string[] {
+  const reasons: string[] = [];
+  if (left.bottomOverlayTailClearance !== right.bottomOverlayTailClearance) {
+    reasons.push("bottomOverlayTailClearance");
+  }
+  if (
+    (left.context.idleRecap || right.context.idleRecap) &&
+    left.idleRecapBottomOverlayTailClearance !== right.idleRecapBottomOverlayTailClearance
+  ) {
+    reasons.push("idleRecapBottomOverlayTailClearance");
+  }
+  if (left.bottomOverlayControlClearance !== right.bottomOverlayControlClearance) {
+    reasons.push("bottomOverlayControlClearance");
+  }
+  return reasons;
+}
+
 function agentStreamViewPropsEqual(
   left: AgentStreamViewProps,
   right: AgentStreamViewProps,
@@ -1651,12 +1678,7 @@ function agentStreamViewPropsEqual(
   if (left.revealInitialHistory !== right.revealInitialHistory) {
     reasons.push("revealInitialHistory");
   }
-  if (left.bottomOverlayTailClearance !== right.bottomOverlayTailClearance) {
-    reasons.push("bottomOverlayTailClearance");
-  }
-  if (left.bottomOverlayControlClearance !== right.bottomOverlayControlClearance) {
-    reasons.push("bottomOverlayControlClearance");
-  }
+  reasons.push(...collectBottomOverlayClearanceDiffs(left, right));
   if (left.toast !== right.toast) reasons.push("toast");
   if (left.onOpenWorkspaceFile !== right.onOpenWorkspaceFile) reasons.push("onOpenWorkspaceFile");
   if (left.readOnly !== right.readOnly) reasons.push("readOnly");
@@ -2039,7 +2061,7 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
   forwardListContentContainer: {
     paddingTop: theme.spacing[4],
-    paddingBottom: theme.spacing[4],
+    paddingBottom: STREAM_CONTENT_PADDING_BOTTOM,
   },
   list: {
     flex: 1,

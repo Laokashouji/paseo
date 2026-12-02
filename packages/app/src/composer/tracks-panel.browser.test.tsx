@@ -277,6 +277,50 @@ describe("composer track bar", () => {
     const underShade = hitTest(shade.left + shade.width / 2, shade.top + shade.height / 2);
     expect(byTestID("composer-track-scroll").contains(underShade)).toBe(true);
   });
+
+  it("reports whether visible pills are present as pills mount and unmount", async () => {
+    const reports: boolean[] = [];
+    let setShowPill: ((show: boolean) => void) | null = null;
+
+    function Harness() {
+      const [showPill, updateShowPill] = useState(false);
+      setShowPill = updateShowPill;
+      const handleVisibleChange = useCallback((hasVisible: boolean) => {
+        reports.push(hasVisible);
+      }, []);
+      return (
+        <MobilePanelsProvider>
+          <View style={WIDE_HOST}>
+            <ComposerTrackBar onHasVisiblePillsChange={handleVisibleChange}>
+              {showPill ? <View testID="bar-pill-0" style={BAR_PILL_STYLE} /> : null}
+            </ComposerTrackBar>
+          </View>
+        </MobilePanelsProvider>
+      );
+    }
+
+    mount(<Harness />);
+
+    await vi.waitFor(() => {
+      expect(reports).toEqual([false]);
+    });
+
+    act(() => {
+      setShowPill?.(true);
+    });
+
+    await vi.waitFor(() => {
+      expect(reports).toEqual([false, true]);
+    });
+
+    act(() => {
+      setShowPill?.(false);
+    });
+
+    await vi.waitFor(() => {
+      expect(reports).toEqual([false, true, false]);
+    });
+  });
 });
 
 describe("composer track pill status mark", () => {
