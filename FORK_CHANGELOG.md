@@ -2,6 +2,14 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.18.511 - 2026-12-02
+
+### 修复
+
+- 修复桌面端从中继切换到直连后，聊天面板停在“正在重新连接”、已打开的会话停止同步的问题
+- 切换连接时保持语音采集，在新连接确认语音模式后继续发送音频
+- 切换连接后通过新连接上报活动心跳，保留当前焦点和最近活动时间
+
 ## 0.18.510 - 2026-12-02
 
 ### 改进

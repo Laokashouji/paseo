@@ -1,3 +1,4 @@
+import { DaemonClientClosedError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonServerInfo } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
@@ -519,6 +520,63 @@ describe("voice runtime", () => {
 
     expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-1");
   });
+
+  it("finishes starting on the new connection when the old socket closes before the handoff", async () => {
+    const { runtime, engine } = createRuntime();
+    const adapter = createSessionAdapter();
+    runtime.registerSession(adapter);
+    const request = Promise.withResolvers<void>();
+    vi.mocked(adapter.setVoiceMode).mockReturnValueOnce(request.promise);
+    const starting = runtime.startVoice("server-1", "agent-1");
+    await vi.waitFor(() => expect(adapter.setVoiceMode).toHaveBeenCalledOnce());
+    request.reject(new DaemonClientClosedError());
+    await Promise.resolve();
+    runtime.updateSessionConnection("server-1", true);
+    await starting;
+    expect(adapter.setVoiceMode).toHaveBeenCalledTimes(2);
+    expect(engine.startCapture).toHaveBeenCalledOnce();
+    expect(runtime.getSnapshot().phase).toBe("listening");
+  });
+
+  it("stops local capture even when the closing socket rejects disabling voice", async () => {
+    const { runtime, engine } = createRuntime();
+    const adapter = createSessionAdapter();
+    runtime.registerSession(adapter);
+    await runtime.startVoice("server-1", "agent-1");
+    vi.mocked(adapter.setVoiceMode).mockRejectedValueOnce(new DaemonClientClosedError());
+    await expect(runtime.stopVoice()).rejects.toThrow("Daemon client closed");
+    expect(engine.stopCapture).toHaveBeenCalledOnce();
+    expect(runtime.getSnapshot().phase).toBe("disabled");
+  });
+
+  it.each(["accept", "reject"] as const)(
+    "ignores a superseded voice handshake that finishes with %s",
+    async (answer) => {
+      const { runtime, engine } = createRuntime();
+      const adapter = createSessionAdapter();
+      runtime.registerSession(adapter);
+      await runtime.startVoice("server-1", "agent-1");
+      const old = Promise.withResolvers<void>();
+      const current = Promise.withResolvers<void>();
+      vi.mocked(adapter.setVoiceMode)
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(current.promise);
+      runtime.updateSessionConnection("server-1", true);
+      runtime.updateSessionConnection("server-1", true);
+      if (answer === "accept") old.resolve();
+      else old.reject(new Error("socket closed"));
+      await Promise.resolve();
+      runtime.handleCapturePcm(new Uint8Array([42]));
+      expect(adapter.sendVoiceAudioChunk).not.toHaveBeenCalled();
+      expect(engine.stopCapture).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot().isVoiceSwitching).toBe(true);
+
+      current.resolve();
+      await Promise.resolve();
+      runtime.handleCapturePcm(new Uint8Array([42]));
+      expect(adapter.sendVoiceAudioChunk).toHaveBeenCalledOnce();
+    },
+  );
 
   it("does not emit when the snapshot is unchanged", async () => {
     const adapter = createSessionAdapter();

@@ -2240,6 +2240,20 @@ describe("archived timeline lifetime", () => {
     expect(host.fetches).toEqual([ARCHIVED, ARCHIVED]);
   });
 
+  it("keeps a visible archived timeline when its old owner's pane cleanup runs after handoff", async () => {
+    const previous = openHost([ACTIVE]);
+    previous.view([ARCHIVED]);
+    await expect.poll(() => timelineStatus(ARCHIVED)).toBe("synced");
+    previous.owner.dispose();
+
+    const current = openHost([ACTIVE]);
+    current.view([ARCHIVED]);
+    await expect.poll(() => current.owner.getAgentTimelineStatus(ARCHIVED)).toBe("ready");
+    previous.view([]);
+
+    expect(timelineStatus(ARCHIVED)).toBe("synced");
+  });
+
   it("ignores a History read that answers after the archived chat was left", async () => {
     const host = openHost([ACTIVE]);
     host.hold(ARCHIVED);

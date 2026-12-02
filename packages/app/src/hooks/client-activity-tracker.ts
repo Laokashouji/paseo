@@ -27,6 +27,7 @@ export interface ClientActivityTrackerInput {
 }
 
 export interface ClientActivityTracker {
+  setClient(client: HeartbeatClient): void;
   recordUserActivity(): void;
   maybeSendImmediateHeartbeat(): void;
   setFocusedAgentId(id: string | null): void;
@@ -39,7 +40,8 @@ export interface ClientActivityTracker {
 export function createClientActivityTracker(
   input: ClientActivityTrackerInput,
 ): ClientActivityTracker {
-  const { client, deviceType, now, onAppResumed } = input;
+  const { deviceType, now, onAppResumed } = input;
+  let client = input.client;
   let lastActivityAtMs = now();
   let appVisible = input.initialAppVisible;
   let appVisibilityChangedAtMs = now();
@@ -73,6 +75,9 @@ export function createClientActivityTracker(
   }
 
   return {
+    setClient(nextClient) {
+      client = nextClient;
+    },
     recordUserActivity,
     maybeSendImmediateHeartbeat,
     setFocusedAgentId(id) {

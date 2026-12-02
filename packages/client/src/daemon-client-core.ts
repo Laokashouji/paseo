@@ -1177,6 +1177,12 @@ export type PluginCatalogEntry = Omit<PluginCatalogResponseEntry, "clientBundle"
   clientBundle: string;
 };
 
+export class DaemonClientClosedError extends Error {
+  constructor() {
+    super("Daemon client closed");
+  }
+}
+
 export class DaemonConnectionError extends Error {
   readonly serverId?: string;
   readonly outcome?: "unknown";
@@ -1929,7 +1935,7 @@ export class DaemonClientCore {
       return;
     }
     this.shouldReconnect = false;
-    this.rejectConnect(new Error("Daemon client closed"));
+    this.rejectConnect(new DaemonClientClosedError());
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = null;
@@ -1937,13 +1943,13 @@ export class DaemonClientCore {
     this.resetConnectTimeout();
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
-    this.clearWaiters(new Error("Daemon client closed"));
+    this.clearWaiters(new DaemonClientClosedError());
     await this.diffStreams.close();
     await this.owned.close();
     this.creations.close();
-    this.rejectPendingSendQueue(new Error("Daemon client closed"));
-    this.rejectPingProbe(new Error("Daemon client closed"));
-    this.rejectPongWaiters(new Error("Daemon client closed"));
+    this.rejectPendingSendQueue(new DaemonClientClosedError());
+    this.rejectPingProbe(new DaemonClientClosedError());
+    this.rejectPongWaiters(new DaemonClientClosedError());
     this.terminalStreams.clearSlots();
     this.lastServerInfoMessage = null;
     if (this.runtimeMetricsInterval) {

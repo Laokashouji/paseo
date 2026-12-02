@@ -48,6 +48,10 @@ export function useClientActivity({
   }
   const tracker = trackerRef.current;
 
+  useEffect(() => {
+    tracker.setClient(client);
+  }, [client, tracker]);
+
   // Track app visibility via AppState (native).
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {

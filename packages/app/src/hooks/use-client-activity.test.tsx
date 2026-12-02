@@ -55,6 +55,28 @@ describe("useClientActivity on native", () => {
     });
   });
 
+  it("moves activity and periodic heartbeats to the replacement socket without inventing activity", () => {
+    const relay = createConnectedClient();
+    const direct = createConnectedClient();
+    const view = renderHook(
+      ({ client, focus }) =>
+        useClientActivity({ client, focusedAgentId: focus, focusedTerminalId: null }),
+      { initialProps: { client: relay.client, focus: "agent-1" } },
+    );
+    vi.advanceTimersByTime(7000);
+    const before = relay.heartbeats.length;
+    view.rerender({ client: direct.client, focus: "agent-1" });
+    expect(direct.heartbeats.at(-1)).toMatchObject({
+      lastActivityAt: new Date(START_MS).toISOString(),
+      focusedAgentId: "agent-1",
+    });
+    view.rerender({ client: direct.client, focus: "agent-2" });
+    vi.advanceTimersByTime(15000);
+    expect(direct.heartbeats.at(-1)?.focusedAgentId).toBe("agent-2");
+    expect(relay.heartbeats).toHaveLength(before);
+    view.unmount();
+  });
+
   it("stops reporting activity for a session after it unmounts", () => {
     const { client, heartbeats } = createConnectedClient();
     const { unmount } = renderHook(() =>

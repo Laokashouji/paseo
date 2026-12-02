@@ -1,3 +1,4 @@
+import { DaemonClientClosedError } from "@getpaseo/client/internal/daemon-client";
 import { Buffer } from "buffer";
 import type { AgentStreamEventPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
@@ -69,6 +70,7 @@ export interface VoiceRuntimeDeps {
 }
 
 interface RuntimeSessionState {
+  binding: AbortController;
   adapter: VoiceSessionAdapter;
   connected: boolean;
 }
@@ -543,20 +545,46 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
   }
 
   async function performLocalStop(): Promise<void> {
+    const generation = ++state.generation;
+    state.transportReady = false;
+    patchSnapshot((prev) => ({ ...prev, phase: "stopping", isVoiceSwitching: true }));
     stopCue();
     uploader.reset();
     resetPlaybackState();
     deps.engine.stop();
     deps.engine.clearQueue();
     await deps.engine.stopCapture().catch(() => undefined);
+    if (generation !== state.generation) return;
     await deps.deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+    if (generation !== state.generation) return;
     getActiveSession()?.adapter.setAssistantAudioPlaying(false);
     resetToDisabledState();
+  }
+
+  async function enableVoiceForStart(serverId: string, agentId: string, generation: number) {
+    while (state.generation === generation) {
+      const session = sessions.get(serverId);
+      if (!session?.connected) throw new Error(`Host ${serverId} is not connected`);
+      try {
+        await session.adapter.setVoiceMode(true, agentId);
+        if (sessions.get(serverId) === session) return session;
+      } catch (error) {
+        if (sessions.get(serverId) !== session) continue;
+        if (!(error instanceof DaemonClientClosedError)) throw error;
+        // 旧连接可能先拒绝请求，随后 React 才收到新连接。
+        await new Promise<void>((resolve) =>
+          session.binding.signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      }
+    }
+    return null;
   }
 
   async function resyncVoiceMode(serverId: string): Promise<void> {
     if (
       !state.snapshot.isVoiceMode ||
+      state.snapshot.phase === "starting" ||
+      state.snapshot.phase === "stopping" ||
       state.snapshot.activeServerId !== serverId ||
       !state.snapshot.activeAgentId
     ) {
@@ -568,12 +596,18 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       return;
     }
 
+    const generation = state.generation;
+    const isCurrent = () => state.generation === generation && getActiveSession() === activeSession;
     patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: true }));
     try {
       await activeSession.adapter.setVoiceMode(true, state.snapshot.activeAgentId);
-      state.transportReady = true;
+      if (isCurrent()) state.transportReady = true;
+    } catch (error) {
+      if (!isCurrent() || error instanceof DaemonClientClosedError) return;
+      console.warn("[VoiceRuntime] Failed to resume voice mode:", error);
+      await performLocalStop();
     } finally {
-      patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: false }));
+      if (isCurrent()) patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: false }));
     }
   }
 
@@ -602,12 +636,14 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
     registerSession(adapter) {
       sessions.set(adapter.serverId, {
+        binding: new AbortController(),
         adapter,
         connected: true,
       });
 
       return () => {
         const activeServerId = state.snapshot.activeServerId;
+        sessions.get(adapter.serverId)?.binding.abort();
         sessions.delete(adapter.serverId);
         if (activeServerId === adapter.serverId) {
           void performLocalStop();
@@ -620,15 +656,19 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       if (!session) {
         return;
       }
-      session.connected = connected;
+      session.binding.abort();
+      sessions.set(serverId, {
+        adapter: session.adapter,
+        connected,
+        binding: new AbortController(),
+      });
       if (state.snapshot.activeServerId !== serverId) {
         return;
       }
-      if (!connected) {
-        state.transportReady = false;
-        return;
-      }
-      void resyncVoiceMode(serverId);
+      state.transportReady = false;
+      if (state.snapshot.phase === "starting" || state.snapshot.phase === "stopping") return;
+      if (connected) void resyncVoiceMode(serverId);
+      else patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: false }));
     },
 
     handleCapturePcm(chunk) {
@@ -753,14 +793,15 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         });
 
         await deps.engine.initialize();
-        await session.adapter.setVoiceMode(true, agentId);
+        const enabledSession = await enableVoiceForStart(serverId, agentId, generation);
+        if (!enabledSession || state.generation !== generation) return;
         enabledCurrentVoiceMode = true;
         await deps.engine.startCapture();
         if (state.generation !== generation) {
           return;
         }
 
-        state.transportReady = true;
+        state.transportReady = getActiveSession() === enabledSession;
         state.turnInProgress = false;
         uploader.reset();
         resetCaptureTelemetry();
@@ -771,7 +812,9 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           phase: "listening",
           isMuted: deps.engine.isMuted(),
         }));
+        if (!state.transportReady) await resyncVoiceMode(serverId);
       } catch (error) {
+        if (state.generation !== generation) return;
         if (enabledCurrentVoiceMode) {
           await session.adapter.setVoiceMode(false).catch(() => undefined);
         }
@@ -801,11 +844,12 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         if (activeSession) {
           await activeSession.adapter.setVoiceMode(false);
         }
-        await deps.engine.stopCapture();
-        await deps.deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
       } finally {
-        if (state.generation === generation) {
-          resetToDisabledState();
+        try {
+          await deps.engine.stopCapture();
+        } finally {
+          await deps.deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+          if (state.generation === generation) resetToDisabledState();
         }
       }
     },

@@ -1,10 +1,9 @@
-import { useRef, ReactNode, useCallback, useEffect } from "react";
+import { useRef, ReactNode, useCallback, useEffect, useState } from "react";
 import { Buffer } from "buffer";
 import { AppState } from "react-native";
 import { isNative } from "@/constants/platform";
 import { observeOpenWorkspaceAgentIds } from "@/stores/workspace-layout-store";
 import { useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
 import { useClientActivity } from "@/hooks/use-client-activity";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { startPushNotifications } from "@/push-notifications";
@@ -14,7 +13,6 @@ import {
 } from "@/hooks/use-agent-initialization";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { requestTimelineReplacement } from "@/timeline/timeline-replacement";
-import { type ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { parseServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { AgentAttentionNotificationPayload } from "@getpaseo/protocol/agent-attention-notification";
@@ -37,7 +35,6 @@ import {
   useSessionStore,
 } from "@/stores/session-store";
 import { sendOsNotification } from "@/utils/os-notifications";
-import { getIsAppVisible } from "@/utils/app-visibility";
 import {
   getInitKey,
   getInitDeferred,
@@ -121,7 +118,7 @@ export type SessionProviderProps = SessionProviderClientProps;
 
 function SessionProviderWithClient({ children, serverId, client }: SessionProviderClientProps) {
   return (
-    <SessionProviderInternal serverId={serverId} client={client}>
+    <SessionProviderInternal key={serverId} serverId={serverId} client={client}>
       {children}
     </SessionProviderInternal>
   );
@@ -133,7 +130,7 @@ export function SessionProvider(props: SessionProviderProps) {
 }
 
 function SessionProviderInternal({ children, serverId, client }: SessionProviderClientProps) {
-  const { t } = useTranslation();
+  const voiceClientRef = useRef(client);
   const voiceRuntime = useVoiceRuntimeOptional();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
   const queryClient = useQueryClient();
@@ -166,7 +163,10 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   const _sessionStateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attentionNotifiedRef = useRef<Map<string, number>>(new Map());
   const appStateRef = useRef(AppState.currentState);
-  const viewedTimelineSyncRef = useRef<ViewedTimelineOwner | null>(null);
+  const [openedTimelineAgentIds] = useState(() => new Set<string>());
+  const viewedTimelineSync = useSessionStore(
+    (state) => state.sessions[serverId]?.viewedTimelineSync ?? null,
+  );
   const audioOutputBuffersRef = useRef<Map<string, BufferedAudioChunk[]>>(new Map());
   const activeAudioGroupsRef = useRef<Set<string>>(new Set());
   const isAppVisible = useAppVisible();
@@ -182,8 +182,8 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   }, []);
 
   useEffect(() => {
-    viewedTimelineSyncRef.current?.setActive(isAppVisible);
-  }, [isAppVisible]);
+    viewedTimelineSync?.setActive(isAppVisible);
+  }, [viewedTimelineSync, isAppVisible]);
 
   // Client activity tracking (heartbeat, push token registration)
   useClientActivity({
@@ -220,39 +220,23 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     const unregister = voiceRuntime?.registerSession({
       serverId,
       setVoiceMode: async (enabled, agentId) => {
-        if (!client) {
-          throw new Error(t("common.errors.daemonUnavailable"));
-        }
-        await client.setVoiceMode(enabled, agentId);
+        await voiceClientRef.current.setVoiceMode(enabled, agentId);
       },
-      sendVoiceAudioChunk: async (audioData, mimeType) => {
-        if (!client) {
-          throw new Error(t("common.errors.daemonUnavailable"));
-        }
-        await client.sendVoiceAudioChunk(audioData, mimeType);
-      },
-      audioPlayed: async (chunkId) => {
-        if (!client) {
-          throw new Error(t("common.errors.daemonUnavailable"));
-        }
-        await client.audioPlayed(chunkId);
-      },
-      abortRequest: async () => {
-        if (!client) {
-          throw new Error(t("common.errors.daemonUnavailable"));
-        }
-        await client.abortRequest();
-      },
+      sendVoiceAudioChunk: (audioData, mimeType) =>
+        voiceClientRef.current.sendVoiceAudioChunk(audioData, mimeType),
+      audioPlayed: (chunkId) => voiceClientRef.current.audioPlayed(chunkId),
+      abortRequest: () => voiceClientRef.current.abortRequest(),
       setAssistantAudioPlaying: (isPlaying) => {
         setIsPlayingAudio(serverId, isPlaying);
       },
     });
     return () => unregister?.();
-  }, [client, serverId, setIsPlayingAudio, t, voiceRuntime]);
+  }, [serverId, setIsPlayingAudio, voiceRuntime]);
 
   useEffect(() => {
+    voiceClientRef.current = client;
     voiceRuntime?.updateSessionConnection(serverId, isConnected);
-  }, [isConnected, serverId, voiceRuntime]);
+  }, [client, isConnected, serverId, voiceRuntime]);
 
   // If the client drops mid-initialization, clear pending flags
   useEffect(() => {
@@ -294,6 +278,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       });
     };
     const sync = getHostRuntimeStore().createViewedTimelineOwner(serverId, {
+      openedAgentIds: openedTimelineAgentIds,
       canCheckFreshness: () =>
         client.getLastServerInfoMessage()?.features?.timelineFreshnessCheck === true,
       observe: (agentIds, cursors) => {
@@ -352,26 +337,28 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         console.warn("[Session] viewed timeline synchronization failed", { serverId, error });
       },
     });
-    viewedTimelineSyncRef.current = sync;
     setViewedTimelineSync(serverId, sync);
-    sync.setActive(getIsAppVisible(appStateRef.current));
     const stopObservingOpenChats = observeOpenWorkspaceAgentIds(serverId, (agentIds) =>
       sync.replaceOpenTabAgentIds(agentIds),
     );
 
     return () => {
       stopObservingOpenChats();
-      if (viewedTimelineSyncRef.current === sync) {
-        viewedTimelineSyncRef.current = null;
-      }
       setViewedTimelineSync(serverId, null);
       sync.dispose();
     };
-  }, [client, serverId, setInitializingAgents, setViewedTimelineSync, voiceRuntime]);
+  }, [
+    client,
+    openedTimelineAgentIds,
+    serverId,
+    setInitializingAgents,
+    setViewedTimelineSync,
+    voiceRuntime,
+  ]);
 
   useEffect(() => {
-    viewedTimelineSyncRef.current?.setConnected(isConnected);
-  }, [isConnected]);
+    viewedTimelineSync?.setConnected(isConnected);
+  }, [viewedTimelineSync, isConnected]);
 
   // Daemon message handlers - directly update Zustand store
   useEffect(() => {
