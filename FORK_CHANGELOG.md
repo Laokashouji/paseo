@@ -2,6 +2,18 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.18.512 - 2026-12-02
+
+### 修复
+
+- 修复 daemon 重启后历史对话未加载进内存导致闲置会话总结延迟到打开对话才生成的问题
+- 修复空历史对话在后台批处理中占用名额、阻断后续对话生成闲置总结的问题
+
+### 改进
+
+- 将闲置会话总结从每分钟定时轮询改为事件驱动的精确到期调度，闲置无待处理任务时不再空转
+- 支持在插件 Provider 完成加载、修改总结模型配置或主机休眠唤醒后自动补发到期总结
+
 ## 0.18.511 - 2026-12-02
 
 ### 修复
