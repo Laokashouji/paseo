@@ -17,6 +17,7 @@ export const chatQuotesLocales = {
     selectionToolbarLabel: "Selection actions",
     commentAction: "Comment",
     quoteAction: "Quote",
+    sideQuestionAction: "Side question",
     roles: {
       assistant: "Assistant",
       user: "You",
@@ -40,6 +41,7 @@ export const chatQuotesLocales = {
     selectionToolbarLabel: "划词操作",
     commentAction: "评论",
     quoteAction: "引用",
+    sideQuestionAction: "旁路提问",
     roles: {
       assistant: "助手",
       user: "我",
@@ -63,6 +65,7 @@ export const chatQuotesLocales = {
     selectionToolbarLabel: "إجراءات التحديد",
     commentAction: "تعليق",
     quoteAction: "اقتباس",
+    sideQuestionAction: "سؤال جانبي",
     roles: {
       assistant: "المساعد",
       user: "أنت",
@@ -86,6 +89,7 @@ export const chatQuotesLocales = {
     selectionToolbarLabel: "Acciones de selección",
     commentAction: "Comentar",
     quoteAction: "Citar",
+    sideQuestionAction: "Pregunta lateral",
     roles: {
       assistant: "Asistente",
       user: "Tú",
@@ -109,6 +113,7 @@ export const chatQuotesLocales = {
     selectionToolbarLabel: "Actions de sélection",
     commentAction: "Commenter",
     quoteAction: "Citer",
+    sideQuestionAction: "Question annexe",
     roles: {
       assistant: "Assistant",
       user: "Vous",
@@ -132,6 +137,7 @@ export const chatQuotesLocales = {
     selectionToolbarLabel: "選択テキストの操作",
     commentAction: "コメント",
     quoteAction: "引用",
+    sideQuestionAction: "サイド質問",
     roles: {
       assistant: "アシスタント",
       user: "自分",
@@ -155,6 +161,7 @@ export const chatQuotesLocales = {
     selectionToolbarLabel: "선택 작업",
     commentAction: "코멘트",
     quoteAction: "인용",
+    sideQuestionAction: "사이드 질문",
     roles: {
       assistant: "어시스턴트",
       user: "나",
@@ -178,6 +185,7 @@ export const chatQuotesLocales = {
     selectionToolbarLabel: "Ações de seleção",
     commentAction: "Comentar",
     quoteAction: "Citar",
+    sideQuestionAction: "Pergunta paralela",
     roles: {
       assistant: "Assistente",
       user: "Você",
@@ -201,6 +209,7 @@ export const chatQuotesLocales = {
     selectionToolbarLabel: "Действия с выделением",
     commentAction: "Комментарий",
     quoteAction: "Цитировать",
+    sideQuestionAction: "Побочный вопрос",
     roles: {
       assistant: "Ассистент",
       user: "Вы",

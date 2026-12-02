@@ -29,6 +29,7 @@ interface ActiveSelectionPopover {
 
 const DISPLAY_CONTENTS: CSSProperties = { display: "contents" };
 const POPOVER_HALF_WIDTH_ESTIMATE = 78;
+const POPOVER_HALF_WIDTH_WITH_SIDE_QUESTION_ESTIMATE = 122;
 const POPOVER_HEIGHT_ESTIMATE = 36;
 const VIEWPORT_EDGE_MARGIN = 12;
 const SELECTION_VERTICAL_GAP = 8;
@@ -70,7 +71,10 @@ function readSelectionMetadata(el: HTMLElement): Omit<SelectionQuotePayload, "te
   };
 }
 
-function computePopoverState(boundary: HTMLElement): ActiveSelectionPopover | null {
+function computePopoverState(
+  boundary: HTMLElement,
+  hasSideQuestionAction: boolean,
+): ActiveSelectionPopover | null {
   if (typeof window === "undefined") return null;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
@@ -108,12 +112,12 @@ function computePopoverState(boundary: HTMLElement): ActiveSelectionPopover | nu
     return null;
   }
 
+  const halfWidthEstimate = hasSideQuestionAction
+    ? POPOVER_HALF_WIDTH_WITH_SIDE_QUESTION_ESTIMATE
+    : POPOVER_HALF_WIDTH_ESTIMATE;
   const centerX = rect.left + rect.width / 2;
-  const minLeft = VIEWPORT_EDGE_MARGIN + POPOVER_HALF_WIDTH_ESTIMATE;
-  const maxLeft = Math.max(
-    minLeft,
-    window.innerWidth - VIEWPORT_EDGE_MARGIN - POPOVER_HALF_WIDTH_ESTIMATE,
-  );
+  const minLeft = VIEWPORT_EDGE_MARGIN + halfWidthEstimate;
+  const maxLeft = Math.max(minLeft, window.innerWidth - VIEWPORT_EDGE_MARGIN - halfWidthEstimate);
   const clampedCenterX = Math.min(Math.max(centerX, minLeft), maxLeft);
 
   const showBelow = rect.top < POPOVER_HEIGHT_ESTIMATE + VIEWPORT_EDGE_MARGIN + 8;
@@ -144,9 +148,11 @@ interface FloatingToolbarProps {
   toolbarLabel: string;
   commentLabel: string;
   quoteLabel: string;
+  sideQuestionLabel?: string;
   onMouseDownButton: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onCommentClick: () => void;
   onQuoteClick: () => void;
+  onSideQuestionClick?: () => void;
   surfaceColor: string;
   borderColor: string;
   foregroundColor: string;
@@ -163,9 +169,11 @@ const FloatingToolbarInner = memo(function FloatingToolbarInner({
   toolbarLabel,
   commentLabel,
   quoteLabel,
+  sideQuestionLabel,
   onMouseDownButton,
   onCommentClick,
   onQuoteClick,
+  onSideQuestionClick,
   surfaceColor,
   borderColor,
   foregroundColor,
@@ -266,6 +274,35 @@ const FloatingToolbarInner = memo(function FloatingToolbarInner({
       >
         {quoteLabel}
       </button>
+      {onSideQuestionClick && sideQuestionLabel ? (
+        <>
+          <span aria-hidden style={dividerStyle} />
+          <button
+            type="button"
+            data-testid="selection-popover-side-question"
+            onMouseDown={onMouseDownButton}
+            onClick={onSideQuestionClick}
+            style={buttonStyle}
+          >
+            <svg
+              aria-hidden
+              width={12}
+              height={12}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+              <path d="M20 3v4" />
+              <path d="M22 5h-4" />
+            </svg>
+            {sideQuestionLabel}
+          </button>
+        </>
+      ) : null}
     </div>
   );
 });
@@ -280,14 +317,15 @@ const ThemedFloatingToolbar = withUnistyles(FloatingToolbarInner, (theme: Theme)
 }));
 
 /**
- * Web/Electron floating "Comment / Quote" toolbar triggered by text selection inside chat
- * messages. It observes `window.getSelection()` passively so native / `AssistantSelectionCopySurface`
- * copy (`Cmd/Ctrl+C`) stays untouched.
+ * Web/Electron floating "Comment / Quote / Side question" toolbar triggered by text selection
+ * inside chat messages. It observes `window.getSelection()` passively so native /
+ * `AssistantSelectionCopySurface` copy (`Cmd/Ctrl+C`) stays untouched.
  */
 export function MessageSelectionPopoverSurface({
   enabled,
   onCommentSelection,
   onQuoteSelection,
+  onSideQuestionSelection,
   children,
 }: MessageSelectionPopoverSurfaceProps) {
   const { t } = useTranslation();
@@ -296,8 +334,12 @@ export function MessageSelectionPopoverSurface({
   const rafRef = useRef<number | null>(null);
   const [popover, setPopover] = useState<ActiveSelectionPopover | null>(null);
 
+  const hasSideQuestionAction = typeof onSideQuestionSelection === "function";
   const stableOnComment = useStableEvent(onCommentSelection);
   const stableOnQuote = useStableEvent(onQuoteSelection);
+  const stableOnSideQuestion = useStableEvent((payload: SelectionQuotePayload) => {
+    onSideQuestionSelection?.(payload);
+  });
 
   const syncFromSelection = useCallback(() => {
     if (!enabled) {
@@ -309,8 +351,8 @@ export function MessageSelectionPopoverSurface({
       setPopover(null);
       return;
     }
-    setPopover(computePopoverState(boundary));
-  }, [enabled]);
+    setPopover(computePopoverState(boundary, hasSideQuestionAction));
+  }, [enabled, hasSideQuestionAction]);
 
   const scheduleSync = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -407,6 +449,13 @@ export function MessageSelectionPopoverSurface({
     stableOnQuote(payload);
   }, [clearSelectionAndClose, popover, stableOnQuote]);
 
+  const handleSideQuestionClick = useCallback(() => {
+    if (!popover) return;
+    const payload = popover.payload;
+    clearSelectionAndClose();
+    stableOnSideQuestion(payload);
+  }, [clearSelectionAndClose, popover, stableOnSideQuestion]);
+
   const portalNode =
     popover && typeof document !== "undefined"
       ? createPortal(
@@ -418,9 +467,13 @@ export function MessageSelectionPopoverSurface({
             toolbarLabel={t("chatQuotes.selectionToolbarLabel")}
             commentLabel={t("chatQuotes.commentAction")}
             quoteLabel={t("chatQuotes.quoteAction")}
+            sideQuestionLabel={
+              hasSideQuestionAction ? t("chatQuotes.sideQuestionAction") : undefined
+            }
             onMouseDownButton={preserveSelectionOnMouseDown}
             onCommentClick={handleCommentClick}
             onQuoteClick={handleQuoteClick}
+            onSideQuestionClick={hasSideQuestionAction ? handleSideQuestionClick : undefined}
           />,
           document.body,
         )

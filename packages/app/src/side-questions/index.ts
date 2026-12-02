@@ -5,8 +5,10 @@ export {
   buildSideQuestionForkDraft,
   buildSideQuestionForkTitle,
   buildSideQuestionThreadKey,
+  composeSideQuestionPrompt,
   useSideQuestionStore,
   type SideQuestionDisplayMode,
+  type SideQuestionSelectionQuote,
   type SideQuestionThreadState,
   type SideQuestionTurnEntry,
 } from "./store";

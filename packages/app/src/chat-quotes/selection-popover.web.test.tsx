@@ -111,6 +111,7 @@ describe("MessageSelectionPopoverSurface (web)", () => {
 
     const popover = getByTestId("chat-selection-popover");
     expect(popover).toBeTruthy();
+    expect(queryByTestId("selection-popover-side-question")).toBeNull();
     // Native selection must remain intact so Cmd/Ctrl+C (assistant-selection-copy) keeps working.
     expect(window.getSelection()?.toString()).toBe("structured quote");
 
@@ -178,5 +179,63 @@ describe("MessageSelectionPopoverSurface (web)", () => {
       text: "Important user snippet",
       role: "user",
     });
+  });
+
+  it("renders Side question action when enabled and forwards selection payload", async () => {
+    const rectSpy = mockRangeRect({ left: 260, top: 200, width: 140, height: 20 });
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    const onComment = vi.fn();
+    const onQuote = vi.fn();
+    const onSideQuestion = vi.fn();
+
+    const { getByTestId, queryByTestId } = render(
+      <MessageSelectionPopoverSurface
+        enabled
+        onCommentSelection={onComment}
+        onQuoteSelection={onQuote}
+        onSideQuestionSelection={onSideQuestion}
+      >
+        <div
+          data-message-text="true"
+          data-quote-role="assistant"
+          data-quote-item-id="msg-assistant-btw"
+          data-quote-ts="1700000123000"
+        >
+          <p data-testid="btw-para">Deadlock happens when lock order reverses</p>
+        </div>
+      </MessageSelectionPopoverSurface>,
+    );
+
+    const textNode = getByTestId("btw-para").firstChild!;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 16);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    await act(async () => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+
+    const sideQuestionBtn = getByTestId("selection-popover-side-question");
+    expect(sideQuestionBtn.textContent).toContain("chatQuotes.sideQuestionAction");
+
+    fireEvent.mouseDown(sideQuestionBtn);
+    fireEvent.click(sideQuestionBtn);
+
+    expect(onSideQuestion).toHaveBeenCalledWith({
+      text: "Deadlock happens",
+      role: "assistant",
+      sourceItemId: "msg-assistant-btw",
+      ts: 1700000123000,
+    });
+    expect(onComment).not.toHaveBeenCalled();
+    expect(onQuote).not.toHaveBeenCalled();
+    expect(queryByTestId("chat-selection-popover")).toBeNull();
+    rectSpy.mockRestore();
   });
 });

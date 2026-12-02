@@ -1,12 +1,22 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { create } from "zustand";
+import type { QuoteAuthorRole } from "@/chat-quotes";
 import { toErrorMessage } from "@/utils/error-messages";
 
 export type SideQuestionDisplayMode = "open" | "minimized" | "closed";
 
+export interface SideQuestionSelectionQuote {
+  text: string;
+  role?: QuoteAuthorRole;
+  ts?: number;
+  sourceItemId?: string;
+}
+
 export interface SideQuestionTurnEntry {
   id: string;
   question: string;
+  quotedSelection?: SideQuestionSelectionQuote | null;
+  promptText?: string;
   response: string | null;
   status: "pending" | "done" | "error";
   error: string | null;
@@ -17,16 +27,21 @@ export interface SideQuestionTurnEntry {
 export interface SideQuestionThreadState {
   turns: SideQuestionTurnEntry[];
   displayMode: SideQuestionDisplayMode;
+  draftQuote?: SideQuestionSelectionQuote | null;
+  focusRequestId?: number;
 }
 
 interface SideQuestionStoreState {
   threads: Record<string, SideQuestionThreadState>;
   open: (serverId: string, agentId: string) => void;
+  openWithQuote: (serverId: string, agentId: string, quote: SideQuestionSelectionQuote) => void;
+  clearDraftQuote: (serverId: string, agentId: string) => void;
   toggle: (serverId: string, agentId: string) => void;
   askQuestion: (input: {
     serverId: string;
     agentId: string;
     question: string;
+    quotedSelection?: SideQuestionSelectionQuote | null;
     client: Pick<DaemonClient, "askAgentSideQuestion"> | null;
     disconnectedMessage: string;
   }) => Promise<void>;
@@ -49,6 +64,45 @@ export function buildSideQuestionThreadKey(serverId: string, agentId: string): s
   return `${serverId}:${agentId}`;
 }
 
+function normalizeSelectionQuote(
+  quote: SideQuestionSelectionQuote | null | undefined,
+): SideQuestionSelectionQuote | null {
+  if (!quote) return null;
+  const text = quote.text.trim();
+  if (!text) return null;
+  return {
+    text,
+    ...(quote.role ? { role: quote.role } : {}),
+    ...(quote.ts !== undefined ? { ts: quote.ts } : {}),
+    ...(quote.sourceItemId ? { sourceItemId: quote.sourceItemId } : {}),
+  };
+}
+
+function resolvePromptRoleLabel(role: QuoteAuthorRole | undefined): string | null {
+  if (role === "assistant") return "Assistant";
+  if (role === "user") return "User";
+  return null;
+}
+
+export function composeSideQuestionPrompt(
+  question: string,
+  quotedSelection?: SideQuestionSelectionQuote | null,
+): string {
+  const trimmedQuestion = question.trim();
+  const normalizedQuote = normalizeSelectionQuote(quotedSelection);
+  if (!normalizedQuote) {
+    return trimmedQuestion;
+  }
+  const roleLabel = resolvePromptRoleLabel(normalizedQuote.role);
+  const header = roleLabel ? `Quoted from ${roleLabel}:` : "Quoted excerpt:";
+  const quotedLines = normalizedQuote.text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => (line.length > 0 ? `> ${line}` : ">"))
+    .join("\n");
+  return `${header}\n${quotedLines}\n\n${trimmedQuestion}`;
+}
+
 export function buildSideQuestionForkTitle(
   turn: Pick<SideQuestionTurnEntry, "question">,
 ): string | undefined {
@@ -58,9 +112,13 @@ export function buildSideQuestionForkTitle(
 }
 
 export function buildSideQuestionForkDraft(
-  turn: Pick<SideQuestionTurnEntry, "question" | "response" | "status">,
+  turn: Pick<
+    SideQuestionTurnEntry,
+    "question" | "quotedSelection" | "promptText" | "response" | "status"
+  >,
 ): string {
-  const question = turn.question.trim();
+  const question =
+    turn.promptText?.trim() || composeSideQuestionPrompt(turn.question, turn.quotedSelection);
   if (turn.status !== "done" || !turn.response?.trim()) {
     return question;
   }
@@ -85,7 +143,7 @@ function collectCompletedHistory(
       break;
     }
     if (turn.status === "done" && turn.response !== null) {
-      history.push({ question: turn.question, response: turn.response });
+      history.push({ question: turn.promptText ?? turn.question, response: turn.response });
     }
   }
   return history;
@@ -116,7 +174,49 @@ export const useSideQuestionStore = create<SideQuestionStoreState>((set, get) =>
           [key]: {
             turns: existing?.turns ?? [],
             displayMode: "open",
+            ...(existing?.draftQuote ? { draftQuote: existing.draftQuote } : {}),
+            ...(existing?.focusRequestId !== undefined
+              ? { focusRequestId: existing.focusRequestId }
+              : {}),
           },
+        },
+      };
+    });
+  },
+
+  openWithQuote: (serverId, agentId, quote) => {
+    const normalizedQuote = normalizeSelectionQuote(quote);
+    if (!normalizedQuote) {
+      get().open(serverId, agentId);
+      return;
+    }
+    const key = buildSideQuestionThreadKey(serverId, agentId);
+    set((state) => {
+      const existing = state.threads[key];
+      return {
+        threads: {
+          ...state.threads,
+          [key]: {
+            turns: existing?.turns ?? [],
+            displayMode: "open",
+            draftQuote: normalizedQuote,
+            focusRequestId: (existing?.focusRequestId ?? 0) + 1,
+          },
+        },
+      };
+    });
+  },
+
+  clearDraftQuote: (serverId, agentId) => {
+    const key = buildSideQuestionThreadKey(serverId, agentId);
+    set((state) => {
+      const existing = state.threads[key];
+      if (!existing?.draftQuote) return state;
+      const { draftQuote: _removed, ...rest } = existing;
+      return {
+        threads: {
+          ...state.threads,
+          [key]: rest,
         },
       };
     });
@@ -132,9 +232,18 @@ export const useSideQuestionStore = create<SideQuestionStoreState>((set, get) =>
     get().open(serverId, agentId);
   },
 
-  askQuestion: async ({ serverId, agentId, question, client, disconnectedMessage }) => {
+  askQuestion: async ({
+    serverId,
+    agentId,
+    question,
+    quotedSelection,
+    client,
+    disconnectedMessage,
+  }) => {
     const trimmed = question.trim();
     if (!trimmed) return;
+    const normalizedQuote = normalizeSelectionQuote(quotedSelection);
+    const effectivePrompt = composeSideQuestionPrompt(trimmed, normalizedQuote);
     const key = buildSideQuestionThreadKey(serverId, agentId);
     const existing = get().threads[key];
     const history = existing ? collectCompletedHistory(existing.turns) : [];
@@ -143,6 +252,7 @@ export const useSideQuestionStore = create<SideQuestionStoreState>((set, get) =>
     const pendingEntry: SideQuestionTurnEntry = {
       id: turnId,
       question: trimmed,
+      ...(normalizedQuote ? { quotedSelection: normalizedQuote, promptText: effectivePrompt } : {}),
       response: null,
       status: client ? "pending" : "error",
       error: client ? null : disconnectedMessage,
@@ -150,15 +260,26 @@ export const useSideQuestionStore = create<SideQuestionStoreState>((set, get) =>
       createdAt: Date.now(),
     };
 
-    set((state) => ({
-      threads: {
-        ...state.threads,
-        [key]: {
-          displayMode: "open",
-          turns: [...(state.threads[key]?.turns ?? []), pendingEntry],
+    set((state) => {
+      const current = state.threads[key];
+      const nextThread: SideQuestionThreadState = {
+        displayMode: "open",
+        turns: [...(current?.turns ?? []), pendingEntry],
+        ...(current?.focusRequestId !== undefined
+          ? { focusRequestId: current.focusRequestId }
+          : {}),
+      };
+      // 保留未消费的草稿引用（例如从主输入框直接 /btw 发送）；若本次已带上引用则同步清空。
+      if (!normalizedQuote && current?.draftQuote) {
+        nextThread.draftQuote = current.draftQuote;
+      }
+      return {
+        threads: {
+          ...state.threads,
+          [key]: nextThread,
         },
-      },
-    }));
+      };
+    });
 
     if (!client) {
       return;
@@ -167,7 +288,7 @@ export const useSideQuestionStore = create<SideQuestionStoreState>((set, get) =>
     try {
       const result = await client.askAgentSideQuestion(
         agentId,
-        trimmed,
+        effectivePrompt,
         history.length > 0 ? { history } : {},
       );
       set((state) => {
@@ -239,7 +360,7 @@ export const useSideQuestionStore = create<SideQuestionStoreState>((set, get) =>
     try {
       const result = await client.askAgentSideQuestion(
         agentId,
-        target.question,
+        target.promptText ?? target.question,
         history.length > 0 ? { history } : {},
       );
       set((state) => {
@@ -312,10 +433,11 @@ export const useSideQuestionStore = create<SideQuestionStoreState>((set, get) =>
         const { [key]: _removed, ...threads } = state.threads;
         return { threads };
       }
+      const { draftQuote: _removedQuote, ...rest } = thread;
       return {
         threads: {
           ...state.threads,
-          [key]: { ...thread, displayMode: "closed" },
+          [key]: { ...rest, displayMode: "closed" },
         },
       };
     });

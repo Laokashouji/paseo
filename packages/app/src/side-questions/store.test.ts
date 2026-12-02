@@ -3,6 +3,7 @@ import {
   buildSideQuestionForkDraft,
   buildSideQuestionForkTitle,
   buildSideQuestionThreadKey,
+  composeSideQuestionPrompt,
   useSideQuestionStore,
 } from "./store";
 
@@ -26,7 +27,12 @@ describe("useSideQuestionStore", () => {
     });
 
     const key = buildSideQuestionThreadKey("srv-1", "agent-1");
-    expect(askAgentSideQuestion).toHaveBeenNthCalledWith(1, "agent-1", "What is the secret code?", {});
+    expect(askAgentSideQuestion).toHaveBeenNthCalledWith(
+      1,
+      "agent-1",
+      "What is the secret code?",
+      {},
+    );
     expect(useSideQuestionStore.getState().threads[key]).toMatchObject({
       displayMode: "open",
       turns: [
@@ -150,5 +156,114 @@ describe("useSideQuestionStore", () => {
         status: "error",
       }),
     ).toBe("帮我跑一下单测");
+  });
+
+  it("stages selection quotes, composes prompts, preserves quote context in history/retry/fork, and clears staged quotes", async () => {
+    expect(
+      composeSideQuestionPrompt("为什么这样设计？", {
+        text: "line 1\nline 2",
+        role: "assistant",
+      }),
+    ).toBe("Quoted from Assistant:\n> line 1\n> line 2\n\n为什么这样设计？");
+    expect(composeSideQuestionPrompt("直接提问", null)).toBe("直接提问");
+
+    const key = buildSideQuestionThreadKey("srv-1", "agent-quote");
+    useSideQuestionStore.getState().openWithQuote("srv-1", "agent-quote", {
+      text: "  const timeout = 1500;  ",
+      role: "assistant",
+      ts: 1700000000000,
+      sourceItemId: "msg-1",
+    });
+    expect(useSideQuestionStore.getState().threads[key]).toMatchObject({
+      displayMode: "open",
+      turns: [],
+      draftQuote: {
+        text: "const timeout = 1500;",
+        role: "assistant",
+        ts: 1700000000000,
+        sourceItemId: "msg-1",
+      },
+      focusRequestId: 1,
+    });
+
+    // Re-triggering while already open bumps focusRequestId and replaces the staged quote.
+    useSideQuestionStore.getState().openWithQuote("srv-1", "agent-quote", {
+      text: "retryCount = 3",
+      role: "user",
+    });
+    expect(useSideQuestionStore.getState().threads[key]).toMatchObject({
+      displayMode: "open",
+      draftQuote: { text: "retryCount = 3", role: "user" },
+      focusRequestId: 2,
+    });
+
+    // Clearing the draft quote keeps the panel open without removing turns.
+    useSideQuestionStore.getState().clearDraftQuote("srv-1", "agent-quote");
+    expect(useSideQuestionStore.getState().threads[key]?.draftQuote).toBeUndefined();
+    expect(useSideQuestionStore.getState().threads[key]?.displayMode).toBe("open");
+
+    // Stage a quote again and submit a side question that initially fails, then succeeds on retry.
+    useSideQuestionStore.getState().openWithQuote("srv-1", "agent-quote", {
+      text: "lockA -> lockB",
+      role: "assistant",
+    });
+    const askAgentSideQuestion = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Transient failure"))
+      .mockResolvedValueOnce({ response: "因为加锁顺序不一致。", model: "claude-opus" })
+      .mockResolvedValueOnce({ response: "统一按 ID 排序加锁。", model: "claude-opus" });
+
+    const staged = useSideQuestionStore.getState().threads[key]?.draftQuote;
+    await useSideQuestionStore.getState().askQuestion({
+      serverId: "srv-1",
+      agentId: "agent-quote",
+      question: "为什么会死锁？",
+      quotedSelection: staged,
+      client: { askAgentSideQuestion },
+      disconnectedMessage: "Disconnected",
+    });
+
+    const expectedComposed = "Quoted from Assistant:\n> lockA -> lockB\n\n为什么会死锁？";
+    expect(askAgentSideQuestion).toHaveBeenNthCalledWith(1, "agent-quote", expectedComposed, {});
+    expect(useSideQuestionStore.getState().threads[key]?.draftQuote).toBeUndefined();
+
+    const firstTurn = useSideQuestionStore.getState().threads[key]!.turns[0]!;
+    expect(firstTurn.question).toBe("为什么会死锁？");
+    expect(firstTurn.quotedSelection).toEqual({ text: "lockA -> lockB", role: "assistant" });
+    expect(firstTurn.promptText).toBe(expectedComposed);
+
+    // Retrying resends the composed prompt with quoted context intact.
+    await useSideQuestionStore.getState().retryTurn({
+      serverId: "srv-1",
+      agentId: "agent-quote",
+      turnId: firstTurn.id,
+      client: { askAgentSideQuestion },
+      disconnectedMessage: "Disconnected",
+    });
+    expect(askAgentSideQuestion).toHaveBeenNthCalledWith(2, "agent-quote", expectedComposed, {});
+
+    // Follow-up history preserves the composed prompt so the model retains excerpt context.
+    await useSideQuestionStore.getState().askQuestion({
+      serverId: "srv-1",
+      agentId: "agent-quote",
+      question: "怎么修？",
+      client: { askAgentSideQuestion },
+      disconnectedMessage: "Disconnected",
+    });
+    expect(askAgentSideQuestion).toHaveBeenNthCalledWith(3, "agent-quote", "怎么修？", {
+      history: [{ question: expectedComposed, response: "因为加锁顺序不一致。" }],
+    });
+
+    const completedFirstTurn = useSideQuestionStore.getState().threads[key]!.turns[0]!;
+    expect(buildSideQuestionForkTitle(completedFirstTurn)).toBe("为什么会死锁？");
+    expect(buildSideQuestionForkDraft(completedFirstTurn)).toContain(expectedComposed);
+
+    // Closing a thread with turns discards any newly staged draft quote.
+    useSideQuestionStore.getState().openWithQuote("srv-1", "agent-quote", {
+      text: "stale excerpt",
+    });
+    useSideQuestionStore.getState().close("srv-1", "agent-quote");
+    expect(useSideQuestionStore.getState().threads[key]?.displayMode).toBe("closed");
+    expect(useSideQuestionStore.getState().threads[key]?.draftQuote).toBeUndefined();
   });
 });

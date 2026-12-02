@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
 import {
@@ -14,6 +23,7 @@ import {
   X,
 } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { formatQuoteClock, stripMarkdownForQuotePreview } from "@/chat-quotes";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
@@ -28,6 +38,7 @@ import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-d
 import {
   buildSideQuestionThreadKey,
   useSideQuestionStore,
+  type SideQuestionSelectionQuote,
   type SideQuestionTurnEntry,
 } from "./store";
 
@@ -48,6 +59,203 @@ const ThemedTextInput = withUnistyles(EditingTextInput, (theme: Theme) => ({
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+function resolveSelectionQuoteAuthor(
+  role: SideQuestionSelectionQuote["role"],
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  if (role === "assistant") return t("chatQuotes.roles.assistant");
+  if (role === "user") return t("chatQuotes.roles.user");
+  return "";
+}
+
+function resolveSelectionQuoteSourceLabel(
+  quote: SideQuestionSelectionQuote,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  const author = resolveSelectionQuoteAuthor(quote.role, t);
+  const clock = formatQuoteClock(quote.ts);
+  const head = author ? t("chatQuotes.quotingFrom", { name: author }) : t("chatQuotes.quoting");
+  return clock ? `${head} · ${clock}` : head;
+}
+
+const SideQuestionDraftQuoteBar = memo(function SideQuestionDraftQuoteBar({
+  quote,
+  withDivider,
+  onClear,
+}: {
+  quote: SideQuestionSelectionQuote;
+  withDivider: boolean;
+  onClear: () => void;
+}) {
+  const { t } = useTranslation();
+  const sourceLabel = useMemo(() => resolveSelectionQuoteSourceLabel(quote, t), [quote, t]);
+  const preview = useMemo(() => stripMarkdownForQuotePreview(quote.text), [quote.text]);
+
+  return (
+    <View
+      style={[
+        styles.draftQuoteContainer,
+        withDivider ? styles.draftQuoteContainerWithDivider : null,
+      ]}
+      testID="side-question-draft-quote"
+    >
+      <View style={styles.draftQuoteCard}>
+        <View style={styles.draftQuoteAccentBar} />
+        <View style={styles.draftQuoteBody}>
+          <View style={styles.draftQuoteHeader}>
+            <ThemedQuote size={11} uniProps={mutedColorMapping} />
+            <Text style={styles.draftQuoteLabel} numberOfLines={1}>
+              {sourceLabel}
+            </Text>
+          </View>
+          {preview ? (
+            <Text style={styles.draftQuoteExcerpt} numberOfLines={2}>
+              {preview}
+            </Text>
+          ) : null}
+        </View>
+        <PressHighlight
+          accessibilityRole="button"
+          accessibilityLabel={t("chatQuotes.removeQuote")}
+          onPress={onClear}
+          hitSlop={6}
+          style={styles.draftQuoteRemoveButton}
+          testID="side-question-draft-quote-remove"
+        >
+          <ThemedX size={13} uniProps={mutedColorMapping} />
+        </PressHighlight>
+      </View>
+    </View>
+  );
+});
+
+const SideQuestionCardHeader = memo(function SideQuestionCardHeader({
+  canClear,
+  canMinimize,
+  onClear,
+  onMinimize,
+  onClose,
+}: {
+  canClear: boolean;
+  canMinimize: boolean;
+  onClear: () => void;
+  onMinimize: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <View style={styles.header}>
+      <View style={styles.headerLeft}>
+        <View style={styles.badge}>
+          <ThemedSparkles size={12} uniProps={foregroundColorMapping} />
+          <Text style={styles.badgeText}>BTW</Text>
+        </View>
+        <Text style={styles.subtitle} numberOfLines={1}>
+          {t("sideQuestion.ephemeralHint")}
+        </Text>
+      </View>
+      <View style={styles.headerActions}>
+        {canClear ? (
+          <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+            <TooltipTrigger
+              accessibilityRole="button"
+              accessibilityLabel={t("sideQuestion.clearHistory")}
+              onPress={onClear}
+              style={styles.iconButton}
+              testID="side-question-clear"
+            >
+              <ThemedTrash2 size={14} uniProps={mutedColorMapping} />
+            </TooltipTrigger>
+            <TooltipContent side="top" align="center" offset={6}>
+              <Text style={styles.tooltipText}>{t("sideQuestion.clearHistory")}</Text>
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
+        {canMinimize ? (
+          <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+            <TooltipTrigger
+              accessibilityRole="button"
+              accessibilityLabel={t("sideQuestion.minimize")}
+              onPress={onMinimize}
+              style={styles.iconButton}
+              testID="side-question-minimize"
+            >
+              <ThemedChevronDown size={15} uniProps={mutedColorMapping} />
+            </TooltipTrigger>
+            <TooltipContent side="top" align="center" offset={6}>
+              <Text style={styles.tooltipText}>{t("sideQuestion.minimize")}</Text>
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
+        <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger
+            accessibilityRole="button"
+            accessibilityLabel={t("sideQuestion.close")}
+            onPress={onClose}
+            style={styles.iconButton}
+            testID="side-question-close"
+          >
+            <ThemedX size={15} uniProps={mutedColorMapping} />
+          </TooltipTrigger>
+          <TooltipContent side="top" align="center" offset={6}>
+            <Text style={styles.tooltipText}>{t("sideQuestion.close")}</Text>
+          </TooltipContent>
+        </Tooltip>
+      </View>
+    </View>
+  );
+});
+
+const SideQuestionCardFooter = memo(function SideQuestionCardFooter({
+  inputRef,
+  followUp,
+  hasTurns,
+  hasPending,
+  hasDraftQuote,
+  onChangeText,
+  onSubmit,
+}: {
+  inputRef: RefObject<EditingTextInputHandle | null>;
+  followUp: string;
+  hasTurns: boolean;
+  hasPending: boolean;
+  hasDraftQuote: boolean;
+  onChangeText: (text: string) => void;
+  onSubmit: () => void;
+}) {
+  const { t } = useTranslation();
+  const isSendDisabled = hasPending || followUp.trim().length === 0;
+
+  return (
+    <View style={[styles.footer, hasDraftQuote ? styles.footerWithDraftQuote : null]}>
+      <ThemedTextInput
+        ref={inputRef}
+        initialValue={followUp}
+        onChangeText={onChangeText}
+        onSubmitEditing={onSubmit}
+        placeholder={
+          hasTurns ? t("sideQuestion.followUpPlaceholder") : t("sideQuestion.askPlaceholder")
+        }
+        returnKeyType="send"
+        editable={!hasPending}
+        style={styles.followUpInput}
+        testID="side-question-followup-input"
+      />
+      <PressHighlight
+        accessibilityRole="button"
+        accessibilityLabel={t("sideQuestion.sendFollowUp")}
+        disabled={isSendDisabled}
+        onPress={onSubmit}
+        style={[styles.sendButton, isSendDisabled ? styles.sendButtonDisabled : null]}
+        testID="side-question-followup-send"
+      >
+        <ThemedArrowUp size={14} uniProps={foregroundColorMapping} />
+      </PressHighlight>
+    </View>
+  );
+});
 
 export interface SideQuestionCardProps {
   serverId: string;
@@ -74,6 +282,8 @@ export const SideQuestionCard = memo(function SideQuestionCard({
   const turnCount = thread?.turns.length ?? 0;
   const lastTurnStatus = thread?.turns[turnCount - 1]?.status ?? null;
   const hasPending = thread?.turns.some((turn) => turn.status === "pending") ?? false;
+  const draftQuote = thread?.draftQuote ?? null;
+  const focusRequestId = thread?.focusRequestId ?? 0;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -91,7 +301,7 @@ export const SideQuestionCard = memo(function SideQuestionCard({
       inputRef.current?.focus();
     }, 30);
     return () => clearTimeout(timer);
-  }, [isOpen]);
+  }, [focusRequestId, isOpen]);
 
   const handleMinimize = useCallback(() => {
     useSideQuestionStore.getState().minimize(serverId, agentId);
@@ -106,6 +316,11 @@ export const SideQuestionCard = memo(function SideQuestionCard({
     setTimeout(() => inputRef.current?.focus(), 20);
   }, [agentId, serverId]);
 
+  const handleClearDraftQuote = useCallback(() => {
+    useSideQuestionStore.getState().clearDraftQuote(serverId, agentId);
+    setTimeout(() => inputRef.current?.focus(), 20);
+  }, [agentId, serverId]);
+
   const handleSendFollowUp = useCallback(() => {
     const trimmed = followUp.trim();
     if (!trimmed || hasPending) return;
@@ -115,10 +330,11 @@ export const SideQuestionCard = memo(function SideQuestionCard({
       serverId,
       agentId,
       question: trimmed,
+      quotedSelection: draftQuote,
       client,
       disconnectedMessage: t("workspace.terminal.hostDisconnected"),
     });
-  }, [agentId, client, followUp, hasPending, serverId, t]);
+  }, [agentId, client, draftQuote, followUp, hasPending, serverId, t]);
 
   const handleRetry = useCallback(
     (turnId: string) => {
@@ -145,71 +361,21 @@ export const SideQuestionCard = memo(function SideQuestionCard({
       testID="side-question-card"
     >
       <View style={styles.card}>
-        <View style={styles.header}>
-          <View style={styles.headerLeft}>
-            <View style={styles.badge}>
-              <ThemedSparkles size={12} uniProps={foregroundColorMapping} />
-              <Text style={styles.badgeText}>BTW</Text>
-            </View>
-            <Text style={styles.subtitle} numberOfLines={1}>
-              {t("sideQuestion.ephemeralHint")}
-            </Text>
-          </View>
-          <View style={styles.headerActions}>
-            {turnCount > 0 && !hasPending ? (
-              <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-                <TooltipTrigger
-                  accessibilityRole="button"
-                  accessibilityLabel={t("sideQuestion.clearHistory")}
-                  onPress={handleClear}
-                  style={styles.iconButton}
-                  testID="side-question-clear"
-                >
-                  <ThemedTrash2 size={14} uniProps={mutedColorMapping} />
-                </TooltipTrigger>
-                <TooltipContent side="top" align="center" offset={6}>
-                  <Text style={styles.tooltipText}>{t("sideQuestion.clearHistory")}</Text>
-                </TooltipContent>
-              </Tooltip>
-            ) : null}
-            {turnCount > 0 ? (
-              <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-                <TooltipTrigger
-                  accessibilityRole="button"
-                  accessibilityLabel={t("sideQuestion.minimize")}
-                  onPress={handleMinimize}
-                  style={styles.iconButton}
-                  testID="side-question-minimize"
-                >
-                  <ThemedChevronDown size={15} uniProps={mutedColorMapping} />
-                </TooltipTrigger>
-                <TooltipContent side="top" align="center" offset={6}>
-                  <Text style={styles.tooltipText}>{t("sideQuestion.minimize")}</Text>
-                </TooltipContent>
-              </Tooltip>
-            ) : null}
-            <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-              <TooltipTrigger
-                accessibilityRole="button"
-                accessibilityLabel={t("sideQuestion.close")}
-                onPress={handleClose}
-                style={styles.iconButton}
-                testID="side-question-close"
-              >
-                <ThemedX size={15} uniProps={mutedColorMapping} />
-              </TooltipTrigger>
-              <TooltipContent side="top" align="center" offset={6}>
-                <Text style={styles.tooltipText}>{t("sideQuestion.close")}</Text>
-              </TooltipContent>
-            </Tooltip>
-          </View>
-        </View>
+        <SideQuestionCardHeader
+          canClear={turnCount > 0 && !hasPending}
+          canMinimize={turnCount > 0}
+          onClear={handleClear}
+          onMinimize={handleMinimize}
+          onClose={handleClose}
+        />
 
-        {turnCount === 0 ? (
+        {turnCount === 0 && !draftQuote ? (
           <View style={styles.emptyState} testID="side-question-empty">
             <Text style={styles.emptyHintText}>{t("sideQuestion.emptyHint")}</Text>
           </View>
-        ) : (
+        ) : null}
+
+        {turnCount > 0 ? (
           <ScrollView
             ref={scrollRef}
             style={styles.bodyScroll}
@@ -226,38 +392,25 @@ export const SideQuestionCard = memo(function SideQuestionCard({
               />
             ))}
           </ScrollView>
-        )}
+        ) : null}
 
-        <View style={styles.footer}>
-          <ThemedTextInput
-            ref={inputRef}
-            initialValue={followUp}
-            onChangeText={setFollowUp}
-            onSubmitEditing={handleSendFollowUp}
-            placeholder={
-              turnCount === 0
-                ? t("sideQuestion.askPlaceholder")
-                : t("sideQuestion.followUpPlaceholder")
-            }
-            returnKeyType="send"
-            editable={!hasPending}
-            style={styles.followUpInput}
-            testID="side-question-followup-input"
+        {draftQuote ? (
+          <SideQuestionDraftQuoteBar
+            quote={draftQuote}
+            withDivider={turnCount > 0}
+            onClear={handleClearDraftQuote}
           />
-          <PressHighlight
-            accessibilityRole="button"
-            accessibilityLabel={t("sideQuestion.sendFollowUp")}
-            disabled={hasPending || followUp.trim().length === 0}
-            onPress={handleSendFollowUp}
-            style={[
-              styles.sendButton,
-              hasPending || followUp.trim().length === 0 ? styles.sendButtonDisabled : null,
-            ]}
-            testID="side-question-followup-send"
-          >
-            <ThemedArrowUp size={14} uniProps={foregroundColorMapping} />
-          </PressHighlight>
-        </View>
+        ) : null}
+
+        <SideQuestionCardFooter
+          inputRef={inputRef}
+          followUp={followUp}
+          hasTurns={turnCount > 0}
+          hasPending={hasPending}
+          hasDraftQuote={Boolean(draftQuote)}
+          onChangeText={setFollowUp}
+          onSubmit={handleSendFollowUp}
+        />
       </View>
     </View>
   );
@@ -297,8 +450,35 @@ const SideQuestionTurnView = memo(function SideQuestionTurnView({
     onForkToBranch?.(turn);
   }, [onForkToBranch, turn]);
 
+  const quotedSelectionLabel = useMemo(
+    () => (turn.quotedSelection ? resolveSelectionQuoteSourceLabel(turn.quotedSelection, t) : ""),
+    [t, turn.quotedSelection],
+  );
+  const quotedSelectionPreview = useMemo(
+    () => (turn.quotedSelection ? stripMarkdownForQuotePreview(turn.quotedSelection.text) : ""),
+    [turn.quotedSelection],
+  );
+
   return (
     <View style={styles.turnContainer} testID={`side-question-turn-${turn.id}`}>
+      {turn.quotedSelection ? (
+        <View style={styles.turnQuoteCard} testID={`side-question-turn-quote-${turn.id}`}>
+          <View style={styles.turnQuoteAccentBar} />
+          <View style={styles.turnQuoteBody}>
+            <View style={styles.draftQuoteHeader}>
+              <ThemedQuote size={10} uniProps={mutedColorMapping} />
+              <Text style={styles.turnQuoteLabel} numberOfLines={1}>
+                {quotedSelectionLabel}
+              </Text>
+            </View>
+            {quotedSelectionPreview ? (
+              <Text style={styles.turnQuoteExcerpt} numberOfLines={2}>
+                {quotedSelectionPreview}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
       <View style={styles.questionRow}>
         <Text style={styles.questionPrefix}>/btw</Text>
         <Text style={styles.questionText} selectable>
@@ -489,6 +669,88 @@ const styles = StyleSheet.create((theme) => ({
   turnContainer: {
     gap: theme.spacing[2],
   },
+  turnQuoteCard: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1.5],
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+  },
+  turnQuoteAccentBar: {
+    width: 2,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accent,
+  },
+  turnQuoteBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  turnQuoteLabel: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  turnQuoteExcerpt: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  draftQuoteContainer: {
+    paddingHorizontal: theme.spacing[3],
+    paddingTop: theme.spacing[2],
+  },
+  draftQuoteContainerWithDivider: {
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.border,
+  },
+  draftQuoteCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1.5],
+    borderRadius: theme.borderRadius.lg,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+  },
+  draftQuoteAccentBar: {
+    width: 3,
+    alignSelf: "stretch",
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accent,
+  },
+  draftQuoteBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  draftQuoteHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  draftQuoteLabel: {
+    flex: 1,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foregroundMuted,
+  },
+  draftQuoteExcerpt: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foreground,
+  },
+  draftQuoteRemoveButton: {
+    width: 22,
+    height: 22,
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
   questionRow: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -557,6 +819,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     borderTopWidth: theme.borderWidth[1],
     borderTopColor: theme.colors.border,
+  },
+  footerWithDraftQuote: {
+    borderTopWidth: 0,
   },
   followUpInput: {
     flex: 1,

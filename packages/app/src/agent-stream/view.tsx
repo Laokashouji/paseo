@@ -10,6 +10,7 @@ import {
   useChatQuoteStore,
   type SelectionQuotePayload,
 } from "@/chat-quotes";
+import { useSideQuestionStore } from "@/side-questions";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
@@ -439,12 +440,21 @@ function useStreamQuoteContext(input: { serverId: string; agentId: string; readO
       ts: payload.ts,
     });
   });
+  const handleSideQuestionSelection = useStableEvent((payload: SelectionQuotePayload) => {
+    useSideQuestionStore.getState().openWithQuote(serverId, agentId, {
+      text: payload.text,
+      role: payload.role,
+      ts: payload.ts,
+      sourceItemId: payload.sourceItemId,
+    });
+  });
   return {
     hideForkActions,
     handleQuoteUserMessage,
     handleQuoteAssistantTurn,
     handleCommentSelection,
     handleQuoteSelection,
+    handleSideQuestionSelection,
   };
 }
 
@@ -565,6 +575,20 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         state.sessions[resolvedServerId]?.serverInfo?.features?.agentNativeFork === true &&
         context.capabilities?.supportsNativeFork === true,
     );
+    const supportsAgentSideQuestion = useSessionStore((state) => {
+      const session = state.sessions[resolvedServerId];
+      if (session?.serverInfo?.features?.agentSideQuestion !== true) {
+        return false;
+      }
+      const agent = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
+      if (!agent || agent.archivedAt) {
+        return false;
+      }
+      return (
+        context.capabilities?.supportsSideQuestion === true ||
+        agent.capabilities?.supportsSideQuestion === true
+      );
+    });
     const timelineEpoch = useSessionStore(
       (state) => state.sessions[resolvedServerId]?.agentTimelineCursor.get(agentId)?.epoch ?? null,
     );
@@ -702,6 +726,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       handleQuoteAssistantTurn,
       handleCommentSelection,
       handleQuoteSelection,
+      handleSideQuestionSelection,
     } = useStreamQuoteContext({
       serverId: resolvedServerId,
       agentId,
@@ -1466,6 +1491,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               enabled={!readOnly}
               onCommentSelection={handleCommentSelection}
               onQuoteSelection={handleQuoteSelection}
+              onSideQuestionSelection={
+                !readOnly && supportsAgentSideQuestion ? handleSideQuestionSelection : undefined
+              }
             >
               <MessageOuterSpacingProvider disableOuterSpacing>
                 <ToolCallExpansionContext.Provider value={toolCallExpansion}>

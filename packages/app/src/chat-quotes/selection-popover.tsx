@@ -12,6 +12,7 @@ export interface MessageSelectionPopoverSurfaceProps {
   enabled: boolean;
   onCommentSelection: (payload: SelectionQuotePayload) => void;
   onQuoteSelection: (payload: SelectionQuotePayload) => void;
+  onSideQuestionSelection?: (payload: SelectionQuotePayload) => void;
   children: ReactNode;
 }
 
