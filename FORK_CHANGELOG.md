@@ -2,6 +2,23 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.19.501 - 2026-12-03
+
+- **划词旁路提问**：选中回复中的文字即可单独追问，旁路提问卡片会显示引用原文。
+- **对话中切换 Provider**：切换后可以继续同一段对话，完整聊天记录保存在主机上。
+- **跨设备接续排队消息**：换设备、重载应用或重启 daemon 后，待发送的消息仍在队列中。
+
+### 改进
+
+- 同步上游 0.18.2 和 0.19.0，模型选择器支持跨 Provider 搜索
+- 从当前 Provider 的回复分叉时，子对话保留分叉位置之前的主机历史
+- iOS 蓝图蓝蝴蝶图标支持 Liquid Glass
+
+### 破坏性变更
+
+- CLI 和 daemon 要求 Node.js 22.16.0 或更高版本
+- 中继默认要求受保护的端到端加密，客户端需升级至 0.13.0 或更高版本
+
 ## 0.18.512 - 2026-12-02
 
 ### 修复
