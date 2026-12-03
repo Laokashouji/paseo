@@ -131,7 +131,7 @@ gh pr create --base fork --head chore/sync-upstream-vX.Y.Z
 
 > 首次在 GitHub 启用该工作流前，请在仓库 `Settings -> Actions -> General -> Workflow permissions` 确认已勾选 **Allow GitHub Actions to create and approve pull requests**。
 
-> 原 `scripts/fork/sync.sh`（`jj` + `mergiraf` rebase 脚本）保留供本地实验使用，日常上游同步统一以 `merge-upstream-minor.sh` 为准。
+> 原 `scripts/fork/sync.sh`（`jj` + `mergiraf` rebase 脚本）保留供本地实验使用；自动化上游 minor 同步、AI 解冲突交接与全自动发版由仓库根目录 `.forksync.yaml` 接入通用框架 [`Laokashouji/forksync`](https://github.com/Laokashouji/forksync) 驱动，手动单步同步仍可使用 `merge-upstream-minor.sh`。
 
 ## 4. 发布 macOS Desktop 与自动更新
 

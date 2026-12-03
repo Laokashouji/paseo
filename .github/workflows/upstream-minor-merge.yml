@@ -307,6 +307,19 @@ jobs:
           issue_title="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("/tmp/upstream-minor-summary.json","utf8")).issueTitle)')"
           node -e 'require("node:fs").writeFileSync("/tmp/issue-body.md", JSON.parse(require("node:fs").readFileSync("/tmp/upstream-minor-summary.json","utf8")).issueBody)'
 
+          issues_enabled="$(gh repo view --json hasIssuesEnabled --jq '.hasIssuesEnabled' 2>/dev/null || echo false)"
+          if [[ "$issues_enabled" != "true" ]]; then
+            {
+              echo "### Merge Conflicts Detected"
+              echo ""
+              echo "GitHub Issues are disabled on this repository; conflict summary recorded here instead:"
+              echo ""
+              cat /tmp/issue-body.md
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Upstream merge hit conflicts (GitHub Issues disabled; see step summary or handle via forksync)."
+            exit 0
+          fi
+
           gh label create upstream-sync --color 1d76db --description "Upstream minor release merge tracking" 2>/dev/null || true
 
           existing_issue="$(

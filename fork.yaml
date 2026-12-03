@@ -200,6 +200,7 @@ def:
       description: |
         包含 Fork 专属版本体系（`X.Y.50x`）、Linux Daemon 自更新、应用内双源更新日志混排、macOS 公证与 iOS TestFlight 发版流水线、上游 minor 自动巡检合并及本 Fork Diff 展示页基础设施。
       globs:
+        - ".forksync.yaml"
         - "FORK.md"
         - "FORK_CHANGELOG.md"
         - "fork.yaml"

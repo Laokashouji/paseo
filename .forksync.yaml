@@ -1,0 +1,75 @@
+# forksync configuration — powered by https://github.com/Laokashouji/forksync
+version: 1
+name: paseo-fork
+
+upstream:
+  url: https://github.com/getpaseo/paseo.git
+  remote: upstream
+  branch: main
+  strategy: semver-tag
+  bumpPolicy: minor
+  versionFile: package.json
+  reconcile:
+    enabled: true
+    scanLimit: 300
+
+fork:
+  originRemote: origin
+  branch: fork
+  githubRepo: Laokashouji/paseo
+  invariantsDoc: FORK.md
+  commitMessage: "chore(fork): 合并上游 {target}"
+  adaptCommitMessage: "fix(fork): 适配上游 {target}"
+
+verify:
+  setup:
+    run: node scripts/npm-retry.mjs ci
+    when: changed
+    watchFiles:
+      - package-lock.json
+    missingPath: node_modules
+  commands:
+    - name: build-server
+      run: npm run build:server
+    - name: typecheck
+      run: npm run typecheck
+    - name: lint
+      run: npm run lint
+    - name: fork-scripts-test
+      run: node --test scripts/fork/*.test.mjs
+    - name: forkdiff-coverage
+      run: ./scripts/fork/build-forkdiff.sh --check-coverage --strict-coverage
+    - name: format-check
+      run: npm run format:check
+
+publish:
+  mode: release-hook
+  # 每次跨上游 minor 升级都需要核查图标适配、已吸收补丁并按规范撰写中文 FORK_CHANGELOG.md
+  requireAiBeforePublish: true
+  pushBranchBeforeReleaseHook: true
+  preCheckCommand: |
+    set -euo pipefail
+    UPSTREAM_VER="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")"
+    EXISTING_TAGS="$({ git tag -l 'fork-v*'; git ls-remote --tags "$FORKSYNC_ORIGIN_REMOTE" 'refs/tags/fork-v*' 2>/dev/null | awk '{print $2}' | sed 's#^refs/tags/##; s#\^{}$##'; } | sort -u)"
+    NEXT_VER="$(printf '%s\n' "$EXISTING_TAGS" | node scripts/fork/version-utils.mjs next --upstream-version "$UPSTREAM_VER" --tags-stdin | node -e 'console.log(JSON.parse(require("node:fs").readFileSync(0,"utf8")).version)')"
+    node scripts/fork/changelog-utils.mjs check --version "$NEXT_VER" --stdin < FORK_CHANGELOG.md >/dev/null
+  releaseCommand: |
+    set -euo pipefail
+    UPSTREAM_VER="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")"
+    EXISTING_TAGS="$({ git tag -l 'fork-v*'; git ls-remote --tags "$FORKSYNC_ORIGIN_REMOTE" 'refs/tags/fork-v*' 2>/dev/null | awk '{print $2}' | sed 's#^refs/tags/##; s#\^{}$##'; } | sort -u)"
+    NEXT_JSON="$(printf '%s\n' "$EXISTING_TAGS" | node scripts/fork/version-utils.mjs next --upstream-version "$UPSTREAM_VER" --tags-stdin)"
+    NEXT_TAG="$(printf '%s' "$NEXT_JSON" | node -e 'console.log(JSON.parse(require("node:fs").readFileSync(0,"utf8")).tag)')"
+    git tag -a "$NEXT_TAG" "$FORKSYNC_HEAD_SHA" -m "Paseo Fork $NEXT_TAG (upstream base $UPSTREAM_VER)"
+    git push "$FORKSYNC_ORIGIN_REMOTE" "refs/tags/$NEXT_TAG"
+    echo "TAG=$NEXT_TAG"
+  readbackCommand: |
+    sleep 5
+    gh run list --repo Laokashouji/paseo --workflow fork-release.yml --limit 5 --json headBranch,url --jq ".[] | select(.headBranch == \"$FORKSYNC_TAG\") | .url" | head -n 1
+
+ai:
+  rules:
+    - "严禁停止或重启 6767 端口线上生产 paseo daemon。"
+    - "严禁运行全量测试（npm run test）；仅运行改动与冲突相关模块的定向 npx vitest run <file> --bail=1 以及 node --test scripts/fork/*.test.mjs。"
+    - "检查上游图标资源、Node 版本下限与已被上游原生吸收的 Fork 补丁，必要时同步适配 scripts/fork/* 与 fork.yaml。"
+    - "调用 forksync publish 前必须按 docs/release.md#changelog-wording 与 docs/website-i18n.md#chinese-style 在 FORK_CHANGELOG.md 顶部补充对应 X.Y.501 更新公告。"
+    - "严禁直接执行 git push 或推送任何上游 v* 标签，所有推送与打标统一通过 forksync publish 完成。"
