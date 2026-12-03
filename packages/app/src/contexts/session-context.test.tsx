@@ -34,7 +34,6 @@ vi.mock("@/runtime/host-runtime", () => ({
         }),
         replaceDemandedAgentIds: () => {},
         applyTurnLiveness: () => {},
-        drainQueuedAgentMessage: () => {},
       }),
   }),
 }));

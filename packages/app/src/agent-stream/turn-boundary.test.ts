@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
-import { resolveAssistantTurnForkBoundary } from "./turn-boundary";
+import { canForkInFlightTurn, resolveAssistantTurnForkBoundary } from "./turn-boundary";
 
 function timestamp(seed: number): Date {
   return new Date(`2026-01-01T00:00:${seed.toString().padStart(2, "0")}.000Z`);
@@ -33,7 +33,7 @@ describe("resolveAssistantTurnForkBoundary", () => {
   it("forks a failed assistant turn from its Paseo timeline cursor without a provider message id", () => {
     const failedTurn = {
       ...assistantMessage("assistant-error", 2),
-      timelineCursor: { epoch: "timeline-1", seq: 42 },
+      timelineCursor: { epoch: "timeline-1", seq: 42, anchorSeq: 42 },
     };
 
     expect(
@@ -50,7 +50,7 @@ describe("resolveAssistantTurnForkBoundary", () => {
   it("includes the provider message id with a supported timeline cursor", () => {
     const selected = {
       ...assistantMessage("assistant-1", 2, "msg-assistant-1"),
-      timelineCursor: { epoch: "timeline-1", seq: 42 },
+      timelineCursor: { epoch: "timeline-1", seq: 42, anchorSeq: 42 },
     };
 
     expect(
@@ -68,7 +68,7 @@ describe("resolveAssistantTurnForkBoundary", () => {
   it("falls back to the provider message id when timeline cursors are unsupported", () => {
     const selected = {
       ...assistantMessage("assistant-1", 2, "msg-assistant-1"),
-      timelineCursor: { epoch: "timeline-1", seq: 42 },
+      timelineCursor: { epoch: "timeline-1", seq: 42, anchorSeq: 42 },
     };
 
     expect(
@@ -116,7 +116,7 @@ describe("resolveAssistantTurnForkBoundary", () => {
   it("resolves a fork boundary from the reply a plugin card replaced", () => {
     const reply = {
       ...assistantMessage("assistant-1", 2, "msg-assistant-1"),
-      timelineCursor: { epoch: "timeline-1", seq: 42 },
+      timelineCursor: { epoch: "timeline-1", seq: 42, anchorSeq: 42 },
     };
     const card: StreamItem = {
       kind: "plugin",
@@ -154,7 +154,7 @@ describe("resolveAssistantTurnForkBoundary", () => {
     const appended: StreamItem = {
       kind: "plugin",
       id: "plugin/card-1",
-      timelineCursor: { epoch: "timeline-1", seq: 42 },
+      timelineCursor: { epoch: "timeline-1", seq: 42, anchorSeq: 42 },
       timestamp: timestamp(2),
       pluginId: "plugin",
       pluginItemId: "card-1",
@@ -170,5 +170,47 @@ describe("resolveAssistantTurnForkBoundary", () => {
         supportsTimelineCursor: true,
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("provider segment fork boundaries", () => {
+  const oldReply = {
+    ...assistantMessage("old", 1, "old-provider-id"),
+    turnId: "turn-1",
+    timelineCursor: { epoch: "e1", seq: 8, anchorSeq: 3 },
+  };
+  const activeReply = {
+    ...assistantMessage("active", 2, "new-provider-id"),
+    turnId: "turn-2",
+    timelineCursor: { epoch: "e1", seq: 7, anchorSeq: 6 },
+  };
+  it.each([true, false])(
+    "checks the row anchor before either fork lookup (cursor %s)",
+    (supportsTimelineCursor) => {
+      const boundary = (item: StreamItem, start: number) =>
+        resolveAssistantTurnForkBoundary({
+          items: [item],
+          startIndex: 0,
+          activeSegmentStartSeq: start,
+          supportsTimelineCursor,
+        });
+      expect(boundary(oldReply, 3)).toBeUndefined();
+      expect(boundary(oldReply, 5)).toBeUndefined();
+      expect(boundary(assistantMessage("no-cursor", 1, "old-id"), 5)).toBeUndefined();
+      expect(boundary(activeReply, 5)?.boundaryMessageId).toBe("new-provider-id");
+    },
+  );
+
+  it("requires evidence for the running turn after a switch, including when the head is empty", () => {
+    const check = (turnId: string | null, tail: StreamItem[], head: StreamItem[]) =>
+      canForkInFlightTurn({ activeSegmentStartSeq: 5, turnId, tail, head });
+    expect(check("turn-1", [oldReply], [activeReply])).toBe(false);
+    expect(check("turn-2", [oldReply], [activeReply])).toBe(true);
+    expect(check("turn-2", [oldReply, activeReply], [])).toBe(true);
+    expect(check("turn-2", [oldReply], [])).toBe(false);
+    expect(check(null, [], [activeReply])).toBe(false);
+    expect(
+      canForkInFlightTurn({ activeSegmentStartSeq: 0, turnId: null, tail: [], head: [] }),
+    ).toBe(true);
   });
 });

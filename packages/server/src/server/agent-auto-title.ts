@@ -381,7 +381,7 @@ export function createAgentAutoTitle(options: CreateAgentAutoTitleOptions) {
       return;
     }
 
-    const turns = extractConversationTurns(options.agentManager.getTimeline(agentId));
+    const turns = extractConversationTurns(await options.agentManager.getTimeline(agentId));
     const plan = resolveAutoTitlePlan({
       record,
       autoTitle: agent.autoTitle ?? record.autoTitle,

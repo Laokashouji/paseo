@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ComposerAttachment } from "@/attachments/types";
-import { composeMessageWithQuotes, type DraftQuote } from "@/chat-quotes";
-import { queueComposerMessage, type QueuedComposerMessage } from "@/composer/actions";
+import type { DraftQuote } from "@/chat-quotes/types";
+import { enqueueComposerAgentMessage } from "@/composer/actions";
+import { submitAgentInput } from "@/composer/submit";
 import type { MessagePayload } from "@/composer/types";
 import {
   applyDictationTranscript,
@@ -202,9 +203,16 @@ describe("dictation transcript behavior", () => {
 
 describe("composer send behavior", () => {
   it("sends immediately when queue mode cannot advance past a permission", () => {
-    expect(resolveActiveSendBehavior("queue", true)).toBe("interrupt");
-    expect(resolveActiveSendBehavior("queue", false)).toBe("queue");
-    expect(resolveActiveSendBehavior("steer", true)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, true)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("queue", false, true)).toBe("queue");
+    expect(resolveActiveSendBehavior("steer", true, true)).toBe("steer");
+  });
+
+  it("steers instead of queueing on a host without a message queue, keeping the turn", () => {
+    expect(resolveActiveSendBehavior("queue", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, false)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("steer", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("interrupt", false, false)).toBe("interrupt");
   });
 
   function actions() {
@@ -729,7 +737,9 @@ describe("runQueueMessage", () => {
       attachments: [SAMPLE_ATTACHMENT],
       hasExternalContent: false,
       cwd: "/repo",
-      onQueue: (payload) => payloads.push(payload),
+      onQueue: (payload) => {
+        payloads.push(payload);
+      },
       replaceText: () => undefined,
       onMinimizeHeight: () => undefined,
       exitFullscreen: () => undefined,
@@ -740,8 +750,31 @@ describe("runQueueMessage", () => {
     ]);
   });
 
-  it("queues comment-only drafts via Cmd+Enter while the agent is running", () => {
-    let draftComments: DraftQuote[] = [
+  it("keeps the text when the queue handler rejects a plugin command with attachments", () => {
+    const replaceText = vi.fn();
+    const onMinimizeHeight = vi.fn();
+    const onQueue = vi.fn(() => false as const);
+    runQueueMessage({
+      value: "/picture this",
+      attachments: [SAMPLE_ATTACHMENT],
+      hasExternalContent: false,
+      cwd: "/repo",
+      onQueue,
+      replaceText,
+      onMinimizeHeight,
+      exitFullscreen: vi.fn(),
+    });
+    expect(onQueue).toHaveBeenCalledWith({
+      text: "/picture this",
+      attachments: [SAMPLE_ATTACHMENT],
+      cwd: "/repo",
+    });
+    expect(replaceText).not.toHaveBeenCalled();
+    expect(onMinimizeHeight).not.toHaveBeenCalled();
+  });
+
+  it("queues comment-only drafts via Cmd+Enter while the agent is running", async () => {
+    let draftComments: readonly DraftQuote[] = [
       {
         id: "comment-1",
         text: "Selected line",
@@ -749,28 +782,35 @@ describe("runQueueMessage", () => {
         comment: { body: "Please adjust this" },
       },
     ];
-    let queuedByAgent = new Map<string, QueuedComposerMessage[]>();
-    const queue = {
-      read: (id: string) => queuedByAgent.get(id) ?? [],
-      write: (
-        updater: (
-          prev: Map<string, QueuedComposerMessage[]>,
-        ) => Map<string, QueuedComposerMessage[]>,
-      ) => {
-        queuedByAgent = updater(queuedByAgent);
-      },
-    };
+    const sendAgentMessage = vi.fn(async () => ({}));
+    const client = { sendAgentMessage, getLastServerInfoMessage: () => null, uploadFile: vi.fn() };
+    const submitMessage = vi.fn();
+    let submission: ReturnType<typeof submitAgentInput> | undefined;
     const onQueue = (payload: MessagePayload) => {
-      const composed = composeMessageWithQuotes(payload.text, draftComments);
-      const { queued } = queueComposerMessage({
-        agentId: "agent-1",
-        text: composed,
+      submission = submitAgentInput({
+        message: payload.text,
         attachments: payload.attachments,
-        queue,
+        quotes: {
+          read: () => draftComments,
+          clear: () => {
+            draftComments = [];
+          },
+          restore: (entries) => {
+            draftComments = entries;
+          },
+        },
+        isAgentRunning: true,
+        canSubmit: true,
+        queueMessage: ({ message, attachments }) =>
+          enqueueComposerAgentMessage({ client, agentId: "agent-1", text: message, attachments }),
+        submitMessage,
+        clearDraft: vi.fn(),
+        setUserInput: vi.fn(),
+        setAttachments: vi.fn(),
+        getDraftRevision: () => 0,
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
       });
-      if (queued) {
-        draftComments = [];
-      }
     };
 
     const enterAction = resolveMessageInputEnterAction({
@@ -803,11 +843,15 @@ describe("runQueueMessage", () => {
         }),
     });
 
+    await expect(submission).resolves.toBe("queued");
     expect(sendCalls).toEqual([]);
+    expect(submitMessage).not.toHaveBeenCalled();
     expect(draftComments).toEqual([]);
-    expect(queuedByAgent.get("agent-1")).toHaveLength(1);
-    expect(queuedByAgent.get("agent-1")?.[0]?.text).toBe(
+    expect(sendAgentMessage).toHaveBeenCalledTimes(1);
+    expect(sendAgentMessage).toHaveBeenCalledWith(
+      "agent-1",
       "> Comment 1 · Assistant\n> Selected text:\n> > Selected line\n>\n> Please adjust this",
+      { activeTurnBehavior: "queue", messageId: expect.any(String), attachments: [] },
     );
   });
 });

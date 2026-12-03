@@ -9,6 +9,7 @@ import { i18n } from "@/i18n/i18next";
 import type { TurnTiming } from "@/timeline/turn-time";
 import type { StreamItem } from "@/types/stream";
 import { createNativeStreamStrategy } from "./strategy-native";
+import { ActiveSegmentStartSeqContext } from "./turn-boundary";
 import { CompletedTurnFooterRow } from "./turn-footer";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -159,10 +160,10 @@ const projectedReply: StreamItem = {
     id: "reply",
     messageId: "provider-reply-1",
     text: 'Done.\n\n```ui\nCard("Summary", [])\n```',
-    timelineCursor: { epoch: "e1", seq: 5 },
+    timelineCursor: { epoch: "e1", seq: 5, anchorSeq: 5 },
     timestamp: FRIDAY_NIGHT,
   },
-  timelineCursor: { epoch: "e1", seq: 5 },
+  timelineCursor: { epoch: "e1", seq: 5, anchorSeq: 5 },
   timestamp: FRIDAY_NIGHT,
   pluginId: "genui",
   pluginItemId: "reply/1",
@@ -190,4 +191,33 @@ it("renders copy, fork, and duration for a plugin-projected assistant reply", ()
   expect(host.querySelector('[aria-label="Copy turn"]')).not.toBeNull();
   expect(host.querySelector('[aria-label="Fork chat from here"]')).not.toBeNull();
   expect(host.textContent).toContain("Worked for 26s");
+});
+
+it("removes the fork menu from a mounted projected reply when its segment becomes historical", () => {
+  const footer = (
+    <CompletedTurnFooterRow
+      strategy={createNativeStreamStrategy()}
+      items={[projectedReply]}
+      timing={COMPLETED_TIMING}
+      startIndex={0}
+      supportsTimelineCursor
+      supportsNativeFork
+      onForkAssistantTurn={vi.fn()}
+      onQuoteAssistantTurn={vi.fn()}
+    />
+  );
+  const renderSegment = (start: number) =>
+    act(() =>
+      root.render(
+        <ActiveSegmentStartSeqContext.Provider value={start}>
+          {footer}
+        </ActiveSegmentStartSeqContext.Provider>,
+      ),
+    );
+  renderSegment(4);
+  expect(host.querySelector('[data-testid="assistant-fork-menu-trigger"]')).not.toBeNull();
+  renderSegment(5);
+  expect(host.querySelector('[data-testid="assistant-fork-menu-trigger"]')).toBeNull();
+  expect(host.querySelector('[aria-label="Copy turn"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="assistant-message-quote-button"]')).not.toBeNull();
 });

@@ -1,5 +1,5 @@
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
-import React, { memo, useCallback, useMemo, type ReactNode } from "react";
+import React, { memo, useCallback, useContext, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SPACING, type Theme } from "@/styles/theme";
@@ -9,7 +9,11 @@ import {
   collectAssistantResponseContentForStreamRenderStrategy,
   type StreamStrategy,
 } from "./strategy";
-import { resolveAssistantTurnForkBoundary, type AssistantTurnForkBoundary } from "./turn-boundary";
+import {
+  ActiveSegmentStartSeqContext,
+  resolveAssistantTurnForkBoundary,
+  type AssistantTurnForkBoundary,
+} from "./turn-boundary";
 import {
   AssistantTurnFooter,
   LiveElapsed,
@@ -212,7 +216,9 @@ function CompletedTurnFooter({
       }),
     [strategy, items, startIndex],
   );
+  const activeSegmentStartSeq = useContext(ActiveSegmentStartSeqContext);
   const boundary = resolveAssistantTurnForkBoundary({
+    activeSegmentStartSeq,
     items,
     startIndex,
     supportsTimelineCursor,

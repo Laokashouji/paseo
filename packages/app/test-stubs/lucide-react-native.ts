@@ -18,6 +18,7 @@ export const ArrowLeft = StubIcon;
 export const ArrowLeftRight = StubIcon;
 export const ArrowLeftToLine = StubIcon;
 export const ArrowRight = StubIcon;
+export const ArrowRightLeft = StubIcon;
 export const ArrowUp = StubIcon;
 export const ArrowUpRight = StubIcon;
 export const AtSign = StubIcon;

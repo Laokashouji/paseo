@@ -301,7 +301,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "^22.16.0"
           cache: "npm"
           cache-dependency-path: package-lock.json
           registry-url: "https://npm.pkg.github.com"
@@ -575,7 +575,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "^22.16.0"
           cache: "npm"
           cache-dependency-path: package-lock.json
           registry-url: "https://npm.pkg.github.com"
@@ -682,7 +682,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "^22.16.0"
 
       - name: Install lightweight js-yaml dependency
         run: npm install --no-save --prefix "${{ runner.temp }}/yaml-tools" js-yaml@4
@@ -782,7 +782,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "^22.16.0"
           cache: "npm"
           cache-dependency-path: package-lock.json
           registry-url: "https://npm.pkg.github.com"

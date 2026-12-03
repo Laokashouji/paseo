@@ -24,6 +24,7 @@ def:
       globs:
         - "packages/protocol/src/interactive-cards*"
         - "packages/server/src/server/interactive-cards/**"
+        - "packages/server/src/server/agent/tools/tool-metadata.ts"
         - "packages/app/src/interactive-cards/**"
         - "packages/app/src/i18n/resources/interactive-cards.ts"
         - "skills/paseo-cards/**"
@@ -33,6 +34,7 @@ def:
         覆盖 Claude / Codex / OpenCode / Pi / OMP 的原生会话分叉、分支轨道切换 UI，以及不污染主会话上下文的 `/btw` 旁路提问与引用胶囊。
       globs:
         - "packages/app/src/branches/**"
+        - "packages/app/e2e/browser/provider-switching.spec.ts"
         - "packages/app/src/side-questions/**"
         - "packages/app/src/attachments/side-question-quote*"
         - "packages/app/src/attachments/attachment-pill-content*"
@@ -179,6 +181,12 @@ def:
         - "packages/app/src/i18n/resources/**"
         - "packages/app/src/panels/**"
         - "packages/app/src/plugins/**"
+        - "packages/app/src/contexts/session-context*"
+        - "packages/app/src/hooks/client-activity-tracker.ts"
+        - "packages/app/src/hooks/use-client-activity*"
+        - "packages/app/src/timeline/replica.test.ts"
+        - "packages/app/src/timeline/viewed-timeline-sync.ts"
+        - "packages/app/src/voice/voice-runtime*"
         - "packages/app/src/runtime/host-runtime*"
         - "packages/app/src/runtime/replica-cache/index.ts"
         - "packages/app/src/screens/**"

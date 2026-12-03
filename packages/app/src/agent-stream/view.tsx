@@ -50,6 +50,7 @@ import {
   ToolCall,
   TodoListCard,
   CompactionMarker,
+  ProviderSwitchMarker,
   MessageOuterSpacingProvider,
   type InlinePathTarget,
 } from "@/components/message";
@@ -71,6 +72,7 @@ import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
+import { ActiveSegmentStartSeqContext, canForkInFlightTurn } from "./turn-boundary";
 import { returnToTimelineTail } from "./timeline-tail-navigation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
@@ -308,6 +310,8 @@ export interface AgentStreamViewProps {
   isAuthoritativeHistoryReady?: boolean;
   isInitialHistoryLoading?: boolean;
   revealInitialHistory?: boolean;
+  /** When supplied, the host pane owns the full-pane initial-fill loading overlay. */
+  onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   /** Tail space required by a transparent overlay rendered at the bottom edge. */
   bottomOverlayTailClearance?: number;
   /** Tail space required below an idle recap card based on currently visible overlay pills. */
@@ -499,6 +503,20 @@ function useIdleRecapNode(input: {
   );
 }
 
+function StreamActionProviders({
+  activeSegmentStartSeq,
+  children,
+}: {
+  activeSegmentStartSeq: number;
+  children: ReactNode;
+}) {
+  return (
+    <ActiveSegmentStartSeqContext.Provider value={activeSegmentStartSeq}>
+      <ToolCallSheetProvider>{children}</ToolCallSheetProvider>
+    </ActiveSegmentStartSeqContext.Provider>
+  );
+}
+
 const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamViewProps>(
   function AgentStreamView(
     {
@@ -514,6 +532,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       isAuthoritativeHistoryReady = true,
       isInitialHistoryLoading,
       revealInitialHistory,
+      onInitialHistoryVisibilityChange,
       bottomOverlayTailClearance = 0,
       idleRecapBottomOverlayTailClearance,
       bottomOverlayControlClearance,
@@ -592,6 +611,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const timelineEpoch = useSessionStore(
       (state) => state.sessions[resolvedServerId]?.agentTimelineCursor.get(agentId)?.epoch ?? null,
     );
+    const timelineRewindSeq = useSessionStore((state) => {
+      const rewind = state.sessions[resolvedServerId]?.agentTimelineLatestRewind.get(agentId);
+      return rewind && rewind.epoch === timelineEpoch ? rewind.seq : null;
+    });
     const isTimelineDetached = useSessionStore(
       (state) => state.sessions[resolvedServerId]?.agentTimelineHasNewer.get(agentId) === true,
     );
@@ -920,12 +943,19 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const setToolCallGroupExpanded = toolCallExpansion.setGroupExpanded;
 
+    const activeSegmentStartSeq = useSessionStore(
+      (state) =>
+        state.sessions[resolvedServerId]?.agentTimelineCursor.get(agentId)?.activeSegmentStartSeq ??
+        0,
+    );
+
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
         return (
           <AssistantFileLinkResolverProvider
             client={client}
             serverId={resolvedServerId}
+            workspaceId={context.workspaceId}
             workspaceRoot={workspaceRoot}
             onOpenWorkspaceFile={handleInlinePathPress}
             toast={toast}
@@ -941,6 +971,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               attachments={item.attachments}
               timestamp={item.timestamp.getTime()}
               capabilities={context.capabilities}
+              timelineCursor={item.timelineCursor}
               client={client}
               workspaceRoot={workspaceRoot}
               isFirstInGroup={layoutItem.isFirstInUserGroup}
@@ -956,6 +987,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       },
       [
         context.capabilities,
+        context.workspaceId,
         agentId,
         client,
         handleInlinePathPress,
@@ -1226,6 +1258,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               />
             );
 
+          case "provider_switch":
+            return (
+              <ProviderSwitchMarker
+                serverId={resolvedServerId}
+                fromProvider={item.fromProvider}
+                toProvider={item.toProvider}
+                fromModel={item.fromModel}
+                toModel={item.toModel}
+                context={item.context}
+              />
+            );
+
           case "plugin":
             return (
               <PluginTimelineItemView agentId={agentId} item={item} serverId={resolvedServerId} />
@@ -1287,6 +1331,25 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         }),
       [client, pendingPermissionItems],
     );
+    const showInFlightFork = useMemo(
+      () =>
+        isTurnActive &&
+        !hideForkActions &&
+        canForkInFlightTurn({
+          activeSegmentStartSeq,
+          turnId: effectiveTurnPresentation.turnId,
+          head: effectiveStreamHead ?? EMPTY_STREAM_HEAD,
+          tail: effectiveStreamItems,
+        }),
+      [
+        activeSegmentStartSeq,
+        effectiveStreamHead,
+        effectiveStreamItems,
+        effectiveTurnPresentation.turnId,
+        hideForkActions,
+        isTurnActive,
+      ],
+    );
     const turnFooterNode = useMemo(
       () =>
         isTurnActive || bottomTurnFooterHost ? (
@@ -1298,13 +1361,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             supportsTimelineCursor={supportsAgentForkContextCursor}
             supportsNativeFork={supportsAgentNativeFork}
             onForkAssistantTurn={hideForkActions ? undefined : handleForkAssistantTurn}
-            onForkInFlightTurn={hideForkActions ? undefined : handleForkInFlightTurn}
+            onForkInFlightTurn={showInFlightFork ? handleForkInFlightTurn : undefined}
             onQuoteAssistantTurn={readOnly ? undefined : handleQuoteAssistantTurn}
           />
         ) : null,
       [
         handleForkAssistantTurn,
         handleForkInFlightTurn,
+        showInFlightFork,
         handleQuoteAssistantTurn,
         hideForkActions,
         readOnly,
@@ -1480,12 +1544,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         agentId={agentId}
         serverId={resolvedServerId}
         epoch={timelineEpoch}
+        rewindSeq={timelineRewindSeq}
         items={findItems}
         viewportRef={viewportRef}
         revealLoadedMessage={revealLoadedMessage}
         visibleMessageIds={mountedMessageIds}
       >
-        <ToolCallSheetProvider>
+        <StreamActionProviders activeSegmentStartSeq={activeSegmentStartSeq}>
           <AssistantSelectionCopySurface style={stylesheet.container}>
             <MessageSelectionPopoverSurface
               enabled={!readOnly}
@@ -1512,6 +1577,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       isAuthoritativeHistoryReady,
                       isInitialHistoryLoading,
                       revealInitialHistory,
+                      onInitialHistoryVisibilityChange,
                       onNearBottomChange: nearBottom.set,
                       onReadingPositionChange: handleReadingPositionChange,
                       onNearHistoryStart: loadOlder,
@@ -1543,7 +1609,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               onPress={scrollToBottom}
             />
           </AssistantSelectionCopySurface>
-        </ToolCallSheetProvider>
+        </StreamActionProviders>
       </ChatFind>
     );
   },
@@ -1705,6 +1771,9 @@ function agentStreamViewPropsEqual(
   }
   if (left.revealInitialHistory !== right.revealInitialHistory) {
     reasons.push("revealInitialHistory");
+  }
+  if (left.onInitialHistoryVisibilityChange !== right.onInitialHistoryVisibilityChange) {
+    reasons.push("onInitialHistoryVisibilityChange");
   }
   reasons.push(...collectBottomOverlayClearanceDiffs(left, right));
   if (left.toast !== right.toast) reasons.push("toast");

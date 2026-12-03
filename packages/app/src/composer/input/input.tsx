@@ -22,6 +22,7 @@ import {
   useRef,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useImperativeHandle,
   useMemo,
@@ -65,6 +66,7 @@ import {
   collectImageFilesFromClipboardData,
   filesToImageAttachments,
 } from "@/utils/image-attachments-from-files";
+import { isRasterImageFile } from "@/attachments/file-types";
 import type { ComposerAttachment } from "@/attachments/types";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "@/composer/types";
 import { focusWithRetries } from "@/utils/web-focus";
@@ -84,7 +86,7 @@ import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
-import { isNative, isWeb } from "@/constants/platform";
+import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
@@ -112,6 +114,7 @@ import {
 } from "./labels";
 import {
   applyDictationTranscript,
+  type ComposerQueueHandler,
   computeCanStartDictation,
   hasSendableComposerContent,
   resolveAlternateSendAction,
@@ -182,6 +185,7 @@ export interface MessageInputProps {
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef?: (node: View | null) => void;
   onAddImages?: (images: ImageAttachment[]) => void;
+  onPasteFiles?: (files: File[]) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
   /** Dictation start gate from host runtime (socket connected + directory ready). */
@@ -208,7 +212,7 @@ export interface MessageInputProps {
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
   /** Callback for queue button when agent is running */
-  onQueue?: (payload: MessagePayload) => void;
+  onQueue?: ComposerQueueHandler;
   /** Optional handler used when submit button is in loading state. */
   onSubmitLoadingPress?: () => void;
   /** Intercept key press events before default handling. Return true to prevent default. */
@@ -475,7 +479,7 @@ interface DesktopKeyPressContext {
   submitOnEnter: boolean;
   sendShortcut: SendShortcut;
   isAgentRunning: boolean;
-  onQueue: ((payload: MessagePayload) => void) | undefined;
+  onQueue: ComposerQueueHandler | undefined;
   isSubmitDisabled: boolean;
   isSubmitLoading: boolean;
   disabled: boolean;
@@ -533,10 +537,12 @@ interface PasteEffectArgs {
   textarea: HTMLElement | null;
   textInputRef: React.MutableRefObject<ComposerTextInputHandle | null>;
   isConnected: boolean;
+  isSubmitLoading: boolean;
   disabled: boolean;
   isDictating: boolean;
   isRealtimeVoiceForCurrentAgent: boolean;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
+  onPasteFiles: ((files: File[]) => void) | undefined;
 }
 
 function usePasteEffect(args: PasteEffectArgs): void {
@@ -544,11 +550,23 @@ function usePasteEffect(args: PasteEffectArgs): void {
     textarea,
     textInputRef,
     isConnected,
+    isSubmitLoading,
     disabled,
     isDictating,
     isRealtimeVoiceForCurrentAgent,
     onAddImages,
+    onPasteFiles,
   } = args;
+
+  const pasteFiles = useEffectEvent((clipboardData: DataTransfer | null) => {
+    if (!isConnected || isSubmitLoading || !onPasteFiles || getIsElectron()) return false;
+
+    const files = Array.from(clipboardData?.files ?? []).filter((file) => !isRasterImageFile(file));
+    if (files.length === 0) return false;
+
+    onPasteFiles(files);
+    return true;
+  });
 
   useEffect(() => {
     if (!isWeb) return;
@@ -560,7 +578,14 @@ function usePasteEffect(args: PasteEffectArgs): void {
       if (disabled || isDictating || isRealtimeVoiceForCurrentAgent) return;
 
       const imageFiles = collectImageFilesFromClipboardData(event.clipboardData);
+      const didPasteFiles = pasteFiles(event.clipboardData);
+      if (didPasteFiles) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+
       if (imageFiles.length === 0) {
+        if (didPasteFiles) return;
         const handle = textInputRef.current;
         if (handle?.insertText) {
           const markdown = resolveLinkedClipboardMarkdown(event.clipboardData);
@@ -1225,6 +1250,7 @@ interface ResolvedMessageInputProps {
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef: ((node: View | null) => void) | undefined;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
+  onPasteFiles: ((files: File[]) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
   client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;
@@ -1241,7 +1267,7 @@ interface ResolvedMessageInputProps {
   isAgentRunning: boolean;
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
-  onQueue: ((payload: MessagePayload) => void) | undefined;
+  onQueue: ComposerQueueHandler | undefined;
   onSubmitLoadingPress: (() => void) | undefined;
   onKeyPressCallback: ((event: ComposerKeyPressEvent) => boolean) | undefined;
   onSelectionChangeCallback: ((selection: { start: number; end: number }) => void) | undefined;
@@ -1273,6 +1299,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     attachmentMenuItems: props.attachmentMenuItems,
     onAttachButtonRef: props.onAttachButtonRef,
     onAddImages: props.onAddImages,
+    onPasteFiles: props.onPasteFiles,
     onPasteImages: props.onPasteImages,
     client: props.client,
     isReadyForDictation: props.isReadyForDictation,
@@ -1361,6 +1388,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       attachmentMenuItems,
       onAttachButtonRef,
       onAddImages,
+      onPasteFiles,
       onPasteImages,
       client,
       isReadyForDictation,
@@ -1926,6 +1954,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isDictating,
       isRealtimeVoiceForCurrentAgent,
       onAddImages,
+      onPasteFiles,
+      isSubmitLoading,
     });
 
     const handleSelectionChange = useCallback(
@@ -2439,6 +2469,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         ref={rootRef}
         style={resolveRootContainerStyle(isFullscreen, isCompact)}
         testID="message-input-root"
+        // The editor's native parent is its nearest stacking-context ancestor. Inline
+        // iOS styles here (shadow) and on the input wrapper (clipping) form one and the
+        // fullscreen styles do not, so without these the toggle re-parents the editor
+        // and UIKit drops its focus and keyboard.
+        collapsable={false}
         onLayout={handleComposerLayout}
       >
         <MessageInputAutoFocus

@@ -15,12 +15,15 @@ export function hasSendableComposerContent(input: SendableComposerContentInput):
   return input.hasText || input.attachments.length > 0 || input.hasExternalContent;
 }
 
+/** Returning false keeps the draft when a command rejects its attachments. */
+export type ComposerQueueHandler = (payload: MessagePayload) => void | false;
+
 export interface QueueMessageActionContext {
   value: string;
   attachments: ComposerAttachment[];
   hasExternalContent: boolean;
   cwd: string;
-  onQueue: ((payload: MessagePayload) => void) | undefined;
+  onQueue: ComposerQueueHandler | undefined;
   replaceText: (text: string) => void;
   onMinimizeHeight: () => void;
   exitFullscreen: () => void;
@@ -36,7 +39,7 @@ export function runQueueMessage(ctx: QueueMessageActionContext): void {
   });
   if (!hasContent) return;
   ctx.exitFullscreen();
-  ctx.onQueue({ text: trimmed, attachments: ctx.attachments, cwd: ctx.cwd });
+  if (ctx.onQueue({ text: trimmed, attachments: ctx.attachments, cwd: ctx.cwd }) === false) return;
   ctx.replaceText("");
   ctx.onMinimizeHeight();
 }
@@ -46,8 +49,13 @@ export type SendBehavior = ActiveTurnBehavior | "queue";
 export function resolveActiveSendBehavior(
   sendBehavior: SendBehavior,
   hasPendingPermission: boolean,
+  hostHasMessageQueue: boolean,
 ): SendBehavior {
-  return sendBehavior === "queue" && hasPendingPermission ? "interrupt" : sendBehavior;
+  if (sendBehavior !== "queue") return sendBehavior;
+  if (hasPendingPermission) return "interrupt";
+  // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
+  // Steering keeps the running turn alive on a host that cannot hold the message.
+  return hostHasMessageQueue ? "queue" : "steer";
 }
 
 interface ComposerSurfaceState {
@@ -87,7 +95,7 @@ interface StopRealtimeVoiceContext {
 interface SendActionContext {
   defaultSendBehavior: SendBehavior;
   isAgentRunning: boolean;
-  onQueue: ((payload: MessagePayload) => void) | undefined;
+  onQueue: ComposerQueueHandler | undefined;
   handleSendMessage: () => void;
   handleQueueMessage: () => void;
 }
@@ -96,7 +104,7 @@ interface DictationTranscriptContext {
   value: string;
   defaultSendBehavior: SendBehavior;
   isAgentRunning: boolean;
-  onQueue: ((payload: MessagePayload) => void) | undefined;
+  onQueue: ComposerQueueHandler | undefined;
   onSubmit: (payload: MessagePayload) => void;
   replaceText: (text: string) => void;
   attachments: MessagePayload["attachments"];
@@ -117,7 +125,8 @@ export function applyDictationTranscript(text: string, ctx: DictationTranscriptC
   ctx.replaceText(nextValue);
 
   if (ctx.defaultSendBehavior === "queue" && ctx.isAgentRunning && ctx.onQueue) {
-    ctx.onQueue({ text: nextValue, attachments: ctx.attachments, cwd: ctx.cwd });
+    if (ctx.onQueue({ text: nextValue, attachments: ctx.attachments, cwd: ctx.cwd }) === false)
+      return;
     ctx.replaceText("");
     return;
   }
@@ -198,7 +207,7 @@ export interface MessageInputEnterContext {
   metaKey: boolean;
   ctrlKey: boolean;
   isAgentRunning: boolean;
-  onQueue: ((payload: MessagePayload) => void) | undefined;
+  onQueue: ComposerQueueHandler | undefined;
 }
 
 export function resolveMessageInputEnterAction(

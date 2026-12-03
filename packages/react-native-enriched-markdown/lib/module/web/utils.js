@@ -60,39 +60,4 @@ function stampInlineImages(node) {
   }
   node.children?.forEach(stampInlineImages);
 }
-const TABLE_LINE_BREAK_OPAQUE = new Set(['Code', 'CodeBlock', 'Image', 'Video', 'LatexMathInline', 'LatexMathDisplay']);
-export function splitTableLineBreaks(node) {
-  if (node.type === 'TableCell' || node.type === 'TableHeaderCell') {
-    expandTableCellLineBreaks(node);
-    return;
-  }
-  node.children?.forEach(splitTableLineBreaks);
-}
-function expandTableCellLineBreaks(node) {
-  if (!node.children || node.children.length === 0) return;
-  let updated = null;
-  node.children.forEach((child, index) => {
-    if (TABLE_LINE_BREAK_OPAQUE.has(child.type)) {
-      if (updated) updated.push(child);
-      return;
-    }
-    if (child.type === 'Text' && child.content?.includes('\u2028')) {
-      if (!updated) updated = node.children.slice(0, index);
-      const parts = child.content.split(/[ \t]*\u2028[ \t]*/);
-      parts.forEach((part, partIndex) => {
-        if (partIndex > 0) updated.push({
-          type: 'LineBreak'
-        });
-        if (part.length > 0) updated.push({
-          ...child,
-          content: part
-        });
-      });
-      return;
-    }
-    expandTableCellLineBreaks(child);
-    if (updated) updated.push(child);
-  });
-  if (updated) node.children = updated;
-}
 //# sourceMappingURL=utils.js.map

@@ -58,98 +58,6 @@ static NSString *ENRMTablePlainTextFromNode(MarkdownASTNode *node)
   return [buffer copy];
 }
 
-static BOOL ENRMTableIsOpaqueForLineBreak(MarkdownNodeType type)
-{
-  return type == MarkdownNodeTypeCode || type == MarkdownNodeTypeCodeBlock || type == MarkdownNodeTypeImage ||
-         type == MarkdownNodeTypeVideo || type == MarkdownNodeTypeLatexMathInline ||
-         type == MarkdownNodeTypeLatexMathDisplay;
-}
-
-static NSArray<MarkdownASTNode *> *ENRMTableSplitTextLineBreaks(MarkdownASTNode *textNode)
-{
-  NSString *content = textNode.content;
-  if (!content || [content rangeOfString:@"\u2028"].location == NSNotFound) {
-    return nil;
-  }
-  NSMutableArray<MarkdownASTNode *> *result = [NSMutableArray array];
-  NSUInteger length = content.length;
-  NSUInteger segStart = 0;
-  NSUInteger i = 0;
-  while (i < length) {
-    if ([content characterAtIndex:i] == 0x2028) {
-      NSUInteger segEnd = i;
-      while (segEnd > segStart) {
-        unichar prev = [content characterAtIndex:segEnd - 1];
-        if (prev != ' ' && prev != '\t')
-          break;
-        segEnd--;
-      }
-      if (segEnd > segStart) {
-        MarkdownASTNode *piece = [[MarkdownASTNode alloc] initWithType:MarkdownNodeTypeText];
-        piece.content = [content substringWithRange:NSMakeRange(segStart, segEnd - segStart)];
-        if (textNode.attributes.count > 0) {
-          piece.attributes = [textNode.attributes mutableCopy];
-        }
-        [result addObject:piece];
-      }
-      [result addObject:[[MarkdownASTNode alloc] initWithType:MarkdownNodeTypeLineBreak]];
-      i++;
-      while (i < length) {
-        unichar next = [content characterAtIndex:i];
-        if (next != ' ' && next != '\t')
-          break;
-        i++;
-      }
-      segStart = i;
-    } else {
-      i++;
-    }
-  }
-  if (segStart < length) {
-    MarkdownASTNode *tail = [[MarkdownASTNode alloc] initWithType:MarkdownNodeTypeText];
-    tail.content = [content substringFromIndex:segStart];
-    if (textNode.attributes.count > 0) {
-      tail.attributes = [textNode.attributes mutableCopy];
-    }
-    [result addObject:tail];
-  }
-  return result;
-}
-
-static MarkdownASTNode *ENRMTableExpandLineBreaksInNode(MarkdownASTNode *node)
-{
-  if (!node || node.children.count == 0 || ENRMTableIsOpaqueForLineBreak(node.type)) {
-    return node;
-  }
-  BOOL changed = NO;
-  NSMutableArray<MarkdownASTNode *> *newChildren = [NSMutableArray arrayWithCapacity:node.children.count];
-  for (MarkdownASTNode *child in node.children) {
-    if (child.type == MarkdownNodeTypeText) {
-      NSArray<MarkdownASTNode *> *split = ENRMTableSplitTextLineBreaks(child);
-      if (split) {
-        changed = YES;
-        [newChildren addObjectsFromArray:split];
-        continue;
-      }
-    }
-    MarkdownASTNode *expanded = ENRMTableExpandLineBreaksInNode(child);
-    if (expanded != child) {
-      changed = YES;
-    }
-    [newChildren addObject:expanded];
-  }
-  if (!changed) {
-    return node;
-  }
-  MarkdownASTNode *copy = [[MarkdownASTNode alloc] initWithType:node.type];
-  copy.content = node.content;
-  if (node.attributes.count > 0) {
-    copy.attributes = [node.attributes mutableCopy];
-  }
-  copy.children = newChildren;
-  return copy;
-}
-
 static StyleConfig *ENRMTableCellConfig(StyleConfig *config, BOOL isHeader)
 {
   StyleConfig *cellConfig = [config copy];
@@ -253,19 +161,16 @@ static NSArray<NSArray<TableCellData *> *> *ENRMTableBuildRows(MarkdownASTNode *
 
       NSMutableArray<TableCellData *> *rowCells = [NSMutableArray array];
       for (MarkdownASTNode *cellNode in rowNode.children) {
-        MarkdownASTNode *expandedCellNode = ENRMTableExpandLineBreaksInNode(cellNode);
         TableCellData *cell = [[TableCellData alloc] init];
-        cell.isHeader = isSectionHead || (expandedCellNode.type == MarkdownNodeTypeTableHeaderCell);
-        cell.alignment = ENRMTableTextAlignmentFromString(expandedCellNode.attributes[@"align"]);
-        cell.plainText = ENRMTablePlainTextFromNode(expandedCellNode);
-        cell.markdownText =
-            [markdownFromASTNodeChildren(expandedCellNode) stringByReplacingOccurrencesOfString:@"\\\n"
-                                                                                    withString:@"<br>"];
+        cell.isHeader = isSectionHead || (cellNode.type == MarkdownNodeTypeTableHeaderCell);
+        cell.alignment = ENRMTableTextAlignmentFromString(cellNode.attributes[@"align"]);
+        cell.plainText = ENRMTablePlainTextFromNode(cellNode);
+        cell.markdownText = markdownFromTableCell(cellNode);
 
         StyleConfig *cellConfig = cell.isHeader ? headerCellConfig : bodyCellConfig;
         cell.attributedText =
-            ENRMTableRenderCellNode(expandedCellNode, cellConfig, cell.alignment, allowFontScaling,
-                                    maxFontSizeMultiplier, writingDirectionMode, resolvedLayoutDirection);
+            ENRMTableRenderCellNode(cellNode, cellConfig, cell.alignment, allowFontScaling, maxFontSizeMultiplier,
+                                    writingDirectionMode, resolvedLayoutDirection);
         [rowCells addObject:cell];
       }
       colCount = MAX(colCount, rowCells.count);

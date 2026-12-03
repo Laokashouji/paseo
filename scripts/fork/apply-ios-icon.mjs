@@ -355,7 +355,12 @@ export function renderFullBleedIosIcon(decoded, targetSize = DEFAULT_IOS_ICON_SI
   return encodeRgbPng({ width: targetSize, height: targetSize, rgb: outRgb });
 }
 
-export function applyIosIcon({ sourcePath, outputPath, size = DEFAULT_IOS_ICON_SIZE }) {
+export function applyIosIcon({
+  sourcePath,
+  outputPath,
+  composerPath,
+  size = DEFAULT_IOS_ICON_SIZE,
+}) {
   if (!fs.existsSync(sourcePath)) {
     throw new Error(`Source icon not found: ${sourcePath}`);
   }
@@ -369,6 +374,12 @@ export function applyIosIcon({ sourcePath, outputPath, size = DEFAULT_IOS_ICON_S
     throw new Error(
       `Generated iOS icon failed validation (${verified.width}x${verified.height}, colorType=${verified.colorType}).`,
     );
+  }
+
+  if (composerPath) {
+    const icon = JSON.parse(fs.readFileSync(composerPath, "utf8"));
+    icon.fill = { solid: "srgb:0.00392,0.56863,0.99216,1.00000" };
+    fs.writeFileSync(composerPath, JSON.stringify(icon, null, 2) + "\n");
   }
 
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
@@ -399,6 +410,8 @@ function parseCliArgs(argv) {
       options.sourcePath = path.resolve(argv[++i] ?? "");
     } else if (arg === "--output") {
       options.outputPath = path.resolve(argv[++i] ?? "");
+    } else if (arg === "--composer") {
+      options.composerPath = path.resolve(argv[++i]);
     } else if (arg === "--size") {
       const parsed = Number.parseInt(argv[++i] ?? "", 10);
       if (!Number.isInteger(parsed) || parsed <= 0) {
@@ -427,6 +440,7 @@ official Paseo and satisfy Apple's ITMS-90717 opaque icon requirement.
 Options:
   --source <path>  Source PNG (default: packages/desktop/assets/icon-dev.png)
   --output <path>  Output iOS icon PNG (default: packages/app/assets/images/icon.png)
+  --composer <path>  Apply blueprint blue to the Icon Composer icon.json
   --size <px>      Output square dimensions in pixels (default: 1024)
   -h, --help       Show this help message`);
     return;

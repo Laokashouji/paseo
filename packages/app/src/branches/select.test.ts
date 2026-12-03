@@ -58,9 +58,9 @@ function makeState(agents: Agent[]): SessionStoreSnapshot {
 describe("selectBranchesForAgent", () => {
   it("returns empty when a conversation has no branches", () => {
     const state = makeState([createAgent("root")]);
-    expect(selectBranchesForAgent(state, { serverId: "server-1", agentId: "root" }, new Set())).toEqual(
-      [],
-    );
+    expect(
+      selectBranchesForAgent(state, { serverId: "server-1", agentId: "root" }, new Set()),
+    ).toEqual([]);
   });
 
   it("orders root, branches, and nested forks in DFS tree order with depths", () => {

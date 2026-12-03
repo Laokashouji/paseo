@@ -56,7 +56,11 @@ describe("session-archive builtin client bundle and closePluginAgentTab", () => 
     expect(bundles.clientBundle).toBeTruthy();
 
     const { runtime, closeAgentTab, subscriptions } = createRuntime();
-    const evaluated = runPluginClientBundle("session-archive", bundles.clientBundle!, runtime);
+    const evaluated = runPluginClientBundle(
+      { serverId: "host", pluginId: "session-archive" },
+      bundles.clientBundle!,
+      runtime,
+    );
 
     const archiveSub = subscriptions.find((entry) => entry.name === "session.archive.completed");
     expect(archiveSub).toBeDefined();

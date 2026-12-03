@@ -6,6 +6,7 @@ import { within } from "@testing-library/dom";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { prepareMarkdownSource } from "@/components/markdown/source";
 import { WEB_RENDERERS } from "@/components/markdown/renderers.web";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -962,9 +963,22 @@ it("keeps table cell <br> elements on one GFM row in text/plain and restores <br
   expect(content?.plainText).toBe(
     "| Col<br>Title | Code |\n| --- | --- |\n| **中文：**<br>1. First<br>2. Second | `<br>` |",
   );
-  expect(content?.html).toContain("<th>Col<br>Title</th>");
-  expect(content?.html).toContain("<td><strong>中文：</strong><br>1. First<br>2. Second</td>");
+  expect(content?.html).toContain("<th>Col<br>\nTitle</th>");
+  expect(content?.html).toContain("<td><strong>中文：</strong><br>\n1. First<br>\n2. Second</td>");
   expect(content?.html).toContain("<td><code>&lt;br&gt;</code></td>");
+});
+
+it("keeps a table cell's line breaks inside its row", () => {
+  const message = mountFixture();
+  message.innerHTML =
+    "<table><thead><tr><th>Name<br>label</th><th>Note</th></tr></thead><tbody><tr><td>first<br>second</td><td>&lt;br&gt; stays text</td></tr></tbody></table>";
+  const content = createAssistantSelectionClipboardContent(selectNodeContents(message));
+  expect(content?.plainText).toBe(
+    "| Name<br>label | Note |\n| --- | --- |\n| first<br>second | <br> stays text |",
+  );
+  expect(content?.html).toContain("<th>Name<br>\nlabel</th>");
+  expect(content?.html).toContain("<td>first<br>\nsecond</td>");
+  expect(content?.html).toContain("<td>&lt;br&gt; stays text</td>");
 });
 
 it("copies a workspace image path instead of its temporary display URL", () => {
@@ -1044,6 +1058,27 @@ describe("quote copy", () => {
     expect(content?.html).toContain("<strong>team</strong>");
     expect(content?.html).toContain("<blockquote>");
     expect(content?.html).not.toContain("Copy quote");
+  });
+
+  it("copies the line breaks and literal code in a rendered, quoted table", async () => {
+    const source = [
+      "> | 項目 | 例 |",
+      "> | :---: | :---: |",
+      "> | **日本語：**<br><br>한국어 | `<br>` |",
+    ].join("\n");
+    const rendered = await renderMarkdown(prepareMarkdownSource(source).render(), "한국어");
+    const content = createElementClipboardContent(fixtureElement(rendered, "blockquote"));
+    expect(content?.plainText).toBe(
+      "| 項目 | 例 |\n| :-: | :-: |\n| **日本語：**<br><br>한국어 | `<br>` |",
+    );
+    const html = document.createElement("div");
+    html.innerHTML = content!.html;
+    const rows = html.querySelectorAll("tbody tr");
+    expect(rows).toHaveLength(1);
+    const cells = rows[0]!.querySelectorAll("td");
+    expect(cells).toHaveLength(2);
+    expect(cells[0]!.innerHTML).toBe("<strong>日本語：</strong><br>\n<br>\n한국어");
+    expect(cells[1]!.innerHTML).toBe("<code>&lt;br&gt;</code>");
   });
 
   it("gives a nested quote its own control that copies only the nested quote", async () => {

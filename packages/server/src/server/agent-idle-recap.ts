@@ -996,7 +996,7 @@ export function createAgentIdleRecap(options: CreateAgentIdleRecapOptions) {
           }
           return;
         }
-        if (event.type === "timeline_replacement") {
+        if (event.type === "timeline_retirement") {
           deleteAgentScopedKeys(skippedEmptyByKey, event.agentId);
           void syncAgentFromStorage(event.agentId);
           return;

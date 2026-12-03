@@ -284,7 +284,7 @@ echo "  Build Num  : ${RESOLVED_BUILD_NUMBER} (base: ${BASE_BUILD_NUMBER}, ASC A
 
 # 4. Ephemerally apply Fork iOS icon + Expo config overlay.
 echo "==> Applying fork blueprint iOS icon (1024x1024 RGB, no alpha)..."
-node scripts/fork/apply-ios-icon.mjs
+node scripts/fork/apply-ios-icon.mjs --composer packages/app/assets/images/Paseo.icon/icon.json
 
 echo "==> Applying ephemeral fork iOS Expo config overlay..."
 CONFIG_ARGS=(

@@ -8,6 +8,8 @@ import {
   FORKED_FROM_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createStoredAgentTimeline } from "./timeline/index.js";
+import { openTestTimelineDatabase } from "./timeline/testing.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
 import type {
@@ -218,7 +220,7 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
       [FORK_MODE_LABEL]: "native",
     });
 
-    const forkedTimeline = manager.fetchTimeline(forked.id, { direction: "tail", limit: 0 });
+    const forkedTimeline = await manager.fetchTimeline(forked.id, { direction: "tail", limit: 0 });
     expect(forkedTimeline.rows.map((row) => row.item.type)).toEqual([
       "user_message",
       "tool_call",
@@ -239,8 +241,133 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
       synthetic: false,
       model: "claude-opus-4-6",
     });
-    const timelineAfterBtw = manager.fetchTimeline(forked.id, { direction: "tail", limit: 0 });
+    const timelineAfterBtw = await manager.fetchTimeline(forked.id, {
+      direction: "tail",
+      limit: 0,
+    });
     expect(timelineAfterBtw.rows.length).toBe(timelineBeforeBtw);
+  });
+
+  it("forks only in the active provider segment and keeps the visible prefix across database opens", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "paseo-switched-fork-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "daemon.sqlite");
+    const timeline = createStoredAgentTimeline(openTestTimelineDatabase(dbPath));
+    const storage = new AgentStorage(path.join(dir, "agents.json"), createTestLogger());
+    let forkCount = 0;
+    const forkSession = vi.fn<NonNullable<AgentSession["forkSession"]>>(async () => ({
+      provider: "codex",
+      sessionId: "fork-" + ++forkCount,
+    }));
+    function providerClient(provider: "codex" | "claude"): AgentClient {
+      const capabilities: AgentCapabilityFlags = {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: true,
+        supportsMcpServers: true,
+        supportsReasoningStream: true,
+        supportsToolInvocations: true,
+        supportsNativeFork: true,
+      };
+      return {
+        provider,
+        capabilities,
+        async createSession(config) {
+          return createFakeSession({
+            id: provider + "-original",
+            config,
+            capabilities,
+            onFork: forkSession,
+          });
+        },
+        async resumeSession(handle, overrides) {
+          return createFakeSession({
+            id: handle.sessionId,
+            config: { ...overrides, provider, cwd: dir },
+            capabilities,
+          });
+        },
+        async fetchCatalog() {
+          return { models: [], modes: [] };
+        },
+        async isAvailable() {
+          return true;
+        },
+      };
+    }
+    const manager = new AgentManager({
+      timeline,
+      logger: createTestLogger(),
+      registry: storage,
+      clients: { claude: providerClient("claude"), codex: providerClient("codex") },
+    });
+    const source = await manager.createAgent({ provider: "claude", cwd: dir }, undefined, {
+      workspaceId: "ws",
+    });
+    await manager.appendTimelineItem(source.id, {
+      type: "user_message",
+      messageId: "old-user",
+      text: "Before switch",
+    });
+    const old = await manager.appendTimelineItem(source.id, {
+      type: "assistant_message",
+      messageId: "old-answer",
+      text: "Claude answer",
+    });
+    const switched = await manager.switchAgentProvider(source.id, {
+      toProvider: "codex",
+      prompt: "Continue",
+      messageId: "switch",
+    });
+    await manager.appendTimelineItem(source.id, {
+      type: "user_message",
+      messageId: "u1",
+      text: "First Codex prompt",
+    });
+    const first = await manager.appendTimelineItem(source.id, {
+      type: "assistant_message",
+      messageId: "a1",
+      text: "First answer",
+    });
+    await manager.appendTimelineItem(source.id, {
+      type: "user_message",
+      messageId: "u2",
+      text: "Second Codex prompt",
+    });
+    await manager.appendTimelineItem(source.id, {
+      type: "assistant_message",
+      messageId: "a2",
+      text: "Second answer",
+    });
+    for (const boundary of [{ boundaryCursor: old }, { boundaryMessageId: "old-answer" }]) {
+      await expect(manager.forkAgent({ sourceAgentId: source.id, ...boundary })).rejects.toThrow(
+        "before the latest provider switch",
+      );
+    }
+    expect(forkSession).not.toHaveBeenCalled();
+    const partial = await manager.forkAgent({ sourceAgentId: source.id, boundaryCursor: first });
+    expect(forkSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        nextUserMessageId: "u2",
+        currentTurnUserMessageId: "u1",
+        boundaryAssistantMessageId: "a1",
+      }),
+    );
+    const full = await manager.forkAgent({ sourceAgentId: source.id });
+    const reopened = createStoredAgentTimeline(openTestTimelineDatabase(dbPath));
+    const sourceRows = await reopened.readRows({ agentId: source.id });
+    expect(sourceRows.find((row) => row.seq === switched.markerSeq)?.item.type).toBe(
+      "provider_switch",
+    );
+    for (const [child, expected] of [
+      [partial, sourceRows.filter((row) => row.seq <= first.seq)],
+      [full, sourceRows],
+    ] as const) {
+      expect(await reopened.readRows({ agentId: child.id })).toEqual(expected);
+      expect(await reopened.describe({ agentId: child.id })).toMatchObject({
+        activeSegmentStartSeq: switched.markerSeq,
+      });
+    }
   });
 
   it("rejects askSideQuestion cleanly when provider does not support native /btw", async () => {
@@ -281,8 +408,8 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
     const agent = await manager.createAgent({ provider: "codex", cwd: dir }, undefined, {
       workspaceId: "ws-1",
     });
-    await expect(
-      manager.askSideQuestion(agent.id, { question: "Quick check" }),
-    ).rejects.toThrow("Provider 'codex' does not support native /btw side questions");
+    await expect(manager.askSideQuestion(agent.id, { question: "Quick check" })).rejects.toThrow(
+      "Provider 'codex' does not support native /btw side questions",
+    );
   });
 });

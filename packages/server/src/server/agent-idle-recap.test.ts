@@ -12,83 +12,9 @@ import type {
   AgentTimelineItem,
 } from "./agent/agent-sdk-types.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
-import { InMemoryAgentTimelineStore } from "./agent/agent-timeline-store.js";
-import type {
-  AgentTimelineFetchOptions,
-  AgentTimelineFetchResult,
-  AgentTimelineRow,
-  AgentTimelineStore,
-} from "./agent/agent-timeline-store-types.js";
+import { AgentTimeline } from "./agent/timeline/index.js";
 import { createAgentIdleRecap, type IdleRecapTimers } from "./agent-idle-recap.js";
 import type { AutoAgentTitleConfig, IdleRecapConfig } from "./config.js";
-
-class TestDurableTimelineStore implements AgentTimelineStore {
-  private readonly memory = new InMemoryAgentTimelineStore();
-
-  seed(agentId: string, items: readonly AgentTimelineItem[], timestamp: string): void {
-    this.memory.initialize(agentId);
-    for (const item of items) {
-      this.memory.append(agentId, item, { timestamp });
-    }
-  }
-
-  async appendCommitted(
-    agentId: string,
-    item: AgentTimelineItem,
-    options?: { timestamp?: string; turnId?: string },
-  ): Promise<AgentTimelineRow> {
-    if (!this.memory.has(agentId)) this.memory.initialize(agentId);
-    return this.memory.append(agentId, item, options);
-  }
-
-  async fetchCommitted(
-    agentId: string,
-    options?: AgentTimelineFetchOptions,
-  ): Promise<AgentTimelineFetchResult> {
-    if (!this.memory.has(agentId)) this.memory.initialize(agentId);
-    return this.memory.fetch(agentId, options);
-  }
-
-  async getLatestCommittedSeq(agentId: string): Promise<number> {
-    return this.memory.has(agentId) ? (this.memory.getRows(agentId).at(-1)?.seq ?? 0) : 0;
-  }
-
-  async getCommittedRows(agentId: string): Promise<AgentTimelineRow[]> {
-    return this.memory.has(agentId) ? this.memory.getRows(agentId) : [];
-  }
-
-  async getLastItem(agentId: string): Promise<AgentTimelineItem | null> {
-    return this.memory.has(agentId) ? this.memory.getLastItem(agentId) : null;
-  }
-
-  async getLastAssistantMessage(agentId: string): Promise<string | null> {
-    return this.memory.has(agentId) ? this.memory.getLastAssistantMessage(agentId) : null;
-  }
-
-  async deleteAgent(agentId: string): Promise<void> {
-    this.memory.delete(agentId);
-  }
-
-  async bulkInsert(agentId: string, rows: readonly AgentTimelineRow[]): Promise<void> {
-    if (!this.memory.has(agentId)) this.memory.initialize(agentId);
-    for (const row of rows) {
-      this.memory.append(agentId, row.item, {
-        timestamp: row.timestamp,
-        turnId: row.turnId,
-      });
-    }
-  }
-
-  async updateCommittedRow(agentId: string, row: AgentTimelineRow): Promise<void> {
-    if (!this.memory.has(agentId)) this.memory.initialize(agentId);
-    const rows = this.memory.getRows(agentId);
-    const idx = rows.findIndex((candidate) => candidate.seq === row.seq);
-    if (idx >= 0) {
-      rows[idx] = row;
-      this.memory.initialize(agentId, { rows });
-    }
-  }
-}
 
 const DEFAULT_IDLE_CONFIG: IdleRecapConfig = {
   enabled: true,
@@ -212,6 +138,7 @@ function createFakeHistoryClient(
       resumeCalls.push({ sessionId: handle.sessionId, purpose: options?.purpose });
       const items = historiesBySessionId.get(handle.sessionId) ?? [];
       const session: AgentSession = {
+        id: handle.sessionId,
         provider,
         capabilities: client.capabilities,
         async run() {
@@ -276,7 +203,6 @@ describe("createAgentIdleRecap", () => {
     idleRecapConfig?: Partial<IdleRecapConfig>;
     autoTitleConfig?: Partial<AutoAgentTitleConfig>;
     nowMs?: number;
-    useDurableTimelineStore?: boolean;
     clients?: Record<string, AgentClient>;
     autoSchedule?: boolean;
     timers?: FakeIdleRecapTimers;
@@ -287,11 +213,10 @@ describe("createAgentIdleRecap", () => {
     dirs.push(dir);
     const logger = createTestLogger();
     const storage = new AgentStorage(dir, logger);
-    const durableTimelineStore =
-      options?.useDurableTimelineStore === false ? undefined : new TestDurableTimelineStore();
+    const timeline = new AgentTimeline();
     const manager = new AgentManager({
       registry: storage,
-      ...(durableTimelineStore ? { durableTimelineStore } : {}),
+      timeline,
       ...(options?.clients ? { clients: options.clients } : {}),
       logger,
     });
@@ -344,7 +269,12 @@ describe("createAgentIdleRecap", () => {
 
     return {
       storage,
-      durableTimelineStore,
+      seedTimeline(agentId: string, items: readonly AgentTimelineItem[], timestamp: string) {
+        return timeline.create(
+          { agentId },
+          { entries: items.map((item) => ({ item, timestamp })) },
+        );
+      },
       manager,
       generateStub,
       emittedEvents,
@@ -356,7 +286,7 @@ describe("createAgentIdleRecap", () => {
     const h = setupHarness();
     const record = makeStoredRecord();
     await h.storage.upsert(record);
-    h.durableTimelineStore.seed(
+    await h.seedTimeline(
       record.id,
       [
         { type: "user_message", text: "帮我看一下这个配置怎么改" },
@@ -428,7 +358,7 @@ describe("createAgentIdleRecap", () => {
       autoTitle: { state: "locked", updatedAt: FIVE_HOURS_AGO },
     });
     await h.storage.upsert(record);
-    h.durableTimelineStore.seed(
+    await h.seedTimeline(
       record.id,
       [
         { type: "user_message", text: "排查打包脚本问题" },
@@ -479,11 +409,7 @@ describe("createAgentIdleRecap", () => {
 
     for (const item of [agentCreated, recentHuman, staleHuman, runningHuman]) {
       await h.storage.upsert(item);
-      h.durableTimelineStore.seed(
-        item.id,
-        [{ type: "user_message", text: "Task" }],
-        item.updatedAt,
-      );
+      await h.seedTimeline(item.id, [{ type: "user_message", text: "Task" }], item.updatedAt);
     }
 
     await h.controller.sweepNow();
@@ -525,7 +451,7 @@ describe("createAgentIdleRecap", () => {
           lastUserMessageAt: ts,
         }),
       );
-      h.durableTimelineStore.seed(
+      await h.seedTimeline(
         id,
         [
           { type: "user_message", text: `Task ${idx + 1}` },
@@ -578,7 +504,7 @@ describe("createAgentIdleRecap", () => {
       },
     });
     await h.storage.upsert(record);
-    h.durableTimelineStore.seed(
+    await h.seedTimeline(
       record.id,
       [
         { type: "user_message", text: "运行子任务检查脚本" },
@@ -604,7 +530,7 @@ describe("createAgentIdleRecap", () => {
     h.controller.close();
   });
 
-  test("reads persisted provider history transiently when no durable timeline store is configured", async () => {
+  test("reads persisted provider history transiently when no owned timeline exists", async () => {
     const fakeProvider = createFakeHistoryClient(
       "claude",
       new Map([
@@ -618,7 +544,6 @@ describe("createAgentIdleRecap", () => {
       ]),
     );
     const h = setupHarness({
-      useDurableTimelineStore: false,
       clients: { claude: fakeProvider.client },
     });
     const record = makeStoredRecord({
@@ -667,7 +592,6 @@ describe("createAgentIdleRecap", () => {
       ]),
     );
     const h = setupHarness({
-      useDurableTimelineStore: false,
       clients: { claude: fakeProvider.client },
     });
     const records = [
@@ -728,7 +652,6 @@ describe("createAgentIdleRecap", () => {
   test("defers unloaded sessions until their provider registers and retries on notifyProvidersChanged", async () => {
     const timers = new FakeIdleRecapTimers(NOW_MS);
     const h = setupHarness({
-      useDurableTimelineStore: false,
       clients: {},
       autoSchedule: true,
       timers,
@@ -792,7 +715,7 @@ describe("createAgentIdleRecap", () => {
       lastUserMessageAt: ONE_HOUR_AGO,
     });
     await h.storage.upsert(record);
-    h.durableTimelineStore!.seed(
+    await h.seedTimeline(
       record.id,
       [
         { type: "user_message", text: "优化调度器" },
@@ -850,7 +773,7 @@ describe("createAgentIdleRecap", () => {
           lastUserMessageAt: ts,
         }),
       );
-      h.durableTimelineStore!.seed(
+      await h.seedTimeline(
         id,
         [
           { type: "user_message", text: `Task ${idx + 1}` },
@@ -894,7 +817,7 @@ describe("createAgentIdleRecap", () => {
       lastUserMessageAt: ONE_HOUR_AGO,
     });
     await h.storage.upsert(record);
-    h.durableTimelineStore!.seed(
+    await h.seedTimeline(
       record.id,
       [
         { type: "user_message", text: "验证休眠唤醒补偿" },

@@ -120,7 +120,12 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  return isTurnTrigger(item) || item.kind === "compaction" || isLiveInteractiveCardItem(item);
+  return (
+    isTurnTrigger(item) ||
+    item.kind === "compaction" ||
+    item.kind === "provider_switch" ||
+    isLiveInteractiveCardItem(item)
+  );
 }
 
 function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {

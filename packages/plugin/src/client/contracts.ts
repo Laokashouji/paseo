@@ -5,6 +5,7 @@ import type { PluginPaseoApi } from "./reference-api.js";
 import type { AgentTimelineItem, JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginFile } from "./file.js";
+import type { PluginWorkspaceLayout } from "./workspace-layout.js";
 import type {
   PluginComposer,
   PluginComposerItemContribution,
@@ -178,6 +179,14 @@ export type PluginIcon<Props extends PluginIconProps = PluginIconProps> =
   | PluginSerializableIcon
   | ComponentType<Props>;
 
+export interface PluginProviderIconProps {
+  provider: string;
+  /** Target host ID. Defaults to the current plugin installation's host. */
+  hostId?: string;
+  size?: number;
+  color?: string;
+}
+
 export type PluginPanelLocation = "workspace" | "explorer";
 
 export interface PluginOpenPanelOptions {
@@ -192,6 +201,8 @@ interface PluginWorkspacePanelBase<Text extends PluginText = string> {
 }
 
 export interface PluginTab {
+  /** This tab in its workspace's layout, as `useWorkspaceLayout` reads and arranges it. */
+  readonly id: string;
   /** Shows the tab's unsaved dot and asks before closing. */
   setModified(modified: boolean): void;
   /** Opaque persisted JSON. Undefined until written; the panel validates it. */
@@ -292,6 +303,16 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
     contribution: PluginTimelineRendererContribution<Schema>,
   ): PluginCleanup;
   onNotificationOpen(handler: PluginNotificationOpenHandler): PluginCleanup;
+  /**
+   * A handle on a workspace's panes and tabs on this client, for any workspace of the plugin's
+   * host. Components use `useWorkspaceLayout`, which returns the same handle.
+   */
+  workspaceLayout(workspaceId: string): PluginWorkspaceLayout;
+  // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
+  /**
+   * @deprecated Use `workspaceLayout(workspaceId).open({ panelId }, { placement })`, then
+   * `navigation.openWorkspace` when the user is somewhere else.
+   */
   openPanel(id: string, options: PluginClientOpenPanelOptions): void;
   /** Closes any open tabs or sheets for an agent in its workspace layout. Idempotent. */
   closeAgentTab?(options: { agentId: string; workspaceId?: string | null }): void;
@@ -414,6 +435,10 @@ export interface PluginGlobalCommandContext extends PluginCommandCapabilities {
 export interface PluginWorkspaceCommandContext extends PluginCommandCapabilities {
   context: "workspace";
   workspace: PluginWorkspaceSnapshot;
+  /** The panes and tabs of `workspace`. */
+  workspaceLayout: PluginWorkspaceLayout;
+  // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
+  /** @deprecated Use `workspaceLayout.open({ panelId }, { placement })`. */
   openPanel(id: string, options?: PluginOpenPanelOptions): void;
 }
 
@@ -421,6 +446,13 @@ export interface PluginAgentCommandContext extends PluginCommandCapabilities {
   context: "agent";
   workspace: PluginWorkspaceSnapshot;
   agent: PluginAgentSnapshot;
+  /** The panes and tabs of `workspace`. */
+  workspaceLayout: PluginWorkspaceLayout;
+  // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
+  /**
+   * @deprecated Use `workspaceLayout.open({ panelId }, { placement })`. An agent panel takes
+   * `params: { agentId: agent.id }`.
+   */
   openPanel(id: string, options?: PluginOpenPanelOptions): void;
 }
 

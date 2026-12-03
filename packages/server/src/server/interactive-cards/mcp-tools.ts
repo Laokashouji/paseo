@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   INTERACTIVE_CARD_ERROR_PREFIXES,
   INTERACTIVE_CARD_TOOL_NAMES,
+  type InteractiveCardToolKind,
 } from "@getpaseo/protocol/interactive-cards";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import type { AgentManager } from "../agent/agent-manager.js";
@@ -16,7 +17,7 @@ import type { InteractiveCardsService } from "./service.js";
 
 export interface RegisterInteractiveCardToolsOptions {
   registerTool: (
-    name: string,
+    name: InteractiveCardToolKind,
     config: PaseoToolConfig,
     handler: (
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Tool inputs are validated by the catalog before execution.

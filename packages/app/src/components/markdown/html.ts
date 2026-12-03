@@ -65,21 +65,22 @@ export function normalizeMarkdownHtml(source: string): string {
   }
   findHtml(fromMarkdown(source, GFM_TABLE_OPTIONS));
   const codeRanges: TextRange[] = [];
-  const tableCellRanges: TableCellRange[] = [];
-  // Disable HTML parsing so code and GFM tables inside <details> remain visible to the Markdown parser.
   const tree = fromMarkdown(source, GFM_TABLE_NO_HTML_OPTIONS);
-  function collectProtectedAndTableRanges(node: Nodes) {
+  function protectCode(node: Nodes) {
     if (node.type === "code" || node.type === "inlineCode") {
       const range = nodeRange(node);
       if (range) codeRanges.push(range);
-      return;
-    }
-    if (isStandaloneDetailsRow(node, source)) return;
-    const cellRange = tableCellRange(node);
-    if (cellRange) tableCellRanges.push(cellRange);
-    if ("children" in node) node.children.forEach(collectProtectedAndTableRanges);
+    } else if ("children" in node) node.children.forEach(protectCode);
   }
-  collectProtectedAndTableRanges(tree);
+  protectCode(tree);
+  const cells = collectTableCells(tree, source);
+  // A wrapper sharing the header line can hide the table until HTML normalization.
+  // Keep offsets stable so conversion still reads the original cell and code spelling.
+  const masked = source.includes("|") ? maskTableWrappers(source, codeRanges, cells) : source;
+  const tableCellRanges =
+    masked === source
+      ? cells
+      : collectTableCells(fromMarkdown(masked, GFM_TABLE_NO_HTML_OPTIONS), source);
   const links: (string | undefined)[] = [];
   let previousTag: { name: string; end: number } | null = null;
   const convert = (raw: string, offset: number): string => {
@@ -128,14 +129,47 @@ function nodeRange(node: Nodes): TextRange | null {
   return start !== undefined && end !== undefined ? { start, end } : null;
 }
 
-function isStandaloneDetailsRow(node: Nodes, source: string): boolean {
+function collectTableCells(tree: Nodes, source: string): TableCellRange[] {
+  const ranges: TableCellRange[] = [];
+  function visit(node: Nodes) {
+    if (node.type === "table") {
+      const columns = node.children[0]?.children.length ?? 0;
+      for (const row of node.children) {
+        if (isStandaloneWrapper(row, source)) break;
+        for (const [index, cell] of row.children.entries()) {
+          const range = tableCellRange(cell);
+          if (!range) continue;
+          // A wrapper after the final pipe can look like an extra GFM cell.
+          if (
+            index >= columns &&
+            isClosingWrapper(source.slice(range.contentStart, range.contentEnd))
+          ) {
+            break;
+          }
+          ranges.push(range);
+        }
+      }
+    } else if ("children" in node) node.children.forEach(visit);
+  }
+  visit(tree);
+  return ranges;
+}
+
+function isClosingWrapper(text: string): boolean {
+  return /^(?:\s*<\/(?:summary|details|div|p|section|article|blockquote|pre|table|tr|h[1-6]|ul|ol|li)\s*>)+\s*$/i.test(
+    text,
+  );
+}
+
+function isStandaloneWrapper(node: Nodes, source: string): boolean {
   if (node.type !== "tableRow") return false;
   const range = nodeRange(node);
   if (!range) return false;
   const rowText = source.slice(range.start, range.end);
-  // A pipe-less standalone <details> / </details> line directly after a GFM table is
-  // a block wrapper, not a table row.
-  return !rowText.includes("|") && /^\s*<\/?details\b[^>]*>\s*$/i.test(rowText);
+  return (
+    !rowText.includes("|") &&
+    (/^\s*<details\b[^>]*>\s*$/i.test(rowText) || isClosingWrapper(rowText))
+  );
 }
 
 function tableCellRange(node: Nodes): TableCellRange | null {
@@ -327,4 +361,63 @@ function layoutBoundary(
   if ((name === "td" || name === "th") && closing)
     return /^<t[dh]\b/i.test(source.slice(offset + raw.length, scopeEnd)) ? " " : "";
   return null;
+}
+
+function hasNonWhitespaceAfterNewline(value: string): boolean {
+  const lastNewline = value.lastIndexOf("\n");
+  return /[^\s]/.test(lastNewline === -1 ? value : value.slice(lastNewline + 1));
+}
+
+function isTableWrapperTag(raw: string, inCode: boolean): boolean {
+  if (inCode) return false;
+  if (raw.startsWith("<!--")) return true;
+  const name = /^<\/?([A-Za-z][A-Za-z0-9-]*)/.exec(raw)?.[1].toLowerCase();
+  return name === "summary" || name === "details" || (name !== undefined && BLOCK_TAGS.has(name));
+}
+
+function createRangeCursor(ranges: readonly TextRange[]): (offset: number) => boolean {
+  let index = 0;
+  return (offset) => {
+    while (index < ranges.length && ranges[index].end <= offset) index++;
+    return index < ranges.length && offset >= ranges[index].start;
+  };
+}
+
+function maskTableWrappers(
+  source: string,
+  codeRanges: readonly TextRange[],
+  cells: readonly TableCellRange[],
+): string {
+  let cursor = 0;
+  const isCodeAt = createRangeCursor(codeRanges);
+  const isCellAt = createRangeCursor(cells);
+  let lineHasPrefixText = false;
+  // Advance line/code state monotonically in a single forward pass so large single-line HTML tables stay O(n)
+  // while nested leading wrappers (e.g. `<details><summary>Results</summary><div>| A | B |`) follow
+  // line breaks introduced by earlier masked tags.
+  return source.replace(HTML, (raw, offset: number) => {
+    for (let index = cursor; index < offset; index++) {
+      const code = source.charCodeAt(index);
+      if (code === 10) lineHasPrefixText = false;
+      else if (code !== 32 && code !== 9 && code !== 13) lineHasPrefixText = true;
+    }
+    cursor = offset + raw.length;
+    const inCode = isCodeAt(offset);
+    const inCell = isCellAt(offset);
+    if (!isTableWrapperTag(raw, inCode) || inCell) {
+      if (inCode || /^<code\b/i.test(raw)) {
+        if (hasNonWhitespaceAfterNewline(raw)) lineHasPrefixText = true;
+        else if (raw.includes("\n")) lineHasPrefixText = false;
+      } else if (raw.includes("\n")) {
+        lineHasPrefixText = false;
+      }
+      return raw;
+    }
+    const blanked = raw.replace(/[^\n]/g, " ");
+    if (!lineHasPrefixText && blanked.length > 0 && !blanked.endsWith("\n")) {
+      return `${blanked.slice(0, -1)}\n`;
+    }
+    if (blanked.includes("\n")) lineHasPrefixText = false;
+    return blanked;
+  });
 }

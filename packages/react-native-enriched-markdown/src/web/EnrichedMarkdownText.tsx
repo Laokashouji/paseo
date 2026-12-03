@@ -16,7 +16,7 @@ import { parseMarkdown, parseMarkdownSync } from './parseMarkdown';
 import { recognizeTextLinks } from './recognizeTextLinks';
 import { RenderNode } from './renderers';
 import type { ASTNode, RendererCallbacks, RenderCapabilities } from './types';
-import { indexTaskItems, markInlineImages, splitTableLineBreaks } from './utils';
+import { indexTaskItems, markInlineImages } from './utils';
 import { loadKaTeX } from './katex';
 import type { KaTeXInstance } from './katex';
 import { ENRM_TEXT_CLASS, ENRM_SELECTION_BG_VAR } from './globalStyles';
@@ -88,7 +88,6 @@ export const EnrichedMarkdownText = ({
       if (!result) return null;
       indexTaskItems(result);
       markInlineImages(result);
-      splitTableLineBreaks(result);
       return {
         markdown,
         ast: recognizeTextLinks(
@@ -140,7 +139,6 @@ export const EnrichedMarkdownText = ({
         if (!cancelled) {
           indexTaskItems(result);
           markInlineImages(result);
-          splitTableLineBreaks(result);
 
           setParseError(false);
           setKatex(katexInstance);

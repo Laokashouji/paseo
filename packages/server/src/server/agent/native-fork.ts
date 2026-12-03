@@ -7,7 +7,6 @@ import {
 } from "@getpaseo/protocol/agent-labels";
 import type { AgentSessionForkInput } from "./agent-sdk-types.js";
 import type { AgentTimelineCursor, AgentTimelineRow } from "./agent-timeline-store-types.js";
-import { projectTimelineRows } from "./timeline-projection.js";
 
 export interface NativeForkBoundaryResolution {
   nextUserMessageId?: string;
@@ -28,23 +27,28 @@ export interface NativeForkBoundaryResolution {
 export function resolveNativeForkBoundary(input: {
   rows: readonly AgentTimelineRow[];
   timelineEpoch: string;
+  activeSegmentStartSeq: number;
   boundaryCursor?: AgentTimelineCursor | null;
   boundaryMessageId?: string | null;
-}): NativeForkBoundaryResolution {
+}): { anchors: NativeForkBoundaryResolution; history: readonly AgentTimelineRow[] } {
   const boundaryCursor = input.boundaryCursor ?? null;
   const boundaryMessageId = input.boundaryMessageId?.trim() || null;
   if (!boundaryCursor && !boundaryMessageId) {
-    return {};
+    return { anchors: {}, history: input.rows };
   }
 
   if (boundaryCursor && boundaryCursor.epoch !== input.timelineEpoch) {
     throw new Error("Selected timeline position is no longer available.");
   }
 
-  const projectedRows = projectTimelineRows({ rows: input.rows, mode: "projected" });
+  const switchedAt = input.activeSegmentStartSeq;
+  const oldSegmentError = "Cannot fork from a message before the latest provider switch.";
+  if (boundaryCursor && switchedAt > 0 && boundaryCursor.seq <= switchedAt) {
+    throw new Error(oldSegmentError);
+  }
   const boundaryIndex = boundaryCursor
-    ? projectedRows.findIndex((row) => row.seqEnd === boundaryCursor.seq)
-    : projectedRows.findLastIndex(
+    ? input.rows.findIndex((row) => row.seq === boundaryCursor.seq)
+    : input.rows.findLastIndex(
         (row) => row.item.type === "assistant_message" && row.item.messageId === boundaryMessageId,
       );
   if (boundaryIndex < 0) {
@@ -55,8 +59,13 @@ export function resolveNativeForkBoundary(input: {
     );
   }
 
-  const boundarySeq = projectedRows[boundaryIndex].seqEnd;
-  return resolveTurnAnchors(input.rows, boundarySeq);
+  const boundarySeq = input.rows[boundaryIndex].seq;
+  if (switchedAt > 0 && boundarySeq <= switchedAt) throw new Error(oldSegmentError);
+  const activeRows = input.rows.filter((row) => row.seq > switchedAt);
+  return {
+    anchors: resolveTurnAnchors(activeRows, boundarySeq),
+    history: input.rows.slice(0, boundaryIndex + 1),
+  };
 }
 
 function resolveTurnAnchors(

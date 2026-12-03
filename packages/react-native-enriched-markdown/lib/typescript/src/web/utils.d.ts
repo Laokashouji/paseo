@@ -18,9 +18,4 @@ export declare function indexTaskItems(node: ASTNode, counter?: {
  * Mutates the AST in-place (safe: called once on the freshly-parsed result).
  */
 export declare function markInlineImages(node: ASTNode): void;
-/**
- * Splits U+2028 line-break markers inside GFM table cells into LineBreak AST
- * nodes so cells render `<br>` without splitting the Markdown table row.
- */
-export declare function splitTableLineBreaks(node: ASTNode): void;
 //# sourceMappingURL=utils.d.ts.map

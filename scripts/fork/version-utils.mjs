@@ -20,7 +20,9 @@ export const MAX_FORK_PATCH = 999;
 function assertNativeCompatibleSemver(version, label) {
   const match = version.match(STABLE_SEMVER_RE);
   if (!match?.groups) {
-    throw new Error(`Invalid ${label} "${version}". Expected stable semver X.Y.Z without prerelease.`);
+    throw new Error(
+      `Invalid ${label} "${version}". Expected stable semver X.Y.Z without prerelease.`,
+    );
   }
   const minor = Number.parseInt(match.groups.minor, 10);
   const patch = Number.parseInt(match.groups.patch, 10);
@@ -227,9 +229,7 @@ function main(argv) {
     return;
   }
 
-  throw new Error(
-    "Usage: node scripts/fork/version-utils.mjs <emit-env|next|apply> [options]",
-  );
+  throw new Error("Usage: node scripts/fork/version-utils.mjs <emit-env|next|apply> [options]");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

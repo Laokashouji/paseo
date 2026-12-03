@@ -6,7 +6,7 @@ import { zeroTrailingMargins, parseErrorFallbackStyle, buildStyles } from "./sty
 import { parseMarkdown, parseMarkdownSync } from "./parseMarkdown.js";
 import { recognizeTextLinks } from "./recognizeTextLinks.js";
 import { RenderNode } from "./renderers/index.js";
-import { indexTaskItems, markInlineImages, splitTableLineBreaks } from "./utils.js";
+import { indexTaskItems, markInlineImages } from "./utils.js";
 import { loadKaTeX } from "./katex.js";
 import { ENRM_TEXT_CLASS, ENRM_SELECTION_BG_VAR } from "./globalStyles.js";
 import { filterNativeOnlyProps } from "./nativeProps.js";
@@ -69,7 +69,6 @@ export const EnrichedMarkdownText = ({
       if (!result) return null;
       indexTaskItems(result);
       markInlineImages(result);
-      splitTableLineBreaks(result);
       return {
         markdown,
         ast: recognizeTextLinks(result, linkRecognitionRef.current?.text, linkRecognitionRef.current?.inlineCode)
@@ -100,7 +99,6 @@ export const EnrichedMarkdownText = ({
       if (!cancelled) {
         indexTaskItems(result);
         markInlineImages(result);
-        splitTableLineBreaks(result);
         setParseError(false);
         setKatex(katexInstance);
         setParsed({

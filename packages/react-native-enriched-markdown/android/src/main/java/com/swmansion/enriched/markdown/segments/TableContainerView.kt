@@ -126,13 +126,12 @@ class TableContainerView(
         val isSectionHead = section.type == NodeType.TableHead
         section.children.filter { it.type == NodeType.TableRow }.map { row ->
           row.children.map { cell ->
-            val expandedCell = expandTableCellLineBreaks(cell)
-            val isHeader = isSectionHead || expandedCell.type == NodeType.TableHeaderCell
-            val align = textAlignmentFromString(expandedCell.getAttribute("align"))
+            val isHeader = isSectionHead || cell.type == NodeType.TableHeaderCell
+            val align = textAlignmentFromString(cell.getAttribute("align"))
             TableCellData(
-              attributedText = renderCellNode(expandedCell, isHeader, align),
-              plainText = extractPlainText(expandedCell),
-              markdownText = MarkdownASTSerializer.serializeChildren(expandedCell).replace("\\\n", "<br>"),
+              attributedText = renderCellNode(cell, isHeader, align),
+              plainText = extractPlainText(cell),
+              markdownText = MarkdownASTSerializer.serializeTableCell(cell),
               isHeader = isHeader,
               alignment = align,
             )
@@ -438,37 +437,6 @@ class TableContainerView(
     }
 
   companion object {
-    private val TABLE_LINE_BREAK_REGEX = Regex("[ \\t]*\\u2028[ \\t]*")
-
-    private fun isOpaqueForTableLineBreak(type: NodeType): Boolean =
-      type == NodeType.Code ||
-        type == NodeType.CodeBlock ||
-        type == NodeType.Image ||
-        type == NodeType.Video ||
-        type == NodeType.LatexMathInline ||
-        type == NodeType.LatexMathDisplay
-
-    private fun expandTableCellLineBreaks(node: MarkdownASTNode): MarkdownASTNode {
-      if (node.children.isEmpty() || isOpaqueForTableLineBreak(node.type)) return node
-      var changed = false
-      val newChildren = ArrayList<MarkdownASTNode>(node.children.size)
-      for (child in node.children) {
-        if (child.type == NodeType.Text && child.content.contains('\u2028')) {
-          changed = true
-          val parts = child.content.split(TABLE_LINE_BREAK_REGEX)
-          parts.forEachIndexed { index, part ->
-            if (index > 0) newChildren.add(MarkdownASTNode(NodeType.LineBreak))
-            if (part.isNotEmpty()) newChildren.add(child.copy(content = part))
-          }
-        } else {
-          val expanded = expandTableCellLineBreaks(child)
-          if (expanded !== child) changed = true
-          newChildren.add(expanded)
-        }
-      }
-      return if (changed) node.copy(children = newChildren) else node
-    }
-
     private class HeaderTypefaceSpan(
       private val typeface: Typeface,
     ) : MetricAffectingSpan() {
@@ -551,9 +519,8 @@ class TableContainerView(
         node.children.flatMap { section ->
           section.children.filter { it.type == NodeType.TableRow }.map { row ->
             row.children.map { cell ->
-              val expandedCell = expandTableCellLineBreaks(cell)
-              val isHeader = section.type == NodeType.TableHead || expandedCell.type == NodeType.TableHeaderCell
-              val paragraph = MarkdownASTNode(NodeType.Paragraph, children = expandedCell.children)
+              val isHeader = section.type == NodeType.TableHead || cell.type == NodeType.TableHeaderCell
+              val paragraph = MarkdownASTNode(NodeType.Paragraph, children = cell.children)
               val cellParagraphStyle = config.tableCellParagraphStyle(tableStyle, isHeader)
               val styledText =
                 config.withParagraphOverride(cellParagraphStyle) {

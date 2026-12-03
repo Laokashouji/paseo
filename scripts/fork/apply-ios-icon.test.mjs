@@ -14,12 +14,23 @@ describe("apply-ios-icon.mjs", () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-ios-icon-test-"));
     try {
       const outputPath = path.join(tempDir, "icon.png");
+      const composerPath = path.join(tempDir, "icon.json");
+      fs.copyFileSync(
+        path.join(REPO_ROOT, "packages/app/assets/images/Paseo.icon/icon.json"),
+        composerPath,
+      );
+      const upstreamIcon = JSON.parse(fs.readFileSync(composerPath, "utf8"));
       const result = applyIosIcon({
+        composerPath,
         sourcePath: REAL_SOURCE_ICON,
         outputPath,
         size: 1024,
       });
 
+      assert.deepEqual(JSON.parse(fs.readFileSync(composerPath, "utf8")), {
+        ...upstreamIcon,
+        fill: { solid: "srgb:0.00392,0.56863,0.99216,1.00000" },
+      });
       assert.equal(result.width, 1024);
       assert.equal(result.height, 1024);
       assert.equal(result.colorType, 2);
