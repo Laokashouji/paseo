@@ -53,6 +53,7 @@ import {
   type AgentSideQuestionOptions,
   type CreateAgentRequestOptions,
 } from "./daemon-client.js";
+export { DaemonRpcError } from "./daemon-client.js";
 export { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 export type {
   SyncCollectionDescriptor,
