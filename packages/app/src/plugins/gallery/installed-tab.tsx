@@ -20,6 +20,7 @@ import { settingsStyles } from "@/styles/settings";
 import { usePluginActions } from "./actions";
 import { listingAuthor, listingAuthorAvatar, installedListingId } from "./listing";
 import { updatePlugins, usePluginOperation } from "./operations";
+import { BuiltinPluginSettingsSection } from "./builtin-settings-section";
 import { PluginRow } from "./plugin-row";
 import { usePluginUpdates, usePrefetchPluginListing } from "./queries";
 import { buildPluginPageRoute } from "./routes";
@@ -295,6 +296,11 @@ export function InstalledTab({
           )}
         </SettingsCard>
       </SettingsSection>
+      <BuiltinPluginSettingsSection
+        serverId={serverId}
+        configuredPlugins={plugins}
+        query={normalizedQuery}
+      />
     </>
   );
 }

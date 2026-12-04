@@ -5,10 +5,17 @@ import {
   triggerSessionArchiveRpc,
   watchSessionArchiveStateSubscription,
 } from "./shared/contracts.js";
+import { DEFAULT_SESSION_ARCHIVE_SETTINGS, sessionArchiveSettings } from "./shared/settings.js";
 import { ARCHIVE_FINISH_TOOL_PROMPT, SessionArchiveManager } from "./server/manager.js";
 
 export default function contribute(server: PluginServerContext) {
-  const manager = new SessionArchiveManager();
+  const settings = server.registerSettings(sessionArchiveSettings);
+  const manager = new SessionArchiveManager({
+    readSettings: async () => {
+      const state = await settings.read();
+      return state.status === "ready" ? state.values : DEFAULT_SESSION_ARCHIVE_SETTINGS;
+    },
+  });
   const finishTool = manager.createFinishArchiveTool();
 
   server.handle(triggerSessionArchiveRpc, async (input, { paseo }) => {

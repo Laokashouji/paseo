@@ -26,6 +26,7 @@ function installed(): InstalledPlugin {
     legacySidebarItems: [],
     workspaceRowBadgeItems: [],
     composerStatusItems: [],
+    composerActionItems: [],
     filePanels: [],
     composerItems: [],
     newWorkspaceItems: [],

@@ -130,7 +130,7 @@ import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SideQuestionTriggerButton } from "@/side-questions";
-import { ArchiveConversationButton } from "@/session-archive/archive-button";
+import { PluginComposerActionItems } from "@/plugins/composer-action-items";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
@@ -2425,7 +2425,7 @@ function ComposerContentImpl({
       hasAgent ? (
         <View style={styles.rightControls}>
           {mode.showAgentControls && !readOnly ? (
-            <ArchiveConversationButton
+            <PluginComposerActionItems
               serverId={serverId}
               workspaceId={workspaceId}
               agentId={agentId}

@@ -204,6 +204,32 @@ export interface ComposerStatusItemProps {
 /** One item in the status line below the chat composer. Render it from a composer status item's `Component`. */
 export declare const ComposerStatusItem: ComponentType<ComposerStatusItemProps>;
 
+export type ComposerActionButtonTone = "muted" | "accent" | "danger" | "warning" | "success";
+export type ComposerActionButtonBadge =
+  | "none"
+  | "running"
+  | "dot-warning"
+  | "dot-accent"
+  | "dot-danger";
+export interface ComposerActionButtonProps {
+  /** A Lucide icon name, inline SVG, or a component. */
+  icon: PluginIcon;
+  /** Hover tooltip on desktop and default accessibility label. Defaults to the item's `title`. */
+  tooltip?: string;
+  accessibilityLabel?: string;
+  /** Visual emphasis for the icon and subtle tinted circular background. Default `"muted"`. */
+  tone?: ComposerActionButtonTone;
+  /** Emphasized active state (e.g. queued or toggled). */
+  active?: boolean;
+  /** Small status badge pinned to the top-right corner of the icon. Default `"none"`. */
+  badge?: ComposerActionButtonBadge;
+  disabled?: boolean;
+  onPress(): void;
+  testID?: string;
+}
+/** One circular icon button on the right side of the chat composer toolbar. Render it from a composer action item's `Component`. */
+export declare const ComposerActionButton: ComponentType<ComposerActionButtonProps>;
+
 /** Paseo's loading state. Fills the panel; the panel decides when to show it. */
 export declare const Loading: ComponentType;
 

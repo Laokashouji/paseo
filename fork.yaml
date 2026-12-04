@@ -77,12 +77,13 @@ def:
         - "packages/app/src/components/sidebar/sidebar-nav-*"
         - "packages/app/src/stores/sidebar-nav-layout-store*"
 
-    - title: "6. 底部一键归档内置插件（session-archive）"
+    - title: "6. 底部一键归档内置插件与底栏动作插槽（session-archive）"
       description: |
-        内置 `session-archive` 插件，在对话底栏提供一键触发归档清理的入口与服务端管理器，协助 Agent 安全收尾后自动归档会话。
+        在插件 SDK 开放底栏右侧动作按钮扩展位（`addComposerActionItem` / `ComposerActionButton`），并将一键对话归档（`session-archive`）的触发按钮、归档设置、服务端状态机与基于官方 `workspaceLayout` 的自动关标签页收敛在内置插件内。
       globs:
         - "plugins/session-archive/**"
-        - "packages/app/src/session-archive/**"
+        - "packages/app/src/plugins/composer-action-items/**"
+        - "packages/app/src/plugins/gallery/builtin-settings-section.tsx"
         - "packages/app/src/plugins/session-archive.test.ts"
         - "packages/server/src/server/plugins/builtin/**"
 

@@ -2508,37 +2508,6 @@ export const es: TranslationResources = {
     emptyHint: "Pregunta sobre esta conversación sin añadirla al historial, reutilizando la caché.",
     continueInBranch: "Continuar en nueva rama",
   },
-  sessionArchive: {
-    tooltipIdle: "Pedir a la IA que archive esta conversación",
-    tooltipQueued: "Comando de archivo en cola · clic para cancelar",
-    tooltipRunning: "Ejecutando limpieza de archivo…",
-    tooltipPendingArchive: "Limpieza lista, archivando al terminar este turno…",
-    cancelQueueTitle: "¿Cancelar archivo en cola?",
-    cancelQueueMessage: "No se enviará el comando de archivo al terminar este turno.",
-    cancelQueueConfirm: "Cancelar cola",
-    toasts: {
-      sent: "Comando de archivo enviado",
-      queued: "Comando de archivo en cola para el final de este turno",
-      canceled: "Archivo en cola cancelado",
-      emptyCommand: "El comando de archivo está vacío. Configúralo en Ajustes → Chat.",
-      failed: "No se pudo iniciar el comando de archivo",
-    },
-    settings: {
-      sectionTitle: "Archivo de conversación",
-      autoArchiveLabel: "Archivar y cerrar pestaña automáticamente tras limpiar",
-      autoArchiveHint:
-        "Archiva y cierra la pestaña al finalizar el turno tras llamar a session_finish_archive.",
-      commandLabel: "Comando de archivo",
-      commandHint:
-        "Se envía directamente a la conversación actual al hacer clic en el botón de archivo de la barra inferior.",
-      commandPlaceholder: "Introduce el comando o instrucción de archivo…",
-      saveAction: "Guardar",
-      resetAction: "Restablecer",
-      emptyError: "El comando de archivo no puede estar vacío",
-      savedToast: "Comando de archivo guardado",
-      resetToast: "Comando de archivo predeterminado restaurado",
-    },
-  },
   subagents: {
     parent: {
       backToParent: "Volver al padre",

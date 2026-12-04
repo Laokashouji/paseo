@@ -7,6 +7,11 @@ import {
   triggerSessionArchiveRpc,
   watchSessionArchiveStateSubscription,
 } from "../shared/contracts.js";
+import {
+  DEFAULT_ARCHIVE_COMMAND,
+  DEFAULT_SESSION_ARCHIVE_SETTINGS,
+  sessionArchiveSettings,
+} from "../shared/settings.js";
 import { SessionArchiveManager, type PaseoApi } from "./manager.js";
 
 function createMockAgentContext(agentId: string, workspaceId: string | null = "wks-1") {
@@ -209,9 +214,62 @@ describe("SessionArchiveManager", () => {
     manager.dispose();
   });
 
-  test("server contribute registers RPCs, synchronous subscriptions, and lifecycle hooks", async () => {
+  test("reads command and autoArchiveAfterCleanup from registered settings when omitted in trigger", async () => {
+    let currentSettings = {
+      archiveCommand: "/custom-archive",
+      autoArchiveAfterCleanup: false,
+    };
+    const manager = new SessionArchiveManager({
+      readSettings: async () => currentSettings,
+    });
+    const sent: string[] = [];
+    const archiveFn = vi.fn(async () => ({ archivedAt: "2026-11-22T21:00:00.000Z" }));
+
+    const mockPaseo = {
+      agents: {
+        ref: (id: string) => ({
+          refresh: async () => ({
+            agent: {
+              id,
+              workspaceId: "wks-1",
+              status: "idle",
+              pendingPermissions: [],
+              lastError: null,
+              archivedAt: null,
+            },
+          }),
+          send: async (text: string) => {
+            sent.push(text);
+          },
+          archive: archiveFn,
+        }),
+      },
+    } as unknown as PaseoApi;
+
+    const triggered = await manager.trigger({ agentId: "agent-settings" }, mockPaseo);
+    expect(triggered).toEqual({ state: "running", status: "sent" });
+    expect(sent).toEqual(["/custom-archive"]);
+
+    const finishTool = manager.createFinishArchiveTool();
+    const res = await finishTool.execute({}, createMockAgentContext("agent-settings", "wks-1"));
+    expect(res.text).toContain("未开启自动归档");
+    expect(archiveFn).not.toHaveBeenCalled();
+
+    // Turning auto-archive back on and calling tool directly without trigger respects settings.
+    currentSettings = {
+      archiveCommand: DEFAULT_ARCHIVE_COMMAND,
+      autoArchiveAfterCleanup: true,
+    };
+    const res2 = await finishTool.execute({}, createMockAgentContext("agent-direct", "wks-1"));
+    expect(res2.text).toContain("自动归档");
+    expect(manager.getState("agent-direct")).toBe("pending_archive");
+    manager.dispose();
+  });
+
+  test("server contribute registers settings, RPCs, synchronous subscriptions, and lifecycle hooks", async () => {
     const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
     const hooks = new Map<string, (payload: unknown, ctx: unknown) => Promise<unknown>>();
+    const registeredSettings: unknown[] = [];
     const mockServer = {
       handle: (contract: { name: string }, handler: (input: unknown, ctx: unknown) => unknown) => {
         handlers.set(contract.name, handler);
@@ -220,12 +278,23 @@ describe("SessionArchiveManager", () => {
         hooks.set(name, handler);
         return () => {};
       },
-      registerSettings: () => {},
+      registerSettings: (definition: unknown) => {
+        registeredSettings.push(definition);
+        return {
+          read: async () => ({
+            status: "ready" as const,
+            revision: "rev-1",
+            values: DEFAULT_SESSION_ARCHIVE_SETTINGS,
+          }),
+          subscribe: () => () => {},
+        };
+      },
       registerProvider: () => {},
       registerUsageSource: () => {},
     } as unknown as PluginServerContext;
 
     const cleanup = contribute(mockServer);
+    expect(registeredSettings).toEqual([sessionArchiveSettings]);
     const mockPaseo = {
       agents: {
         ref: () => ({

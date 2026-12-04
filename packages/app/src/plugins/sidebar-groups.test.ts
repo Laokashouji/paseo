@@ -39,6 +39,7 @@ function installed(
     legacySidebarItems,
     workspaceRowBadgeItems: [],
     composerStatusItems: [],
+    composerActionItems: [],
     filePanels: [],
     composerItems: [],
     newWorkspaceItems: [],

@@ -53,6 +53,7 @@ function installation(
     sidebarItems: { header: [], footer: [] },
     workspaceRowBadgeItems: [],
     composerStatusItems: [],
+    composerActionItems: [],
     legacySidebarItems: sidebarItems.map((item) => ({
       ...item,
       title: item.id,

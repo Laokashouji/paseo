@@ -1,15 +1,14 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import type { PluginLayoutTab } from "@getpaseo/plugin/client";
 import { compilePlugin } from "../../../server/src/server/plugins/compiler";
-import { closePluginAgentTab } from "./client-runtime";
 import { runPluginClientBundle, type PluginClientRuntime } from "./evaluate";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
-function createRuntime() {
-  const closeAgentTab = vi.fn();
+function createRuntime(tabsByWorkspace: Record<string, PluginLayoutTab[]> = {}) {
+  const closedTabs: Array<{ workspaceId: string; tabId: string }> = [];
   const subscriptions: Array<{
     name: string;
     onEvent: (event: unknown) => void;
@@ -22,7 +21,24 @@ function createRuntime() {
     openScreen() {},
     openSurface() {},
     openPanel() {},
-    closeAgentTab,
+    workspaceLayout(workspaceId: string) {
+      return {
+        workspaceId,
+        get() {
+          const tabs = tabsByWorkspace[workspaceId] ?? [];
+          return {
+            panes: [],
+            tabs,
+            focusedPaneId: null,
+            focusedTabId: null,
+            explorer: { visible: false },
+          };
+        },
+        close(tabId: string) {
+          closedTabs.push({ workspaceId, tabId });
+        },
+      };
+    },
     subscribe(contract: { name: string }, _input: unknown, onEvent: (event: unknown) => void) {
       const entry = { name: contract.name, onEvent, unsubscribed: false };
       subscriptions.push(entry);
@@ -43,11 +59,27 @@ function createRuntime() {
       return { update() {}, remove() {} };
     },
   } as unknown as PluginClientRuntime;
-  return { runtime, closeAgentTab, subscriptions };
+  return { runtime, closedTabs, subscriptions };
 }
 
-describe("session-archive builtin client bundle and closePluginAgentTab", () => {
-  it("compiles and evaluates session-archive builtin bundle and closes agent tab on completion", async () => {
+function makeTab(
+  id: string,
+  panelId: string,
+  params: Record<string, string | number>,
+): PluginLayoutTab {
+  return {
+    id,
+    paneId: "pane-1",
+    panelId,
+    params,
+    locations: ["workspace"],
+    title: id,
+    modified: false,
+  };
+}
+
+describe("session-archive builtin client bundle", () => {
+  it("registers action button, settings screen, command center item, and closes matching tabs via workspaceLayout", async () => {
     const pluginDir = path.join(repoRoot, "plugins", "session-archive");
     const bundles = await compilePlugin({
       server: path.join(pluginDir, "index.server.ts"),
@@ -55,84 +87,58 @@ describe("session-archive builtin client bundle and closePluginAgentTab", () => 
     });
     expect(bundles.clientBundle).toBeTruthy();
 
-    const { runtime, closeAgentTab, subscriptions } = createRuntime();
+    const { runtime, closedTabs, subscriptions } = createRuntime({
+      "wks-1": [
+        makeTab("tab-target-agent", "paseo/agent", { agentId: "agent-target" }),
+        makeTab("tab-target-plugin", "example/panel", { agentId: "agent-target" }),
+        makeTab("tab-sibling-agent", "paseo/agent", { agentId: "agent-sibling" }),
+      ],
+    });
     const evaluated = runPluginClientBundle(
       { serverId: "host", pluginId: "session-archive" },
       bundles.clientBundle!,
       runtime,
     );
 
+    expect(evaluated.composerActionItems.map((item) => item.id)).toEqual(["archive"]);
+    expect(evaluated.settingsScreens.map((screen) => screen.id)).toEqual(["general"]);
+    expect(evaluated.commandCenterItems.map((item) => item.id)).toEqual(["open-settings"]);
+
+    const openSettings = vi.fn();
+    const settingsCommand = evaluated.commandCenterItems[0]!;
+    if (settingsCommand.context === "global") {
+      await settingsCommand.onSelect({ openSettings } as never);
+    }
+    expect(openSettings).toHaveBeenCalledWith("general");
+
     const archiveSub = subscriptions.find((entry) => entry.name === "session.archive.completed");
     expect(archiveSub).toBeDefined();
     archiveSub?.onEvent({
-      agentId: "agent-1",
+      agentId: "agent-target",
       workspaceId: "wks-1",
       archivedAt: "2026-11-22T12:00:00.000Z",
       summary: "清理完成",
     });
-    expect(closeAgentTab).toHaveBeenCalledWith({ agentId: "agent-1", workspaceId: "wks-1" });
+
+    expect(closedTabs).toEqual([
+      { workspaceId: "wks-1", tabId: "tab-target-agent" },
+      { workspaceId: "wks-1", tabId: "tab-target-plugin" },
+    ]);
+
+    // Missing workspaceId or unknown workspace is a safe no-op.
+    expect(() =>
+      archiveSub?.onEvent({
+        agentId: "agent-target",
+        workspaceId: null,
+        archivedAt: "2026-11-22T12:01:00.000Z",
+        summary: null,
+      }),
+    ).not.toThrow();
 
     await evaluated.cleanup();
     expect(archiveSub?.unsubscribed).toBe(true);
-  });
-
-  it("closePluginAgentTab closes the agent tab and its agent panel while preserving sibling tabs", () => {
-    const serverId = "srv-close-test";
-    const workspaceId = "wks-close-test";
-    const workspaceKey = `${serverId}:${workspaceId}`;
-    const store = useWorkspaceLayoutStore.getState();
-
-    store.openTab({
-      workspaceKey,
-      target: { kind: "agent", agentId: "agent-target" },
-      intent: "reveal",
-      pin: true,
-    });
-    store.openTab({
-      workspaceKey,
-      target: {
-        kind: "plugin",
-        pluginId: "example-plugin",
-        panelId: "agent-panel",
-        context: "agent",
-        agentId: "agent-target",
-      },
-      intent: "background",
-    });
-    store.openTab({
-      workspaceKey,
-      target: { kind: "agent", agentId: "agent-sibling" },
-      intent: "background",
-    });
-
-    closePluginAgentTab({ serverId, workspaceId, agentId: "agent-target" });
-
-    const next = useWorkspaceLayoutStore.getState();
-    const remainingTabs = collectAllTabs(next.layoutByWorkspace[workspaceKey]!.root);
-    expect(
-      remainingTabs.some(
-        (tab) => tab.target.kind === "agent" && tab.target.agentId === "agent-target",
-      ),
-    ).toBe(false);
-    expect(
-      remainingTabs.some(
-        (tab) =>
-          tab.target.kind === "plugin" &&
-          tab.target.context === "agent" &&
-          tab.target.agentId === "agent-target",
-      ),
-    ).toBe(false);
-    expect(
-      remainingTabs.some(
-        (tab) => tab.target.kind === "agent" && tab.target.agentId === "agent-sibling",
-      ),
-    ).toBe(true);
-    expect(next.pinnedAgentIdsByWorkspace[workspaceKey]?.has("agent-target") ?? false).toBe(false);
-    expect(next.hiddenAgentIdsByWorkspace[workspaceKey]?.has("agent-target") ?? false).toBe(true);
-
-    // Calling again is a safe no-op.
-    expect(() =>
-      closePluginAgentTab({ serverId, workspaceId, agentId: "agent-target" }),
-    ).not.toThrow();
+    expect(evaluated.composerActionItems).toEqual([]);
+    expect(evaluated.settingsScreens).toEqual([]);
+    expect(evaluated.commandCenterItems).toEqual([]);
   });
 });

@@ -5,11 +5,19 @@ import {
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { ArchiveCompletedEvent, ArchiveState } from "../shared/contracts.js";
+import {
+  DEFAULT_SESSION_ARCHIVE_SETTINGS,
+  type SessionArchiveSettings,
+} from "../shared/settings.js";
 
 export type PaseoApi = PluginHandlerContext["paseo"];
 
 export const ARCHIVE_FINISH_TOOL_PROMPT =
   "仅当收到归档清理指令且确认本对话工程残留已安全处理、无未提交或未合并风险时，调用 session_finish_archive 完成归档。";
+
+export interface SessionArchiveManagerOptions {
+  readSettings?: () => Promise<SessionArchiveSettings>;
+}
 
 interface SessionArchiveEntry {
   state: ArchiveState;
@@ -23,6 +31,11 @@ export class SessionArchiveManager {
   private readonly entries = new Map<string, SessionArchiveEntry>();
   private readonly stateListeners = new Map<string, Set<(state: ArchiveState) => void>>();
   private readonly completedListeners = new Set<(event: ArchiveCompletedEvent) => void>();
+  private readonly readSettings: () => Promise<SessionArchiveSettings>;
+
+  constructor(options: SessionArchiveManagerOptions = {}) {
+    this.readSettings = options.readSettings ?? (async () => DEFAULT_SESSION_ARCHIVE_SETTINGS);
+  }
 
   getState(agentId: string): ArchiveState {
     return this.entries.get(agentId)?.state ?? "idle";
@@ -92,7 +105,8 @@ export class SessionArchiveManager {
       execute: async (input, context) => {
         const agentId = context.agent.id;
         const existing = this.entries.get(agentId);
-        const autoArchive = existing?.autoArchiveAfterCleanup ?? true;
+        const autoArchive =
+          existing?.autoArchiveAfterCleanup ?? (await this.readSettings()).autoArchiveAfterCleanup;
         const summary = input.summary?.trim() || null;
 
         if (!autoArchive) {
@@ -118,6 +132,25 @@ export class SessionArchiveManager {
     });
   }
 
+  private async resolveTriggerOptions(input: {
+    command?: string;
+    autoArchiveAfterCleanup?: boolean;
+  }): Promise<{ command: string; autoArchiveAfterCleanup: boolean }> {
+    const stored =
+      input.command === undefined || input.autoArchiveAfterCleanup === undefined
+        ? await this.readSettings()
+        : null;
+    const command = (input.command ?? stored?.archiveCommand ?? "").trim();
+    if (!command) {
+      throw new Error("归档命令为空，请先在「对话归档」插件设置中配置归档命令");
+    }
+    return {
+      command,
+      autoArchiveAfterCleanup:
+        input.autoArchiveAfterCleanup ?? stored?.autoArchiveAfterCleanup ?? true,
+    };
+  }
+
   async trigger(
     input: {
       agentId: string;
@@ -141,10 +174,7 @@ export class SessionArchiveManager {
       return { state: existing.state, status: "sent" };
     }
 
-    const command = input.command?.trim() ?? "";
-    if (!command) {
-      throw new Error("归档命令为空，请先在「设置 → 对话」中配置归档命令");
-    }
+    const { command, autoArchiveAfterCleanup } = await this.resolveTriggerOptions(input);
 
     const handle = paseo.agents.ref(input.agentId);
     const refreshed = await handle.refresh().catch(() => null);
@@ -153,7 +183,6 @@ export class SessionArchiveManager {
     }
 
     const workspaceId = input.workspaceId ?? refreshed?.agent.workspaceId ?? null;
-    const autoArchiveAfterCleanup = input.autoArchiveAfterCleanup ?? true;
 
     if (refreshed?.agent.status === "running") {
       this.setEntry(input.agentId, {
