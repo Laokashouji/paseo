@@ -7,7 +7,7 @@ upstream:
   remote: upstream
   branch: main
   strategy: semver-tag
-  bumpPolicy: minor
+  bumpPolicy: patch
   versionFile: package.json
   reconcile:
     enabled: true
@@ -44,7 +44,7 @@ verify:
 
 publish:
   mode: release-hook
-  # 每次跨上游 minor 升级都需要核查图标适配、已吸收补丁并按规范撰写中文 FORK_CHANGELOG.md
+  # 每次上游版本升级（含 minor/patch）都需要核查图标适配、已吸收补丁并按规范撰写中文 FORK_CHANGELOG.md
   requireAiBeforePublish: true
   pushBranchBeforeReleaseHook: true
   preCheckCommand: |
@@ -71,5 +71,5 @@ ai:
     - "严禁停止或重启 6767 端口线上生产 paseo daemon。"
     - "严禁运行全量测试（npm run test）；仅运行改动与冲突相关模块的定向 npx vitest run <file> --bail=1 以及 node --test scripts/fork/*.test.mjs。"
     - "检查上游图标资源、Node 版本下限与已被上游原生吸收的 Fork 补丁，必要时同步适配 scripts/fork/* 与 fork.yaml。"
-    - "调用 forksync publish 前必须按 docs/release.md#changelog-wording 与 docs/website-i18n.md#chinese-style 在 FORK_CHANGELOG.md 顶部补充对应 X.Y.501 更新公告。"
+    - "调用 forksync publish 前必须按 docs/release.md#changelog-wording 与 docs/website-i18n.md#chinese-style 在 FORK_CHANGELOG.md 顶部补充对应 X.Y.50x 更新公告。"
     - "严禁直接执行 git push 或推送任何上游 v* 标签，所有推送与打标统一通过 forksync publish 完成。"
