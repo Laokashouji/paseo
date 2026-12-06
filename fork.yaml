@@ -53,6 +53,7 @@ def:
         - "packages/app/src/chat-quotes/**"
         - "packages/app/src/i18n/resources/chat-quotes-locales.ts"
         - "packages/app/e2e/browser/chat-quotes-and-comments.spec.ts"
+        - "packages/app/e2e/browser/plugin-agent-chat.spec.ts"
 
     - title: "4. 桌面端 CodeMirror Markdown 输入框"
       description: |
@@ -62,6 +63,7 @@ def:
         - "packages/app/src/composer/*.tsx"
         - "packages/app/src/composer/attachments/**"
         - "packages/app/src/composer/input/**"
+        - "packages/app/e2e/browser/plugin-agent-chat-focus.spec.ts"
         - "packages/app/src/components/ui/autocomplete.tsx"
         - "packages/app/src/components/ui/text-input/types.ts"
         - "packages/app/src/hooks/use-agent-autocomplete.ts"
@@ -126,6 +128,7 @@ def:
         - "packages/app/src/hosts/host-badge.tsx"
         - "packages/app/src/composer/statusline/**"
         - "packages/app/src/plugins/composer-status-items/**"
+        - "packages/app/src/file-panels/plugin-host.browser.test.tsx"
         - "packages/app/src/screens/settings/chat/statusline-section.tsx"
         - "packages/app/src/i18n/resources/composer-statusline-locales.ts"
         - "packages/server/src/server/workspace-git-service.ts"
@@ -195,6 +198,7 @@ def:
         - "packages/app/src/utils/agent-snapshots.ts"
         - "packages/app/src/utils/connection-selection*"
         - "packages/app/test-stubs/**"
+        - "packages/app/vitest.config.ts"
 
     - title: "13. Fork 自更新、双源更新日志、发版与上游同步工程化"
       description: |

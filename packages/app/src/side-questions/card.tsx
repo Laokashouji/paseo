@@ -1,3 +1,4 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import {
   memo,
   useCallback,
@@ -26,7 +27,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { formatQuoteClock, stripMarkdownForQuotePreview } from "@/chat-quotes";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -53,9 +54,6 @@ const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedGitBranch = withUnistyles(GitBranch);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const ThemedTextInput = withUnistyles(EditingTextInput, (theme: Theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -230,7 +228,7 @@ const SideQuestionCardFooter = memo(function SideQuestionCardFooter({
 
   return (
     <View style={[styles.footer, hasDraftQuote ? styles.footerWithDraftQuote : null]}>
-      <ThemedTextInput
+      <FormTextInput
         ref={inputRef}
         initialValue={followUp}
         onChangeText={onChangeText}

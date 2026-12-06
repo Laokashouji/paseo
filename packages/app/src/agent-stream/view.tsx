@@ -321,6 +321,7 @@ export interface AgentStreamViewProps {
   toast?: ToastApi | null;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
   readOnly?: boolean;
+  chatActionsEnabled?: boolean;
   historyPagination?: {
     hasOlder: boolean;
     isLoadingOlder: boolean;
@@ -539,6 +540,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       toast,
       onOpenWorkspaceFile,
       readOnly = false,
+      chatActionsEnabled,
       historyPagination,
     },
     ref,
@@ -547,6 +549,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const autoExpandReasoning = useSettings((settings) => settings.autoExpandReasoning);
     const chatDisplay = useSettings((settings) => settings.chatDisplay);
     const contentMaxWidth = useSettings(resolveContentMaxWidth);
+    const canQuote = !readOnly && chatActionsEnabled !== false;
     const viewportRef = useRef<StreamViewportHandle | null>(null);
     const pendingClientMessageIds = useMemo(
       () => new Set(pendingMessageSubmissions.map((submission) => submission.clientMessageId)),
@@ -980,7 +983,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 item.clientMessageId !== undefined &&
                 pendingClientMessageIds.has(item.clientMessageId)
               }
-              onQuote={readOnly ? undefined : handleQuoteUserMessage}
+              onQuote={canQuote ? handleQuoteUserMessage : undefined}
             />
           </AssistantFileLinkResolverProvider>
         );
@@ -993,7 +996,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         handleInlinePathPress,
         handleQuoteUserMessage,
         pendingClientMessageIds,
-        readOnly,
+        canQuote,
         resolvedServerId,
         toast,
         workspaceRoot,
@@ -1302,7 +1305,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           supportsTimelineCursor: supportsAgentForkContextCursor,
           supportsNativeFork: supportsAgentNativeFork,
           onForkAssistantTurn: hideForkActions ? undefined : handleForkAssistantTurn,
-          onQuoteAssistantTurn: readOnly ? undefined : handleQuoteAssistantTurn,
+          onQuoteAssistantTurn: canQuote ? handleQuoteAssistantTurn : undefined,
         });
       },
       [
@@ -1310,7 +1313,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         handleForkAssistantTurn,
         handleQuoteAssistantTurn,
         hideForkActions,
-        readOnly,
+        canQuote,
         renderStreamItemContent,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
@@ -1362,7 +1365,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             supportsNativeFork={supportsAgentNativeFork}
             onForkAssistantTurn={hideForkActions ? undefined : handleForkAssistantTurn}
             onForkInFlightTurn={showInFlightFork ? handleForkInFlightTurn : undefined}
-            onQuoteAssistantTurn={readOnly ? undefined : handleQuoteAssistantTurn}
+            onQuoteAssistantTurn={canQuote ? handleQuoteAssistantTurn : undefined}
           />
         ) : null,
       [
@@ -1371,7 +1374,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         showInFlightFork,
         handleQuoteAssistantTurn,
         hideForkActions,
-        readOnly,
+        canQuote,
         isTurnActive,
         baseRenderModel.turnTiming.runningStartedAt,
         bottomTurnFooterHost,
@@ -1553,11 +1556,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         <StreamActionProviders activeSegmentStartSeq={activeSegmentStartSeq}>
           <AssistantSelectionCopySurface style={stylesheet.container}>
             <MessageSelectionPopoverSurface
-              enabled={!readOnly}
+              enabled={canQuote}
               onCommentSelection={handleCommentSelection}
               onQuoteSelection={handleQuoteSelection}
               onSideQuestionSelection={
-                !readOnly && supportsAgentSideQuestion ? handleSideQuestionSelection : undefined
+                supportsAgentSideQuestion ? handleSideQuestionSelection : undefined
               }
             >
               <MessageOuterSpacingProvider disableOuterSpacing>
@@ -1778,6 +1781,7 @@ function agentStreamViewPropsEqual(
   reasons.push(...collectBottomOverlayClearanceDiffs(left, right));
   if (left.toast !== right.toast) reasons.push("toast");
   if (left.onOpenWorkspaceFile !== right.onOpenWorkspaceFile) reasons.push("onOpenWorkspaceFile");
+  if (left.chatActionsEnabled !== right.chatActionsEnabled) reasons.push("chatActionsEnabled");
   if (left.readOnly !== right.readOnly) reasons.push("readOnly");
   if (!historyPaginationPropsEqual(left.historyPagination, right.historyPagination)) {
     reasons.push("historyPagination");

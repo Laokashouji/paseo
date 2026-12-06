@@ -1,3 +1,4 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { createElement, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { Check, ChevronRight, ExternalLink } from "lucide-react-native";
@@ -18,11 +19,7 @@ import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
-import {
-  EditingTextInput,
-  type EditingTextInputHandle,
-  type EditingTextInputProps,
-} from "@/components/ui/text-input";
+import type { EditingTextInputHandle, EditingTextInputProps } from "@/components/ui/text-input";
 import { isWeb } from "@/constants/platform";
 import { baseColors, type Theme } from "@/styles/theme";
 import { SparklineChart } from "./charts";
@@ -32,10 +29,6 @@ import { ThemedCardIcon, toneTintForTheme } from "./icons";
 const ThemedChevron = withUnistyles(ChevronRight);
 const ThemedCheck = withUnistyles(Check);
 const ThemedExternal = withUnistyles(ExternalLink);
-const ThemedCardTextInput = withUnistyles(EditingTextInput, (theme: Theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-  selectionColor: theme.colors.foreground,
-}));
 
 const SyncedCardTextInput = memo(function SyncedCardTextInput({
   value,
@@ -54,12 +47,7 @@ const SyncedCardTextInput = memo(function SyncedCardTextInput({
   }, [value]);
 
   return (
-    <ThemedCardTextInput
-      ref={inputRef}
-      initialValue={value}
-      onChangeText={onChangeText}
-      {...rest}
-    />
+    <FormTextInput ref={inputRef} initialValue={value} onChangeText={onChangeText} {...rest} />
   );
 });
 

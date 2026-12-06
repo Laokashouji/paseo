@@ -90,6 +90,7 @@ function makeInstalledPlugin(input: {
     composerStatusItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],

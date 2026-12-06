@@ -1,13 +1,8 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { memo, useEffect, useRef } from "react";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
-import type { Theme } from "@/styles/theme";
+import { StyleSheet } from "react-native-unistyles";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { MAX_COMMENT_CHARS } from "./types";
-
-const ThemedEditingTextInput = withUnistyles(EditingTextInput);
-const placeholderColorMapping = (theme: Theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-});
 
 export interface QuoteCommentInputProps {
   value: string;
@@ -34,14 +29,13 @@ export const QuoteCommentInput = memo(function QuoteCommentInput({
   }, []);
 
   return (
-    <ThemedEditingTextInput
+    <FormTextInput
       ref={inputRef}
       initialValue={value}
       onChangeText={onChangeText}
       onBlur={onCommit}
       onSubmitEditing={onCommit}
       placeholder={placeholder}
-      uniProps={placeholderColorMapping}
       accessibilityLabel={accessibilityLabel}
       maxLength={MAX_COMMENT_CHARS}
       multiline

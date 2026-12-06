@@ -28,6 +28,7 @@ function installed(): InstalledPlugin {
     composerStatusItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [
       {

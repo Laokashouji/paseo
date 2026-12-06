@@ -841,11 +841,8 @@ function DesktopSidebar({
               </View>
             ) : null}
           </View>
-          {/* The drag overlay stays above this viewport: Electron does not clip
-              app-region rects to scroll viewports, so a scrolled-out row would
-              still claim its no-drag rect. */}
           {hasNavRows ? (
-            <SidebarNavScroll closeGestureRef={closeGestureRef} windowContent>
+            <SidebarNavScroll closeGestureRef={closeGestureRef}>
               <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={closeSidebar} />
             </SidebarNavScroll>
           ) : null}

@@ -6,6 +6,7 @@ import {
   useState,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
@@ -53,9 +54,11 @@ import { COMPOSER_PILL_CLEARANCE, composerPillStyles } from "./pill-styles";
 export function ComposerTrackBar({
   children,
   onHasVisiblePillsChange,
+  trackViewportRef,
 }: {
   children: ReactNode;
   onHasVisiblePillsChange?: (hasVisiblePills: boolean) => void;
+  trackViewportRef?: RefObject<View | null>;
 }): ReactElement {
   const scrollGesture = usePanelAwareHorizontalScrollGesture();
   const scrollBoundary = useHorizontalScrollBoundary();
@@ -98,7 +101,7 @@ export function ComposerTrackBar({
   }, [onHasVisiblePillsChange]);
   return (
     <View style={styles.bar} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
-      <View style={styles.trackViewport} pointerEvents="box-none">
+      <View ref={trackViewportRef} style={styles.trackViewport} pointerEvents="box-none">
         <GestureDetector gesture={scrollGesture}>
           <Animated.ScrollView
             testID="composer-track-scroll"

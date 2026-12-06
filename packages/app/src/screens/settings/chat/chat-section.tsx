@@ -8,7 +8,7 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "@/components/settings";
-import { SettingsTextArea } from "@/components/settings-textarea";
+import { FormTextInput } from "@/components/ui/form-field";
 import { Button } from "@/components/ui/button";
 import { isNative } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
@@ -134,11 +134,14 @@ export function ChatSection() {
               <Text style={settingsStyles.rowHint}>{t("sessionArchive.settings.commandHint")}</Text>
             </View>
             <View style={styles.commandInputFrame}>
-              <SettingsTextArea
+              <FormTextInput
+                multiline
+                numberOfLines={4}
+                appearance="flush"
                 key={archiveEditorRevision}
                 testID="settings-archive-command-input"
                 accessibilityLabel={t("sessionArchive.settings.commandLabel")}
-                value={archiveCommandDraft}
+                initialValue={archiveCommandDraft}
                 onChangeText={handleArchiveCommandChange}
                 placeholder={t("sessionArchive.settings.commandPlaceholder")}
                 style={styles.commandInput}

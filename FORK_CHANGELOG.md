@@ -2,6 +2,16 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.19.503 - 2026-12-06
+
+- **对话公式**：回复中的 LaTeX 公式默认渲染，表格单元格内的换行仍可显示和复制。
+- **最近工作区**：支持按最近使用顺序切换工作区。
+
+### 修复
+
+- 同步上游 0.19.2，修复桌面端切换标签页或排队发送时图片附件丢失的问题
+- 修复 Codex 和 OpenCode v2 在消息中间、带附件或运行中选择技能时未加载的问题
+
 ## 0.19.502 - 2026-12-04
 
 - **在线管理主机密码**：可以在设备设置中设置、更改或移除 daemon 密码，立即生效。

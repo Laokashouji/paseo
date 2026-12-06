@@ -235,7 +235,7 @@ async function mountSidebarNav(items: SidebarNavItem<"header">[]) {
     root.render(
       <QueryClientProvider client={queryClient}>
         <View style={TEST_ROOT_STYLE}>
-          <SidebarNavScroll windowContent>
+          <SidebarNavScroll>
             <SidebarNavRows style={TEST_NAV_GROUP_STYLE} onBeforeNavigate={onBeforeNavigate} />
           </SidebarNavScroll>
           <View style={TEST_WORKSPACES_STYLE}>

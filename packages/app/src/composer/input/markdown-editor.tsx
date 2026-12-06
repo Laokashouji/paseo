@@ -1,14 +1,6 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { forwardRef } from "react";
-import { withUnistyles } from "react-native-unistyles";
-import {
-  EditingTextInput,
-  type EditingTextInputHandle,
-  type EditingTextInputProps,
-} from "@/components/ui/text-input";
-
-const ThemedEditingTextInput = withUnistyles(EditingTextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundExtraMuted,
-}));
+import type { EditingTextInputHandle, EditingTextInputProps } from "@/components/ui/text-input";
 
 export interface ComposerMarkdownInputProps extends EditingTextInputProps {
   fullscreen?: boolean;
@@ -34,6 +26,6 @@ export const ComposerMarkdownInput = forwardRef<EditingTextInputHandle, Composer
     },
     ref,
   ) {
-    return <ThemedEditingTextInput {...props} ref={ref} />;
+    return <FormTextInput appearance="flush" placeholderTone="extraMuted" {...props} ref={ref} />;
   },
 );

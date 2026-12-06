@@ -2,7 +2,6 @@ import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject 
 import { ScrollView, type LayoutChangeEvent } from "react-native";
 import { type GestureType, ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
-import { WINDOW_CONTENT_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { SidebarNavResizeHandle } from "@/components/sidebar/sidebar-nav-resize-handle";
 import { useVisibleSidebarNavItems } from "@/components/sidebar/sidebar-nav-rows";
 import {
@@ -15,8 +14,6 @@ import { useSidebarNavLayoutStore } from "@/stores/sidebar-nav-layout-store";
 
 export interface SidebarNavScrollProps {
   closeGestureRef?: RefObject<GestureType | undefined>;
-  /** Web only: the viewport emits no window regions (see WINDOW_CONTENT_DATASET). */
-  windowContent?: boolean;
   children: ReactNode;
 }
 
@@ -25,11 +22,7 @@ export interface SidebarNavScrollProps {
  * with the draggable divider below it. The divider is a sibling because
  * Unistyles does not patch the gesture-handler ScrollView.
  */
-export function SidebarNavScroll({
-  closeGestureRef,
-  windowContent,
-  children,
-}: SidebarNavScrollProps) {
+export function SidebarNavScroll({ closeGestureRef, children }: SidebarNavScrollProps) {
   const visibleNavCount = useVisibleSidebarNavItems().length;
   const setMaxHeight = useSidebarNavLayoutStore((state) => state.setMaxHeight);
   const resetMaxHeight = useSidebarNavLayoutStore((state) => state.resetMaxHeight);
@@ -112,7 +105,6 @@ export function SidebarNavScroll({
         </GHScrollView>
       ) : (
         <ScrollView
-          dataSet={windowContent ? WINDOW_CONTENT_DATASET : undefined}
           onLayout={handleContainerLayout}
           style={scrollStyle}
           showsVerticalScrollIndicator={false}

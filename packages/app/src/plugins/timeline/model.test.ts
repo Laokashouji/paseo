@@ -31,6 +31,7 @@ function plugin(input: {
     composerStatusItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],

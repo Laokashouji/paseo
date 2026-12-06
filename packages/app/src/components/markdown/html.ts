@@ -4,6 +4,7 @@ import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { decodeString } from "micromark-util-decode-string";
 import type { Nodes } from "mdast";
+import { isOffsetInRanges, scanMarkdownMath, type MathRange } from "./math";
 
 /** Line break marker emitted inside GFM table cells so md4c keeps the row intact. */
 export const TABLE_CELL_LINE_BREAK = "\u2028";
@@ -73,10 +74,12 @@ export function normalizeMarkdownHtml(source: string): string {
     } else if ("children" in node) node.children.forEach(protectCode);
   }
   protectCode(tree);
+  const mathRanges = scanMarkdownMath(source);
+  const protectedRanges = mergeRanges(codeRanges, mathRanges);
   const cells = collectTableCells(tree, source);
   // A wrapper sharing the header line can hide the table until HTML normalization.
   // Keep offsets stable so conversion still reads the original cell and code spelling.
-  const masked = source.includes("|") ? maskTableWrappers(source, codeRanges, cells) : source;
+  const masked = source.includes("|") ? maskTableWrappers(source, protectedRanges, cells) : source;
   const tableCellRanges =
     masked === source
       ? cells
@@ -84,7 +87,7 @@ export function normalizeMarkdownHtml(source: string): string {
   const links: (string | undefined)[] = [];
   let previousTag: { name: string; end: number } | null = null;
   const convert = (raw: string, offset: number): string => {
-    if (findRange(codeRanges, offset)) return raw;
+    if (isOffsetInRanges(offset, protectedRanges)) return raw;
     if (raw.startsWith("<!--")) return "";
     const cell = findRange(tableCellRanges, offset);
     const summary = /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>$/i.exec(raw);
@@ -420,4 +423,20 @@ function maskTableWrappers(
     if (blanked.includes("\n")) lineHasPrefixText = false;
     return blanked;
   });
+}
+
+function mergeRanges(a: readonly MathRange[], b: readonly MathRange[]): MathRange[] {
+  if (a.length === 0 && b.length === 0) return [];
+  const sorted = [...a, ...b].sort((left, right) => left.start - right.start);
+  const merged: MathRange[] = [{ ...sorted[0] }];
+  for (let i = 1; i < sorted.length; i++) {
+    const current = sorted[i];
+    const last = merged[merged.length - 1];
+    if (current.start <= last.end) {
+      if (current.end > last.end) last.end = current.end;
+    } else {
+      merged.push({ ...current });
+    }
+  }
+  return merged;
 }

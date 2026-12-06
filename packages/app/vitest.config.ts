@@ -219,6 +219,15 @@ export default defineConfig({
       "@legendapp/list/react-native",
       "react-i18next",
       "i18next",
+      // Fork composer and sidebar suites import their surfaces after setting up the viewport.
+      "@codemirror/commands",
+      "@codemirror/state",
+      "@codemirror/view",
+      "@dnd-kit/core",
+      "@dnd-kit/sortable",
+      "@dnd-kit/utilities",
+      "zustand/react/shallow",
+      "zustand/traditional",
       "@marijn/find-cluster-break",
       "tiny-invariant",
       "react/jsx-dev-runtime",
@@ -227,6 +236,9 @@ export default defineConfig({
       // Loaded by the reanimated-web-style-helpers plugin, which the dependency scan does not see.
       "react-native-web/dist/exports/StyleSheet/compiler/createReactDOMStyle",
       "react-native-web/dist/exports/StyleSheet/preprocess",
+      // Dynamically imported by the excluded react-native-enriched-markdown package;
+      // pre-optimizing avoids mid-suite Vite re-optimization invalidating browser imports.
+      "katex",
     ],
     exclude: [
       "react-native-enriched-markdown",
