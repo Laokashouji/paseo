@@ -57,12 +57,14 @@ def:
 
     - title: "4. 桌面端 CodeMirror Markdown 输入框"
       description: |
-        在 Web / Electron 桌面端引入基于 CodeMirror 的 Markdown 实时语法预览输入框（兼容中文 IME 组合期），并增强自动补全、粘贴文本与草稿存储。
+        在 Web / Electron 桌面端引入基于 CodeMirror 的 Markdown 实时语法预览输入框（兼容中文 IME 组合期），按主题值缓存 CodeMirror 样式以消除重复渲染导致的 CSS 规则泄漏（含文件编辑器与查找占位栏），并增强自动补全、粘贴文本与草稿存储。
       globs:
         - "packages/app/src/composer/*.ts"
         - "packages/app/src/composer/*.tsx"
         - "packages/app/src/composer/attachments/**"
         - "packages/app/src/composer/input/**"
+        - "packages/app/src/file-panels/source/editor/**"
+        - "packages/app/src/file-panels/source/find/model.web.ts"
         - "packages/app/e2e/browser/plugin-agent-chat-focus.spec.ts"
         - "packages/app/src/components/ui/autocomplete.tsx"
         - "packages/app/src/components/ui/text-input/types.ts"

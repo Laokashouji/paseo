@@ -3,6 +3,8 @@ import {
   computeMarkdownBackspaceEdit,
   computeMarkdownListIndentEdit,
   computeMarkdownNewlineContinuation,
+  createComposerMarkdownTheme,
+  type ComposerMarkdownTheme,
 } from "./markdown-language.web";
 
 describe("computeMarkdownNewlineContinuation", () => {
@@ -168,5 +170,68 @@ describe("computeMarkdownListIndentEdit", () => {
     expect(computeMarkdownListIndentEdit("plain text")).toBeNull();
     expect(computeMarkdownListIndentEdit("### heading")).toBeNull();
     expect(computeMarkdownListIndentEdit("            - too deep")).toBeNull();
+  });
+});
+
+describe("createComposerMarkdownTheme", () => {
+  const baseTheme: ComposerMarkdownTheme = {
+    colorScheme: "dark",
+    foreground: "#e4e4e7",
+    foregroundMuted: "#a1a1aa",
+    foregroundExtraMuted: "#71717a",
+    accent: "#20744a",
+    accentBright: "#34d399",
+    accentForeground: "#ffffff",
+    border: "#27272a",
+    codeBackground: "#18181b",
+    selection: "rgba(52, 211, 153, 0.25)",
+    cursor: "#ffffff",
+    uiFont: "Inter, sans-serif",
+    monoFont: "JetBrains Mono, monospace",
+    contentFontSize: 14,
+    codeFontSize: 13,
+    syntax: {
+      keyword: "#c084fc",
+      comment: "#71717a",
+      string: "#86efac",
+      number: "#fbbf24",
+      literal: "#fb923c",
+      function: "#38bdf8",
+      definition: "#60a5fa",
+      class: "#f59e0b",
+      type: "#60a5fa",
+      tag: "#f87171",
+      attribute: "#fcd34d",
+      property: "#93c5fd",
+      variable: "#e4e4e7",
+      operator: "#f472b6",
+      punctuation: "#a1a1aa",
+      regexp: "#34d399",
+      escape: "#f472b6",
+      meta: "#71717a",
+      heading: "#e4e4e7",
+      link: "#34d399",
+      diffAddition: "#4ade80",
+      diffDeletion: "#f87171",
+    },
+  };
+
+  it("reuses the same extension reference for distinct theme objects with identical values", () => {
+    const first = createComposerMarkdownTheme({ ...baseTheme, syntax: { ...baseTheme.syntax } });
+    const second = createComposerMarkdownTheme({ ...baseTheme, syntax: { ...baseTheme.syntax } });
+
+    expect(second).toBe(first);
+  });
+
+  it("creates a distinct extension when theme colors or font sizes change", () => {
+    const base = createComposerMarkdownTheme(baseTheme);
+    const zoomed = createComposerMarkdownTheme({ ...baseTheme, contentFontSize: 16 });
+    const recolored = createComposerMarkdownTheme({
+      ...baseTheme,
+      syntax: { ...baseTheme.syntax, keyword: "#f43f5e" },
+    });
+
+    expect(zoomed).not.toBe(base);
+    expect(recolored).not.toBe(base);
   });
 });

@@ -6,7 +6,12 @@ import { getLanguageForFile } from "@getpaseo/highlight";
 import { getCM, vim } from "@replit/codemirror-vim";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import type { FileEditorModel } from "./model";
-import { editorBaseExtensions, editorTheme, type EditorVisualTheme } from "./extensions.web";
+import {
+  editorBaseExtensions,
+  editorTheme,
+  getEditorVisualThemeKey,
+  type EditorVisualTheme,
+} from "./extensions.web";
 
 interface FileEditorViewProps {
   model: FileEditorModel;
@@ -49,10 +54,15 @@ export function FileEditorView({
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const snapshot = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
+  const themeKey = getEditorVisualThemeKey(theme);
+  const latestThemeRef = useRef(theme);
+  latestThemeRef.current = theme;
+  const appliedRef = useRef<{ filename: string; themeKey: string } | null>(null);
   const initial = useRef({
     filename,
     model,
     theme,
+    themeKey,
     vimEnabled,
     content: snapshot.content,
     onReady,
@@ -92,11 +102,13 @@ export function FileEditorView({
       }),
     });
     viewRef.current = view;
+    appliedRef.current = { filename: values.filename, themeKey: values.themeKey };
     onCursorChangeRef.current({ line: 1, column: 1 });
     values.onReady();
     return () => {
       view.destroy();
       viewRef.current = null;
+      appliedRef.current = null;
     };
   }, [find]);
 
@@ -127,7 +139,11 @@ export function FileEditorView({
   }, [location.lineEnd, location.lineStart, navigationRevision]);
 
   useEffect(() => {
-    viewRef.current?.dispatch({
+    const view = viewRef.current;
+    const applied = appliedRef.current;
+    if (!view || !applied || applied.filename === filename) return;
+    applied.filename = filename;
+    view.dispatch({
       effects: [
         languageCompartment.reconfigure(getLanguageForFile(filename)?.extension ?? []),
         wrappingCompartment.reconfigure(wrappingForFile(filename)),
@@ -136,8 +152,14 @@ export function FileEditorView({
   }, [filename]);
 
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: themeCompartment.reconfigure(editorTheme(theme)) });
-  }, [theme]);
+    const view = viewRef.current;
+    const applied = appliedRef.current;
+    if (!view || !applied || applied.themeKey === themeKey) return;
+    applied.themeKey = themeKey;
+    view.dispatch({
+      effects: themeCompartment.reconfigure(editorTheme(latestThemeRef.current)),
+    });
+  }, [themeKey]);
 
   useEffect(() => {
     const view = viewRef.current;

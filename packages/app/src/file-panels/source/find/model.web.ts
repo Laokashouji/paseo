@@ -15,6 +15,9 @@ import {
 } from "@codemirror/search";
 
 const MATCH_STATUS_LIMIT = 10_000;
+const HIDDEN_FIND_PANEL_THEME = EditorView.theme({
+  ".cm-panel.paseo-file-find": { display: "none" },
+});
 
 /** Which corner of the editor the floating Find widget occupies. */
 export type FindPlacement = "top" | "bottom";
@@ -48,7 +51,7 @@ export class FileFindModel {
     // The widget floats over the editor as a sibling overlay, so this panel is an
     // inert placeholder that only reports whether Find is open. Hide the placeholder
     // itself, never the shared panel container — Go to line's dialog lives there too.
-    EditorView.theme({ ".cm-panel.paseo-file-find": { display: "none" } }),
+    HIDDEN_FIND_PANEL_THEME,
     // Reveal matches clear of the widget instead of underneath it.
     EditorView.scrollMargins.of((view) => {
       const clearance = this.clearance(view);

@@ -1,5 +1,5 @@
 import { syntaxHighlighting, syntaxTree } from "@codemirror/language";
-import type { ChangeDesc, Range, SelectionRange, Text } from "@codemirror/state";
+import type { ChangeDesc, Extension, Range, SelectionRange, Text } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -1328,14 +1328,47 @@ export function createComposerMarkdownLanguageExtension() {
   return getLanguageForFile("composer.md")?.extension ?? [];
 }
 
-export function createComposerMarkdownTheme(theme: ComposerMarkdownTheme) {
+// CodeMirror 的 style-mod 对新创建的 StyleModule 只追加不回收，按主题值缓存以避免重复渲染泄漏 CSS 规则。
+const composerMarkdownThemeCache = new Map<string, Extension>();
+
+export function getComposerMarkdownThemeKey(theme: ComposerMarkdownTheme): string {
+  const syntaxEntries = Object.keys(theme.syntax)
+    .sort()
+    .map((role) => `${role}:${theme.syntax[role as HighlightStyle]}`)
+    .join(",");
+  return [
+    theme.colorScheme,
+    theme.foreground,
+    theme.foregroundMuted,
+    theme.foregroundExtraMuted,
+    theme.accent,
+    theme.accentBright,
+    theme.accentForeground,
+    theme.border,
+    theme.codeBackground,
+    theme.selection,
+    theme.cursor,
+    theme.uiFont,
+    theme.monoFont,
+    String(theme.contentFontSize),
+    String(theme.codeFontSize),
+    syntaxEntries,
+  ].join("\0");
+}
+
+export function createComposerMarkdownTheme(theme: ComposerMarkdownTheme): Extension {
+  const key = getComposerMarkdownThemeKey(theme);
+  const cached = composerMarkdownThemeCache.get(key);
+  if (cached) {
+    return cached;
+  }
   const composerSyntaxColors: Record<HighlightStyle, string> = {
     ...theme.syntax,
     heading: theme.foreground,
     link: theme.accentBright,
     meta: theme.foregroundExtraMuted,
   };
-  return [
+  const extension: Extension = [
     EditorView.theme(
       {
         "&": {
@@ -1631,6 +1664,8 @@ export function createComposerMarkdownTheme(theme: ComposerMarkdownTheme) {
     ),
     syntaxHighlighting(createCodeMirrorHighlightStyle(composerSyntaxColors)),
   ];
+  composerMarkdownThemeCache.set(key, extension);
+  return extension;
 }
 
 export interface MarkdownLineEdit {

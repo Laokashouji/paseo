@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { FileHandle } from "../../file/handle";
 import { InMemoryFileSession } from "../../file/testing";
+import { editorTheme, type EditorVisualTheme } from "./extensions.web";
 import { FileEditorModel, getFileConflictCallout, type FileEditorClock } from "./model";
 
 class TestClock implements FileEditorClock {
@@ -248,5 +249,52 @@ describe("FileEditorModel", () => {
     await settle();
 
     expect(disk()).toBe("first\n");
+  });
+});
+
+describe("editorTheme", () => {
+  const baseVisualTheme: EditorVisualTheme = {
+    colorScheme: "dark",
+    background: "#000000",
+    foreground: "#e4e4e7",
+    cursor: "#ffffff",
+    foregroundMuted: "#a1a1aa",
+    border: "#27272a",
+    selection: "rgba(52, 211, 153, 0.25)",
+    monoFont: "JetBrains Mono, monospace",
+    codeFontSize: 13,
+    syntax: {
+      keyword: "#c084fc",
+      comment: "#71717a",
+      string: "#86efac",
+      number: "#fbbf24",
+      literal: "#fb923c",
+      function: "#38bdf8",
+      definition: "#60a5fa",
+      class: "#f59e0b",
+      type: "#60a5fa",
+      tag: "#f87171",
+      attribute: "#fcd34d",
+      property: "#93c5fd",
+      variable: "#e4e4e7",
+      operator: "#f472b6",
+      punctuation: "#a1a1aa",
+      regexp: "#34d399",
+      escape: "#f472b6",
+      meta: "#71717a",
+      heading: "#e4e4e7",
+      link: "#34d399",
+      diffAddition: "#4ade80",
+      diffDeletion: "#f87171",
+    },
+  };
+
+  test("reuses the same extension reference for identical visual theme values", () => {
+    const first = editorTheme({ ...baseVisualTheme, syntax: { ...baseVisualTheme.syntax } });
+    const second = editorTheme({ ...baseVisualTheme, syntax: { ...baseVisualTheme.syntax } });
+    const updated = editorTheme({ ...baseVisualTheme, codeFontSize: 15 });
+
+    expect(second).toBe(first);
+    expect(updated).not.toBe(first);
   });
 });

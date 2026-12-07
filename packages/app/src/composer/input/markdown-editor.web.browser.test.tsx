@@ -713,4 +713,69 @@ describe("ComposerMarkdownInput (web Live Preview)", () => {
       expect(line?.textContent).toBe("1.ok");
     });
   });
+
+  it("reuses CodeMirror StyleModules without growing style tags across re-renders, resizes, and remounts", () => {
+    const mounted = mountEditor({ minHeight: 40, maxHeight: 160 });
+    const { root, container, inputRef } = mounted;
+
+    const findCodeMirrorStyleTag = () =>
+      Array.from(document.querySelectorAll("style")).find((el) =>
+        (el.textContent ?? "").includes(".cm-focused"),
+      );
+
+    const styleTag = findCodeMirrorStyleTag();
+    expect(styleTag).toBeTruthy();
+
+    const initialRules = styleTag!.sheet?.cssRules.length ?? 0;
+    const initialLength = (styleTag!.textContent ?? "").length;
+
+    const textContentDescriptor = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+    let styleTextWrites = 0;
+    Object.defineProperty(styleTag!, "textContent", {
+      configurable: true,
+      get() {
+        return textContentDescriptor?.get?.call(this);
+      },
+      set(value) {
+        styleTextWrites += 1;
+        textContentDescriptor?.set?.call(this, value);
+      },
+    });
+
+    try {
+      // Re-render repeatedly with fresh prop objects and changing pixel heights (e.g. window resize).
+      const freshDataSets = Array.from({ length: 15 }, () => ({ composerInput: "" }));
+      for (let i = 0; i < freshDataSets.length; i++) {
+        act(() => {
+          root.render(
+            <ComposerMarkdownInput
+              ref={inputRef}
+              initialValue=""
+              dataSet={freshDataSets[i]}
+              accessibilityLabel="Message input"
+              testID="composer-markdown-input"
+              minHeight={40 + i}
+              maxHeight={160 + i * 10}
+            />,
+          );
+        });
+      }
+
+      const cmEditor = container.querySelector(".cm-editor") as HTMLElement | null;
+      expect(cmEditor).not.toBeNull();
+      expect(getComputedStyle(cmEditor!).minHeight).toBe("54px");
+      expect(getComputedStyle(cmEditor!).maxHeight).toBe("300px");
+      expect(styleTextWrites).toBe(0);
+      expect(styleTag!.sheet?.cssRules.length ?? 0).toBe(initialRules);
+      expect((styleTag!.textContent ?? "").length).toBe(initialLength);
+
+      // Mounting additional editors (as retained workspaces do) must not append new CSS rules.
+      const second = mountEditor({ minHeight: 48, maxHeight: 240 });
+      expect(second.container.querySelector(".cm-editor")).not.toBeNull();
+      expect(styleTag!.sheet?.cssRules.length ?? 0).toBe(initialRules);
+      expect((styleTag!.textContent ?? "").length).toBe(initialLength);
+    } finally {
+      delete (styleTag as unknown as Record<string, unknown>).textContent;
+    }
+  });
 });

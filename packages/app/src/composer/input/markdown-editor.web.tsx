@@ -21,6 +21,7 @@ import {
   composerMarkdownDecorations,
   createComposerMarkdownLanguageExtension,
   createComposerMarkdownTheme,
+  getComposerMarkdownThemeKey,
   handleMarkdownBackspace,
   indentMarkdownListItem,
   insertMarkdownNewline,
@@ -61,34 +62,71 @@ function hasRemoteAnnotation(transactions: readonly Transaction[]): boolean {
   return false;
 }
 
-function createLayoutTheme(options: {
-  fullscreen: boolean;
-  compact: boolean;
-  minHeight: number;
-  maxHeight: number;
-}) {
-  const { fullscreen, compact, minHeight, maxHeight } = options;
-  return EditorView.theme({
-    "&": fullscreen
-      ? {
-          height: "100%",
-          flex: "1 1 auto",
-          minHeight: "0",
-          display: "flex",
-          flexDirection: "column",
-        }
-      : {
-          minHeight: `${minHeight}px`,
-          maxHeight: `${maxHeight}px`,
-          display: "flex",
-          flexDirection: "column",
-        },
+type ComposerLayoutVariant = "fullscreen" | "compact" | "normal";
+
+// 高度由宿主 div 上的 CSS 变量传入，布局主题保持三个模块级单例，避免窗口缩放或重渲染时向 style-mod 追加新规则。
+const LAYOUT_THEMES: Record<ComposerLayoutVariant, ReturnType<typeof EditorView.theme>> = {
+  fullscreen: EditorView.theme({
+    "&": {
+      height: "100%",
+      flex: "1 1 auto",
+      minHeight: "0",
+      display: "flex",
+      flexDirection: "column",
+    },
     ".cm-scroller": {
       flex: "1 1 auto",
       minHeight: "0",
     },
-    ".cm-content": compact && !fullscreen ? { paddingRight: "36px" } : { paddingRight: "0" },
-  });
+    ".cm-content": {
+      paddingRight: "0",
+    },
+  }),
+  compact: EditorView.theme({
+    "&": {
+      minHeight: `var(--paseo-cm-min-height, ${DEFAULT_MIN_HEIGHT}px)`,
+      maxHeight: `var(--paseo-cm-max-height, ${DEFAULT_MAX_HEIGHT}px)`,
+      display: "flex",
+      flexDirection: "column",
+    },
+    ".cm-scroller": {
+      flex: "1 1 auto",
+      minHeight: "0",
+    },
+    ".cm-content": {
+      paddingRight: "36px",
+    },
+  }),
+  normal: EditorView.theme({
+    "&": {
+      minHeight: `var(--paseo-cm-min-height, ${DEFAULT_MIN_HEIGHT}px)`,
+      maxHeight: `var(--paseo-cm-max-height, ${DEFAULT_MAX_HEIGHT}px)`,
+      display: "flex",
+      flexDirection: "column",
+    },
+    ".cm-scroller": {
+      flex: "1 1 auto",
+      minHeight: "0",
+    },
+    ".cm-content": {
+      paddingRight: "0",
+    },
+  }),
+};
+
+function resolveLayoutVariant(options: {
+  fullscreen: boolean;
+  compact: boolean;
+}): ComposerLayoutVariant {
+  if (options.fullscreen) return "fullscreen";
+  return options.compact ? "compact" : "normal";
+}
+
+function serializeContentAttributesKey(attrs: Record<string, string>): string {
+  return Object.keys(attrs)
+    .sort()
+    .map((key) => `${key}=${attrs[key]}`)
+    .join("\0");
 }
 
 function buildContentAttributes(options: {
@@ -189,30 +227,41 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
       };
     }
 
-    const latestConfigRef = useRef({
-      editorTheme,
-      fullscreen,
-      compact,
-      minHeight,
-      maxHeight,
-      placeholder,
-      editable,
+    const editorThemeKey = getComposerMarkdownThemeKey(editorTheme);
+    const layoutVariant = resolveLayoutVariant({ fullscreen, compact });
+    const contentAttrs = buildContentAttributes({
       accessibilityLabel,
       testID,
       dataSet: dataSet as Record<string, string> | undefined,
+    });
+    const contentAttrsKey = serializeContentAttributesKey(contentAttrs);
+
+    const appliedCompartmentsRef = useRef<{
+      themeKey: string;
+      layoutVariant: ComposerLayoutVariant;
+      placeholder: string;
+      editable: boolean;
+      contentAttrsKey: string;
+    } | null>(null);
+
+    const latestConfigRef = useRef({
+      editorTheme,
+      editorThemeKey,
+      layoutVariant,
+      placeholder,
+      editable,
+      contentAttrs,
+      contentAttrsKey,
       autoFocus,
     });
     latestConfigRef.current = {
       editorTheme,
-      fullscreen,
-      compact,
-      minHeight,
-      maxHeight,
+      editorThemeKey,
+      layoutVariant,
       placeholder,
       editable,
-      accessibilityLabel,
-      testID,
-      dataSet: dataSet as Record<string, string> | undefined,
+      contentAttrs,
+      contentAttrsKey,
       autoFocus,
     };
 
@@ -244,12 +293,14 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
             previous.destroy();
             viewRef.current = null;
           }
+          appliedCompartmentsRef.current = null;
           return;
         }
         if (previous) {
           if (previous.dom.parentElement === host) return;
           previous.destroy();
           viewRef.current = null;
+          appliedCompartmentsRef.current = null;
         }
 
         const config = latestConfigRef.current;
@@ -318,14 +369,7 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
             createComposerMarkdownLanguageExtension(),
             composerMarkdownDecorations,
             compartments.theme.of(createComposerMarkdownTheme(config.editorTheme)),
-            compartments.layout.of(
-              createLayoutTheme({
-                fullscreen: config.fullscreen,
-                compact: config.compact,
-                minHeight: config.minHeight,
-                maxHeight: config.maxHeight,
-              }),
-            ),
+            compartments.layout.of(LAYOUT_THEMES[config.layoutVariant]),
             compartments.placeholder.of(
               config.placeholder ? cmPlaceholder(config.placeholder) : [],
             ),
@@ -333,15 +377,7 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
               EditorView.editable.of(config.editable),
               EditorState.readOnly.of(!config.editable),
             ]),
-            compartments.contentAttrs.of(
-              EditorView.contentAttributes.of(
-                buildContentAttributes({
-                  accessibilityLabel: config.accessibilityLabel,
-                  testID: config.testID,
-                  dataSet: config.dataSet,
-                }),
-              ),
-            ),
+            compartments.contentAttrs.of(EditorView.contentAttributes.of(config.contentAttrs)),
             keydownBridge,
             keymap.of([
               { key: "Enter", run: insertMarkdownNewline },
@@ -380,6 +416,13 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
 
         const view = new EditorView({ parent: host, state });
         viewRef.current = view;
+        appliedCompartmentsRef.current = {
+          themeKey: config.editorThemeKey,
+          layoutVariant: config.layoutVariant,
+          placeholder: config.placeholder,
+          editable: config.editable,
+          contentAttrsKey: config.contentAttrsKey,
+        };
         reportRenderedLines(view);
         if (config.autoFocus) {
           view.focus();
@@ -390,25 +433,33 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
 
     useEffect(() => {
       const view = viewRef.current;
-      if (!view) return;
+      const applied = appliedCompartmentsRef.current;
+      if (!view || !applied || applied.themeKey === editorThemeKey) return;
+      applied.themeKey = editorThemeKey;
       view.dispatch({
         effects: compartmentsRef.current!.theme.reconfigure(
-          createComposerMarkdownTheme(editorTheme),
+          createComposerMarkdownTheme(latestConfigRef.current.editorTheme),
         ),
       });
       reportRenderedLines(view);
-    }, [editorTheme, reportRenderedLines]);
+    }, [editorThemeKey, reportRenderedLines]);
 
     useEffect(() => {
-      viewRef.current?.dispatch({
-        effects: compartmentsRef.current!.layout.reconfigure(
-          createLayoutTheme({ fullscreen, compact, minHeight, maxHeight }),
-        ),
+      const view = viewRef.current;
+      const applied = appliedCompartmentsRef.current;
+      if (!view || !applied || applied.layoutVariant === layoutVariant) return;
+      applied.layoutVariant = layoutVariant;
+      view.dispatch({
+        effects: compartmentsRef.current!.layout.reconfigure(LAYOUT_THEMES[layoutVariant]),
       });
-    }, [fullscreen, compact, minHeight, maxHeight]);
+    }, [layoutVariant]);
 
     useEffect(() => {
-      viewRef.current?.dispatch({
+      const view = viewRef.current;
+      const applied = appliedCompartmentsRef.current;
+      if (!view || !applied || applied.placeholder === placeholder) return;
+      applied.placeholder = placeholder;
+      view.dispatch({
         effects: compartmentsRef.current!.placeholder.reconfigure(
           placeholder ? cmPlaceholder(placeholder) : [],
         ),
@@ -416,7 +467,11 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
     }, [placeholder]);
 
     useEffect(() => {
-      viewRef.current?.dispatch({
+      const view = viewRef.current;
+      const applied = appliedCompartmentsRef.current;
+      if (!view || !applied || applied.editable === editable) return;
+      applied.editable = editable;
+      view.dispatch({
         effects: compartmentsRef.current!.editable.reconfigure([
           EditorView.editable.of(editable),
           EditorState.readOnly.of(!editable),
@@ -425,18 +480,16 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
     }, [editable]);
 
     useEffect(() => {
-      viewRef.current?.dispatch({
+      const view = viewRef.current;
+      const applied = appliedCompartmentsRef.current;
+      if (!view || !applied || applied.contentAttrsKey === contentAttrsKey) return;
+      applied.contentAttrsKey = contentAttrsKey;
+      view.dispatch({
         effects: compartmentsRef.current!.contentAttrs.reconfigure(
-          EditorView.contentAttributes.of(
-            buildContentAttributes({
-              accessibilityLabel,
-              testID,
-              dataSet: dataSet as Record<string, string> | undefined,
-            }),
-          ),
+          EditorView.contentAttributes.of(latestConfigRef.current.contentAttrs),
         ),
       });
-    }, [accessibilityLabel, testID, dataSet]);
+    }, [contentAttrsKey]);
 
     useImperativeHandle(
       ref,
@@ -539,7 +592,7 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
       [editable],
     );
 
-    const hostStyle = useMemo<React.CSSProperties>(
+    const hostStyle = useMemo<React.CSSProperties & Record<string, string | number | undefined>>(
       () =>
         fullscreen
           ? {
@@ -556,6 +609,8 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
               width: "100%",
               minHeight: `${minHeight}px`,
               maxHeight: `${maxHeight}px`,
+              "--paseo-cm-min-height": `${minHeight}px`,
+              "--paseo-cm-max-height": `${maxHeight}px`,
               minWidth: 0,
               flexShrink: 1,
               display: "flex",

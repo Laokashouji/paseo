@@ -142,6 +142,13 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 
+function resolveSelectionPopoverEnabled(options: {
+  canQuote: boolean;
+  isActive: boolean;
+}): boolean {
+  return options.canQuote && options.isActive;
+}
+
 function resolveIdleRecapWrapperStyle(hasTurnFooter: boolean, hasPendingPermissions: boolean) {
   if (hasTurnFooter && hasPendingPermissions) {
     return stylesheet.idleRecapAfterFooterBeforePermissions;
@@ -1558,7 +1565,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         <StreamActionProviders activeSegmentStartSeq={activeSegmentStartSeq}>
           <AssistantSelectionCopySurface style={stylesheet.container}>
             <MessageSelectionPopoverSurface
-              enabled={canQuote}
+              enabled={resolveSelectionPopoverEnabled({ canQuote, isActive })}
               onCommentSelection={handleCommentSelection}
               onQuoteSelection={handleQuoteSelection}
               onSideQuestionSelection={

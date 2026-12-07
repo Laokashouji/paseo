@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MessageSelectionPopoverSurface } from "./selection-popover.web";
 
@@ -67,6 +67,7 @@ function mockRangeRect(rect: Partial<DOMRect>) {
 
 describe("MessageSelectionPopoverSurface (web)", () => {
   afterEach(() => {
+    cleanup();
     window.getSelection()?.removeAllRanges();
     vi.restoreAllMocks();
   });
@@ -235,6 +236,56 @@ describe("MessageSelectionPopoverSurface (web)", () => {
     });
     expect(onComment).not.toHaveBeenCalled();
     expect(onQuote).not.toHaveBeenCalled();
+    expect(queryByTestId("chat-selection-popover")).toBeNull();
+    rectSpy.mockRestore();
+  });
+
+  it("dismisses the popover and detaches global listeners when disabled for an inactive panel", async () => {
+    const rectSpy = mockRangeRect({ left: 220, top: 180, width: 120, height: 20 });
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    const onComment = vi.fn();
+    const onQuote = vi.fn();
+
+    const ui = (enabled: boolean) => (
+      <MessageSelectionPopoverSurface
+        enabled={enabled}
+        onCommentSelection={onComment}
+        onQuoteSelection={onQuote}
+      >
+        <div data-message-text="true" data-quote-role="assistant">
+          <p data-testid="inactive-para">Retained background workspace message</p>
+        </div>
+      </MessageSelectionPopoverSurface>
+    );
+
+    const { getByTestId, queryByTestId, rerender } = render(ui(true));
+
+    const textNode = getByTestId("inactive-para").firstChild!;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 18);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    await act(async () => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(queryByTestId("chat-selection-popover")).not.toBeNull();
+
+    // Switching away disables the surface; popover must clear and stop scheduling syncs on global events.
+    rerender(ui(false));
+    expect(queryByTestId("chat-selection-popover")).toBeNull();
+
+    rafSpy.mockClear();
+    await act(async () => {
+      document.dispatchEvent(new Event("selectionchange"));
+      window.dispatchEvent(new Event("scroll"));
+    });
+    expect(rafSpy).not.toHaveBeenCalled();
     expect(queryByTestId("chat-selection-popover")).toBeNull();
     rectSpy.mockRestore();
   });
