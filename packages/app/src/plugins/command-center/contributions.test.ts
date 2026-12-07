@@ -109,6 +109,7 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
     legacySidebarItems: [],
     workspaceRowBadgeItems: [],
     composerStatusItems: [],
+    composerActionItems: [],
     filePanels: [],
     composerItems: [],
     composerPillItems: [],

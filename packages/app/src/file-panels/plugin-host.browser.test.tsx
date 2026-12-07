@@ -117,6 +117,7 @@ function createPluginFilePanel(
     workspaceRowBadgeItems: [],
     filePanels: [contribution],
     composerStatusItems: [],
+    composerActionItems: [],
     composerItems: [],
     composerPillItems: [],
     newWorkspaceItems: [],

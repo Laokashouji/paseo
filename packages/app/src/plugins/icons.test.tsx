@@ -60,6 +60,7 @@ function makePlugin(serverId: string): InstalledPlugin {
     legacySidebarItems: [],
     workspaceRowBadgeItems: [],
     composerStatusItems: [],
+    composerActionItems: [],
     filePanels: [],
     composerItems: [],
     composerPillItems: [],

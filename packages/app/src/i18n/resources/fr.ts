@@ -2528,37 +2528,6 @@ export const fr: TranslationResources = {
       "Posez une question sur cette conversation sans l’ajouter à l’historique, en réutilisant le cache.",
     continueInBranch: "Continuer dans une branche",
   },
-  sessionArchive: {
-    tooltipIdle: "Demander à l’IA d’archiver cette conversation",
-    tooltipQueued: "Commande d’archivage en attente · cliquer pour annuler",
-    tooltipRunning: "Nettoyage d’archivage en cours…",
-    tooltipPendingArchive: "Nettoyage terminé, archivage à la fin de ce tour…",
-    cancelQueueTitle: "Annuler l’archivage en attente ?",
-    cancelQueueMessage: "La commande d’archivage ne sera plus envoyée à la fin de ce tour.",
-    cancelQueueConfirm: "Annuler l’attente",
-    toasts: {
-      sent: "Commande d’archivage envoyée",
-      queued: "Commande d’archivage mise en file pour la fin du tour",
-      canceled: "Archivage en attente annulé",
-      emptyCommand: "La commande d’archivage est vide. Configurez-la dans Paramètres → Chat.",
-      failed: "Impossible d’envoyer la commande d’archivage",
-    },
-    settings: {
-      sectionTitle: "Archivage de conversation",
-      autoArchiveLabel: "Archiver et fermer l’onglet automatiquement après nettoyage",
-      autoArchiveHint:
-        "Archive et ferme l’onglet à la fin du tour après l’appel de session_finish_archive.",
-      commandLabel: "Commande d’archivage",
-      commandHint:
-        "Envoyée directement à la conversation actuelle en cliquant sur le bouton d’archivage.",
-      commandPlaceholder: "Saisissez la commande ou consigne d’archivage…",
-      saveAction: "Enregistrer",
-      resetAction: "Réinitialiser",
-      emptyError: "La commande d’archivage ne peut pas être vide",
-      savedToast: "Commande d’archivage enregistrée",
-      resetToast: "Commande d’archivage par défaut restaurée",
-    },
-  },
   subagents: {
     parent: {
       backToParent: "Retour au parent",

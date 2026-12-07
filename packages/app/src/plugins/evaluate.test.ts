@@ -429,6 +429,41 @@ describe("evaluatePluginClientBundle", () => {
     ).toThrow("Composer pill item inbox is not a component");
   });
 
+  it("collects composer action items and rejects duplicate and malformed ones", () => {
+    const plugin = evaluatePluginClientBundle(
+      "example",
+      bundle(`
+        function Item() { return null; }
+        plugin.addComposerActionItem({ id: "archive", title: " Archive chat ", Component: Item });
+      `),
+    );
+    expect(plugin.composerActionItems.map(({ id, title }) => ({ id, title }))).toEqual([
+      { id: "archive", title: "Archive chat" },
+    ]);
+
+    const row = (fields: string) =>
+      bundle(`function Item() { return null; } plugin.addComposerActionItem({ ${fields} });`);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        bundle(`
+          function Item() { return null; }
+          plugin.addComposerActionItem({ id: "archive", title: "One", Component: Item });
+          plugin.addComposerActionItem({ id: "archive", title: "Two", Component: Item });
+        `),
+      ),
+    ).toThrow("Duplicate composer action item: archive");
+    expect(() =>
+      evaluatePluginClientBundle("example", row(`id: "archive", title: " ", Component: Item`)),
+    ).toThrow("Composer action item archive has no title");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        row(`id: "archive", title: "Archive", Component: "Item"`),
+      ),
+    ).toThrow("Composer action item archive is not a component");
+  });
+
   it("expands the addSurface and addSidebarItem aliases to a screen and a legacy header item", () => {
     const plugin = evaluatePluginClientBundle(
       "example",

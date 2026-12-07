@@ -201,6 +201,24 @@ export interface PluginComposerStatusItemContribution<Text extends PluginText = 
   Component: ComponentType<PluginComposerStatusItemProps>;
 }
 
+export interface PluginComposerActionItemProps extends PluginHostProps {
+  workspaceId: string | null;
+  agentId: string;
+  /** True when the conversation is already archived. */
+  archived: boolean;
+}
+
+/**
+ * One icon action button on the right side of the chat composer toolbar.
+ * Render `ComposerActionButton`, or nothing when the action does not apply to this agent.
+ */
+export interface PluginComposerActionItemContribution<Text extends PluginText = string> {
+  id: string;
+  /** Accessible fallback label and tooltip when the rendered button omits them. */
+  title: Text;
+  Component: ComponentType<PluginComposerActionItemProps>;
+}
+
 /**
  * A Lucide icon name, inline SVG markup, or a component. Components receive the surface's size
  * and color; buttons widen the props with their host and target context.
@@ -374,6 +392,9 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addComposerStatusItem(
     contribution: PluginComposerStatusItemContribution<PluginText>,
   ): PluginCleanup;
+  addComposerActionItem(
+    contribution: PluginComposerActionItemContribution<PluginText>,
+  ): PluginCleanup;
   /**
    * Registers a workspace-scoped panel.
    *
@@ -428,8 +449,6 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
    * `navigation.openWorkspace` when the user is somewhere else.
    */
   openPanel(id: string, options: PluginClientOpenPanelOptions): void;
-  /** Closes any open tabs or sheets for an agent in its workspace layout. Idempotent. */
-  closeAgentTab?(options: { agentId: string; workspaceId?: string | null }): void;
   /**
    * Subscribes to a plugin subscription on this client's host. Paseo re-subscribes after a
    * reconnect and releases what is left when the plugin stops.

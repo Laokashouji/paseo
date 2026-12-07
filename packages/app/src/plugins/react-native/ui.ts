@@ -14,6 +14,7 @@ export { SidebarRow, SidebarSeparator } from "@/plugins/sidebar-items/kit";
 export { ComposerPill } from "@/plugins/composer-pill-items/kit";
 export { WorkspaceRowBadge } from "@/plugins/workspace-row-badge-items/kit";
 export { ComposerStatusItem } from "@/plugins/composer-status-items/kit";
+export { ComposerActionButton } from "@/plugins/composer-action-items/kit";
 
 export { DocumentFrame } from "@/file-panels/document-frame";
 

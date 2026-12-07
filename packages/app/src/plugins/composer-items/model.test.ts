@@ -40,6 +40,7 @@ function installed(): InstalledPlugin {
     newWorkspaceItems: [],
     workspaceRowBadgeItems: [],
     composerStatusItems: [],
+    composerActionItems: [],
     workspacePanels: [],
     actions: [],
     keybindings: [],

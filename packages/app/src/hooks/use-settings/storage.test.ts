@@ -1216,28 +1216,6 @@ describe("font family CSS safety", () => {
   );
 });
 
-describe("session archive settings", () => {
-  it("defaults and persists archiveCommand and autoArchiveAfterCleanup", async () => {
-    const deps = makeDeps();
-    const queryClient = new QueryClient();
-    const initial = await loadAppSettingsFromStorage(deps);
-    expect(initial.archiveCommand).toBe(DEFAULT_CLIENT_SETTINGS.archiveCommand);
-    expect(initial.autoArchiveAfterCleanup).toBe(true);
-
-    await saveAppSettings({
-      queryClient,
-      deps,
-      updates: {
-        archiveCommand: "/archive-now",
-        autoArchiveAfterCleanup: false,
-      },
-    });
-    const saved = await loadAppSettingsFromStorage(deps);
-    expect(saved.archiveCommand).toBe("/archive-now");
-    expect(saved.autoArchiveAfterCleanup).toBe(false);
-  });
-});
-
 describe("notification preferences storage", () => {
   it("defaults notifications to DEFAULT_NOTIFICATION_PREFERENCES when storage is empty", async () => {
     const deps = makeDeps();

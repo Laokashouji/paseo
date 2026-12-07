@@ -44,6 +44,7 @@ import type {
   PluginWorkspaceRowBadgeItemContribution,
   PluginComposerStatusItemContribution,
   PluginComposerPillItemContribution,
+  PluginComposerActionItemContribution,
 } from "./types";
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
@@ -130,7 +131,6 @@ export type PluginClientRuntime = Pick<
   | "openSurface"
   | "composers"
   | "openPanel"
-  | "closeAgentTab"
   | "workspaceLayout"
   | "subscribe"
   | "addComposerPill"
@@ -179,6 +179,7 @@ export function runPluginClientBundle(
     legacySidebarItems: [],
     workspaceRowBadgeItems: [],
     composerStatusItems: [],
+    composerActionItems: [],
     filePanels: [],
     composerItems: [],
     composerPillItems: [],
@@ -203,6 +204,7 @@ export function runPluginClientBundle(
   };
   const workspaceRowItemIds = new Set<string>();
   const composerStatusItemIds = new Set<string>();
+  const composerActionItemIds = new Set<string>();
   const filePanelIds = new Set<string>();
   const composerItemIds = new Set<string>();
   const composerPillItemIds = new Set<string>();
@@ -500,6 +502,26 @@ export function runPluginClientBundle(
           Component: contribution.Component,
         },
         () => composerStatusItemIds.delete(itemId),
+      );
+    },
+    addComposerActionItem(contribution: PluginComposerActionItemContribution) {
+      const itemId = requireId(contribution.id, "composer action item id");
+      if (composerActionItemIds.has(itemId))
+        throw new Error(`Duplicate composer action item: ${itemId}`);
+      const title = normalizePluginText(contribution.title);
+      if (!title) throw new Error(`Composer action item ${itemId} has no title`);
+      if (!isComponentType(contribution.Component)) {
+        throw new Error(`Composer action item ${itemId} is not a component`);
+      }
+      composerActionItemIds.add(itemId);
+      return register(
+        collector.composerActionItems,
+        {
+          id: itemId,
+          title,
+          Component: contribution.Component,
+        },
+        () => composerActionItemIds.delete(itemId),
       );
     },
     // COMPAT(pluginSidebarAliases): added in v0.11.0, remove after 2027-03-29
@@ -823,14 +845,6 @@ export function runPluginClientBundle(
       if (stopped) throw new Error("Plugin has stopped");
       return trackButton(runtime.addHeaderButton(contribution));
     },
-    ...(runtime.closeAgentTab
-      ? {
-          closeAgentTab(options: { agentId: string; workspaceId?: string | null }) {
-            if (stopped) return;
-            runtime.closeAgentTab?.(options);
-          },
-        }
-      : {}),
   };
   const uiRuntime = { ...pluginUiRuntime, Shortcut: shortcutRuntime.Shortcut };
   const runtimeRequire = (name: string): unknown => {
@@ -916,6 +930,7 @@ export function runPluginClientBundle(
     legacySidebarItems: collector.legacySidebarItems,
     workspaceRowBadgeItems: collector.workspaceRowBadgeItems,
     composerStatusItems: collector.composerStatusItems,
+    composerActionItems: collector.composerActionItems,
     filePanels: collector.filePanels,
     composerItems: collector.composerItems,
     composerPillItems: collector.composerPillItems,

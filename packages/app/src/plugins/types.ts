@@ -23,6 +23,7 @@ import type {
   PluginSidebarItemContribution as SDKPluginSidebarItemContribution,
   PluginWorkspaceRowBadgeItemContribution as SDKPluginWorkspaceRowBadgeItemContribution,
   PluginComposerStatusItemContribution as SDKPluginComposerStatusItemContribution,
+  PluginComposerActionItemContribution as SDKPluginComposerActionItemContribution,
   PluginScreenContribution as SDKPluginScreenContribution,
   PluginSettingsScreenContribution as SDKPluginSettingsScreenContribution,
   PluginTimelineRendererContribution,
@@ -51,6 +52,7 @@ type PluginSidebarItemContribution = SDKPluginSidebarItemContribution<PluginText
 type PluginWorkspaceRowBadgeItemContribution =
   SDKPluginWorkspaceRowBadgeItemContribution<PluginText>;
 type PluginComposerStatusItemContribution = SDKPluginComposerStatusItemContribution<PluginText>;
+type PluginComposerActionItemContribution = SDKPluginComposerActionItemContribution<PluginText>;
 type PluginScreenContribution = SDKPluginScreenContribution<PluginText>;
 type PluginSettingsScreenContribution = SDKPluginSettingsScreenContribution<PluginText>;
 export type PluginWorkspacePanelContribution =
@@ -107,6 +109,7 @@ export interface EvaluatedPlugin {
   legacySidebarItems: PluginSidebarContribution[];
   workspaceRowBadgeItems: PluginWorkspaceRowBadgeItemContribution[];
   composerStatusItems: PluginComposerStatusItemContribution[];
+  composerActionItems: PluginComposerActionItemContribution[];
   filePanels: PluginFilePanelContribution[];
   composerItems: PluginComposerItemContribution[];
   composerPillItems: PluginComposerPillItemContribution[];
@@ -153,6 +156,7 @@ export type {
   PluginSidebarItemContribution,
   PluginWorkspaceRowBadgeItemContribution,
   PluginComposerStatusItemContribution,
+  PluginComposerActionItemContribution,
   PluginScreenContribution,
   PluginSettingsScreenContribution,
   PluginThemeContribution,

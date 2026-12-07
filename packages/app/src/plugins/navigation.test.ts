@@ -35,6 +35,7 @@ function createTestPlugin(screenIds: readonly string[]): InstalledPlugin {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerStatusItems: [],
+    composerActionItems: [],
     composerItems: [],
     composerPillItems: [],
     newWorkspaceItems: [],

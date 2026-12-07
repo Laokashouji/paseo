@@ -103,6 +103,7 @@ function makePlugin(
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerStatusItems: [],
+    composerActionItems: [],
     composerItems: [],
     composerPillItems,
     newWorkspaceItems: [],

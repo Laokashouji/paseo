@@ -232,6 +232,7 @@ export class PluginRegistry {
         legacySidebarItems: [],
         workspaceRowBadgeItems: [],
         composerStatusItems: [],
+        composerActionItems: [],
         filePanels: [],
         composerItems: [],
         composerPillItems: [],
