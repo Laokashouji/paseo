@@ -1,22 +1,20 @@
 import { useCallback, useMemo, type ComponentType, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import {
-  ArrowDown,
-  ArrowUp,
-  Clock,
-  Coins,
-  Database,
-  Diff,
-  Folder,
-  Gauge,
-  GitBranch,
-  GitPullRequest,
-  Layers,
-  Server,
-  Sparkles,
-  type LucideIcon,
-} from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import Clock from "lucide-react-native/icons/clock";
+import Coins from "lucide-react-native/icons/coins";
+import Database from "lucide-react-native/icons/database";
+import Diff from "lucide-react-native/icons/diff";
+import Folder from "lucide-react-native/icons/folder";
+import Gauge from "lucide-react-native/icons/gauge";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import Layers from "lucide-react-native/icons/layers";
+import Server from "lucide-react-native/icons/server";
+import Sparkles from "lucide-react-native/icons/sparkles";
+import type { LucideIcon } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   SettingsCard,

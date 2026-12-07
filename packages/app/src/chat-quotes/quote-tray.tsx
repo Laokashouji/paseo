@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
-import { MessageSquareQuote, Quote, X } from "lucide-react-native";
+import MessageSquareQuote from "lucide-react-native/icons/message-square-quote";
+import Quote from "lucide-react-native/icons/quote";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";

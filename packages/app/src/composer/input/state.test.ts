@@ -10,6 +10,7 @@ import {
   hasSendableComposerContent,
   type MessageInputEnterContext,
   resolveActiveSendBehavior,
+  resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
@@ -853,5 +854,14 @@ describe("runQueueMessage", () => {
       "> Comment 1 · Assistant\n> Selected text:\n> > Selected line\n>\n> Please adjust this",
       { activeTurnBehavior: "queue", messageId: expect.any(String), attachments: [] },
     );
+  });
+});
+
+describe("resolveComposerSubmitBehavior", () => {
+  it("sets submitBehavior to submit only on non-web desktop when Enter sends", () => {
+    expect(resolveComposerSubmitBehavior(true, "enter", false)).toBe("submit");
+    expect(resolveComposerSubmitBehavior(true, "enter", true)).toBeUndefined();
+    expect(resolveComposerSubmitBehavior(true, "mod-enter", false)).toBeUndefined();
+    expect(resolveComposerSubmitBehavior(false, "enter", false)).toBeUndefined();
   });
 });

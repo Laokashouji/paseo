@@ -2,6 +2,15 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.19.504 - 2026-12-07
+
+- **切换主题**：命令中心支持搜索和切换主题。
+- **插件快捷键**：插件可以注册快捷键，用户可以在设置中修改绑定。
+
+### 修复
+
+- 同步上游 0.19.3，修复两个 Agent 互相等待结束时被完成通知反复唤醒的问题
+
 ## 0.19.503 - 2026-12-06
 
 - **对话公式**：回复中的 LaTeX 公式默认渲染，表格单元格内的换行仍可显示和复制。

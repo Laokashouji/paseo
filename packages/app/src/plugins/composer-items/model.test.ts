@@ -41,6 +41,8 @@ function installed(): InstalledPlugin {
     workspaceRowBadgeItems: [],
     composerStatusItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [

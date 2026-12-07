@@ -35,8 +35,8 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: lookupZhCN }),
 }));
 
-vi.mock("lucide-react-native", () => ({
-  Archive: () => null,
+vi.mock("lucide-react-native/icons/archive", () => ({
+  default: () => null,
 }));
 
 function createSubscribeHandle() {

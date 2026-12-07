@@ -1,7 +1,8 @@
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import {
   afterEach,
   beforeAll,
@@ -165,7 +166,7 @@ beforeEach(() => {
   host = document.createElement("div");
   host.style.width = "960px";
   document.body.appendChild(host);
-  root = createRoot(host);
+  root = createRegistriesRoot(host);
 
   const store = useSessionStore.getState();
   store.initializeSession(SERVER_ID, null);

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
+import type { Root } from "react-dom/client";
 import { Text, View } from "react-native";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -230,7 +231,7 @@ async function mountSidebarNav(items: SidebarNavItem<"header">[]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const root = createRoot(container);
+  const root = createRegistriesRoot(container);
   act(() => {
     root.render(
       <QueryClientProvider client={queryClient}>

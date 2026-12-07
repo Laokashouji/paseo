@@ -1,16 +1,14 @@
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Image, ScrollView, Text, View } from "react-native";
-import {
-  ArrowDown,
-  ArrowUpRight,
-  CheckCircle2,
-  CircleDot,
-  CircleSlash,
-  FileText,
-  Folder,
-  Square,
-  XCircle,
-} from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
+import CheckCircle2 from "lucide-react-native/icons/circle-check";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import CircleSlash from "lucide-react-native/icons/circle-slash";
+import FileText from "lucide-react-native/icons/file-text";
+import Folder from "lucide-react-native/icons/folder";
+import Square from "lucide-react-native/icons/square";
+import XCircle from "lucide-react-native/icons/circle-x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { z } from "zod";

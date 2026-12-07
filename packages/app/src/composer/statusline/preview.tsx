@@ -3,15 +3,13 @@ import { ScrollView, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import Svg, { Circle } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  ArrowUp,
-  ChevronDown,
-  Clock,
-  Folder,
-  GitBranch,
-  Plus,
-  Sparkles,
-} from "lucide-react-native";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Clock from "lucide-react-native/icons/clock";
+import Folder from "lucide-react-native/icons/folder";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Plus from "lucide-react-native/icons/plus";
+import Sparkles from "lucide-react-native/icons/sparkles";
 import { DiffStat } from "@/components/diff-stat";
 import { CheckIndicator } from "@/components/sidebar/workspace-meta-row/check-indicator";
 import type { CheckSummary } from "@/components/sidebar/workspace-meta-row/check-summary";

@@ -8,7 +8,7 @@ import { useAgentDescriptor } from "@/agent-presentation";
 import { ToastProvider } from "@/contexts/toast-context";
 import { APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
 import { i18n } from "@/i18n/i18next";
-import { KeyboardActionDispatcherProvider } from "@/keyboard/keyboard-action-dispatcher-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { definePanel, registerPanel } from "@/panels/panel-registry";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
@@ -163,7 +163,7 @@ describe("WorkspaceDesktopTabsRow adaptive width and tooltip wrapping", () => {
         <QueryClientProvider client={queryClient}>
           <PortalProvider>
             <ToastProvider>
-              <KeyboardActionDispatcherProvider>
+              <CoreRegistriesProvider>
                 <NewTabLauncherProvider value={testLauncher}>
                   <WorkspaceTabMeasurementScope>
                     <WorkspaceDesktopTabsRow
@@ -189,7 +189,7 @@ describe("WorkspaceDesktopTabsRow adaptive width and tooltip wrapping", () => {
                     />
                   </WorkspaceTabMeasurementScope>
                 </NewTabLauncherProvider>
-              </KeyboardActionDispatcherProvider>
+              </CoreRegistriesProvider>
             </ToastProvider>
           </PortalProvider>
         </QueryClientProvider>,

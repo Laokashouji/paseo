@@ -1,6 +1,7 @@
 import { memo, useMemo, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
-import { Blocks, RefreshCw } from "lucide-react-native";
+import Blocks from "lucide-react-native/icons/blocks";
+import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {

@@ -1,5 +1,6 @@
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { within } from "@testing-library/dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +19,7 @@ beforeEach(async () => {
   container = document.createElement("div");
   container.style.width = "640px";
   document.body.appendChild(container);
-  root = createRoot(container);
+  root = createRegistriesRoot(container);
 });
 
 afterEach(() => {

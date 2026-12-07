@@ -1,5 +1,6 @@
 import type { AgentIdleRecapPayload } from "@getpaseo/protocol/messages";
-import { History, X } from "lucide-react-native";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import X from "lucide-react-native/icons/x";
 import React, { memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";

@@ -11,6 +11,7 @@ import {
   createViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
 } from "@/timeline/viewed-timeline-sync";
+import { loadThinkingCue } from "@/voice/thinking-cue";
 import { createVoiceRuntime } from "@/voice/voice-runtime";
 import { useVoiceRuntimeOptional } from "@/contexts/voice-context";
 import { SessionProvider } from "./session-context";
@@ -150,6 +151,7 @@ it("keeps capture active and resumes audio on the new socket only after voice mo
   };
   const runtime = createVoiceRuntime({
     engine,
+    loadThinkingCue,
     activateKeepAwake: async () => {},
     deactivateKeepAwake: async () => {},
     getServerInfo: () => ({

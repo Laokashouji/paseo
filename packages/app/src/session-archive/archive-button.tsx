@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";
-import { Archive } from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { toolbarSlot } from "@/components/ui/control-geometry";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";

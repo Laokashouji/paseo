@@ -1,6 +1,10 @@
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
-import { ArrowLeft, Check, CircleAlert, History, RefreshCw } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Check from "lucide-react-native/icons/check";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import { router } from "expo-router";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";

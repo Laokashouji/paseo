@@ -11,18 +11,16 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
-import {
-  ArrowUp,
-  Check,
-  ChevronDown,
-  Copy,
-  GitBranch,
-  Quote,
-  RotateCw,
-  Sparkles,
-  Trash2,
-  X,
-} from "lucide-react-native";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import Check from "lucide-react-native/icons/check";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Copy from "lucide-react-native/icons/copy";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Quote from "lucide-react-native/icons/quote";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Sparkles from "lucide-react-native/icons/sparkles";
+import Trash2 from "lucide-react-native/icons/trash";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { formatQuoteClock, stripMarkdownForQuotePreview } from "@/chat-quotes";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";

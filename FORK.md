@@ -133,6 +133,8 @@ gh pr create --base fork --head chore/sync-upstream-vX.Y.Z
 
 > 原 `scripts/fork/sync.sh`（`jj` + `mergiraf` rebase 脚本）保留供本地实验使用；自动化上游版本同步（`bumpPolicy: patch`，覆盖 minor 与 patch 稳定版）、AI 解冲突交接与全自动发版由仓库根目录 `.forksync.yaml` 接入通用框架 [`Laokashouji/forksync`](https://github.com/Laokashouji/forksync) 驱动，手动单步同步仍可使用 `merge-upstream-minor.sh`。
 
+自上游 0.19.3 起，Fork 组件按图标文件导入 Lucide 图标。应用测试通过上游 Vitest 配置从已安装的 Lucide 包生成图标替身，新增图标无需维护手写清单。
+
 ## 4. 发布 macOS Desktop 与自动更新
 
 ```bash

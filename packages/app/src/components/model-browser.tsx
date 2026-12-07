@@ -32,15 +32,13 @@ import {
 } from "@/components/ui/independent-scroll-boundary";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  AlertTriangle,
-  Check,
-  ChevronRight,
-  Pencil,
-  Plus,
-  Search,
-  Settings,
-} from "lucide-react-native";
+import AlertTriangle from "lucide-react-native/icons/triangle-alert";
+import Check from "lucide-react-native/icons/check";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Pencil from "lucide-react-native/icons/pencil";
+import Plus from "lucide-react-native/icons/plus";
+import Search from "lucide-react-native/icons/search";
+import Settings from "lucide-react-native/icons/settings";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,
@@ -60,9 +58,10 @@ import { useRevealActiveFlatListRow, useRevealActiveItem } from "@/components/ui
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProviderIcon } from "@/components/provider-icons";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import { usesDesktopPopoverSpacing } from "@/constants/presentation";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import {
   hasSoftwareKeyboard,
   useHardwareKeyboardPresent,
@@ -149,7 +148,7 @@ function ProviderSettingsAction({
 
 /**
  * An icon button that explains itself in a tooltip on desktop hover. Tooltips
- * never open on mobile, so native renders the shared gesture-aware pressable
+ * need a hovering pointer, so a touch screen renders the shared gesture-aware pressable
  * instead of a plain Pressable: inside the model list's independent scroll
  * viewport (Android, wide windows) the native scroll gesture cancels a plain
  * Pressable's touches and the button would never fire.
@@ -169,7 +168,8 @@ function IconActionButton({
     | ((state: PressableStateCallbackType & { hovered?: boolean }) => StyleProp<ViewStyle>);
   children: React.ReactNode;
 }) {
-  if (isNative) {
+  const { finePointer } = usePointerCapabilities();
+  if (!finePointer) {
     return (
       <ModelBrowserPressable
         onPress={onPress}
@@ -826,8 +826,8 @@ function ModelRowProfileAction({
   testID: string;
   children: React.ReactNode;
 }) {
-  const isCompact = useIsCompactFormFactor();
-  const visible = hovered || isNative || isCompact;
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const visible = hovered || revealsWithoutHover;
   const pressableStyle = useCallback(
     ({ hovered: buttonHovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.rowIconButton,

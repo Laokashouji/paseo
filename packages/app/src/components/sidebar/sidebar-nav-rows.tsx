@@ -1,12 +1,10 @@
 import { router, usePathname } from "expo-router";
-import {
-  CalendarClock,
-  ChevronRight,
-  History,
-  MoreHorizontal,
-  Plus,
-  Search,
-} from "lucide-react-native";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import Plus from "lucide-react-native/icons/plus";
+import Search from "lucide-react-native/icons/search";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import {
   memo,
   useCallback,
@@ -48,7 +46,7 @@ import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { MenuRoot, MenuSurface, useMenuContext } from "@/components/ui/menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { buildPluginSurfaceRoute } from "@/plugins/routes";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
