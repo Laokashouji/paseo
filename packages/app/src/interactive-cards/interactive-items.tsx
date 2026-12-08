@@ -24,6 +24,12 @@ import { Switch } from "@/components/ui/switch";
 import type { EditingTextInputHandle, EditingTextInputProps } from "@/components/ui/text-input";
 import { isWeb } from "@/constants/platform";
 import { baseColors, type Theme } from "@/styles/theme";
+import {
+  CardAnnotateButton,
+  CardHoverableRow,
+  formatCardAnnotationExcerpt,
+  type CardAnnotationContext,
+} from "./annotations";
 import { SparklineChart } from "./charts";
 import { CardBadgePill } from "./display-items";
 import { ThemedCardIcon, toneTintForTheme } from "./icons";
@@ -109,49 +115,18 @@ type CardLinkItem = z.infer<typeof CardLinkItemSchema>;
 type CardSegmentedItem = z.infer<typeof CardSegmentedItemSchema>;
 type CardFieldItem = z.infer<typeof CardFieldItemSchema>;
 
-export const CardRowView = memo(function CardRowView({
+const CardRowInner = memo(function CardRowInner({
   item,
-  disabled,
-  chosenActionId,
-  busyActionId,
-  onAction,
+  isChosen,
 }: {
   item: CardRowItem;
-  disabled: boolean;
-  chosenActionId?: string;
-  busyActionId?: string;
-  onAction: (action: CardAction) => void;
+  isChosen: boolean;
 }) {
-  const isChosen = Boolean(chosenActionId && item.action?.id === chosenActionId);
-  const isBusy = Boolean(busyActionId && item.action?.id === busyActionId);
-  const canPress = Boolean(item.action) && !disabled && !isBusy;
-
-  const handlePress = useCallback(() => {
-    if (item.action) onAction(item.action);
-  }, [item.action, onAction]);
-
   const titleStyle = useMemo(
     () => [styles.rowTitle, isChosen && styles.rowTitleChosen],
     [isChosen],
   );
-  const containerStyle = useMemo(
-    () => [
-      styles.rowContainer,
-      isChosen && styles.rowChosen,
-      !canPress && !isChosen && styles.rowDisabled,
-    ],
-    [canPress, isChosen],
-  );
-  const staticStyle = useMemo(
-    () => [styles.rowContainer, isChosen && styles.rowChosen],
-    [isChosen],
-  );
-  const a11yState = useMemo(
-    () => ({ selected: isChosen, disabled: !canPress }),
-    [canPress, isChosen],
-  );
-
-  const content = (
+  return (
     <View style={styles.rowInner}>
       {item.icon ? (
         <ThemedIconBadge
@@ -179,9 +154,148 @@ export const CardRowView = memo(function CardRowView({
       {!isChosen && item.action ? <ThemedChevron size={15} uniProps={extraMutedMapping} /> : null}
     </View>
   );
+});
+
+export const CardRowView = memo(function CardRowView({
+  item,
+  disabled,
+  chosenActionId,
+  busyActionId,
+  annotation,
+  itemScopeKey = "row",
+  onAction,
+}: {
+  item: CardRowItem;
+  disabled: boolean;
+  chosenActionId?: string;
+  busyActionId?: string;
+  annotation?: CardAnnotationContext | null;
+  itemScopeKey?: string;
+  onAction: (action: CardAction) => void;
+}) {
+  const isChosen = Boolean(chosenActionId && item.action?.id === chosenActionId);
+  const isBusy = Boolean(busyActionId && item.action?.id === busyActionId);
+  const canPress = Boolean(item.action) && !disabled && !isBusy;
+  const allowAnnotate = Boolean(annotation && (item.annotatable ?? !item.action));
+
+  const handlePress = useCallback(() => {
+    if (item.action) onAction(item.action);
+  }, [item.action, onAction]);
+
+  const containerStyle = useMemo(
+    () => [
+      styles.rowContainer,
+      isChosen && styles.rowChosen,
+      !canPress && !isChosen && styles.rowDisabled,
+    ],
+    [canPress, isChosen],
+  );
+  const pressWithAnnotateStyle = useMemo(
+    () => [
+      styles.rowPressableFlex,
+      isChosen && styles.rowChosen,
+      !canPress && !isChosen && styles.rowDisabled,
+    ],
+    [canPress, isChosen],
+  );
+  const staticStyle = useMemo(
+    () => [styles.rowContainer, isChosen && styles.rowChosen],
+    [isChosen],
+  );
+  const staticAnnotateStyle = useMemo(
+    () => [styles.rowContainer, isChosen && styles.rowChosen, styles.rowWithAnnotate],
+    [isChosen],
+  );
+  const a11yState = useMemo(
+    () => ({ selected: isChosen, disabled: !canPress }),
+    [canPress, isChosen],
+  );
+
+  const rowKeyToken = item.key ?? itemScopeKey;
+  const sourceItemId = annotation ? `${annotation.cardKey}:row:${rowKeyToken}` : "";
+  const annotationSummary = useMemo(() => {
+    if (!annotation) return "";
+    const parts = [item.title, item.subtitle, item.value].filter(Boolean);
+    return formatCardAnnotationExcerpt(annotation.cardTitle, parts.join(" — "));
+  }, [annotation, item.subtitle, item.title, item.value]);
+
+  const renderStaticAnnotateRow = useCallback(
+    (hovered: boolean) => (
+      <View style={staticAnnotateStyle}>
+        <View style={styles.rowContentFlex}>
+          <CardRowInner item={item} isChosen={isChosen} />
+        </View>
+        {annotation ? (
+          <CardAnnotateButton
+            draftKey={annotation.draftKey}
+            sourceItemId={sourceItemId}
+            excerpt={annotationSummary}
+            hovered={hovered}
+            testID={`interactive-card-annotate-row-${rowKeyToken}`}
+          />
+        ) : null}
+      </View>
+    ),
+    [annotation, annotationSummary, isChosen, item, rowKeyToken, sourceItemId, staticAnnotateStyle],
+  );
+
+  const renderActionAnnotateRow = useCallback(
+    (hovered: boolean) => (
+      <View style={styles.rowActionOuterWithAnnotate}>
+        <PressHighlight
+          onPress={handlePress}
+          disabled={!canPress}
+          accessibilityRole="button"
+          accessibilityLabel={item.title}
+          accessibilityState={a11yState}
+          testID={`interactive-card-row-${item.action!.id}`}
+          style={pressWithAnnotateStyle}
+          highlightStyle={styles.rowPressed}
+        >
+          <CardRowInner item={item} isChosen={isChosen} />
+        </PressHighlight>
+        {annotation ? (
+          <View style={styles.rowActionAnnotateWrap}>
+            <CardAnnotateButton
+              draftKey={annotation.draftKey}
+              sourceItemId={sourceItemId}
+              excerpt={annotationSummary}
+              hovered={hovered}
+              testID={`interactive-card-annotate-row-${rowKeyToken}`}
+            />
+          </View>
+        ) : null}
+      </View>
+    ),
+    [
+      a11yState,
+      annotation,
+      annotationSummary,
+      canPress,
+      handlePress,
+      isChosen,
+      item,
+      pressWithAnnotateStyle,
+      rowKeyToken,
+      sourceItemId,
+    ],
+  );
 
   if (!item.action) {
-    return <View style={staticStyle}>{content}</View>;
+    if (allowAnnotate && annotation) {
+      return <CardHoverableRow>{renderStaticAnnotateRow}</CardHoverableRow>;
+    }
+    return (
+      <View style={staticStyle}>
+        <CardRowInner item={item} isChosen={isChosen} />
+      </View>
+    );
+  }
+
+  if (allowAnnotate && annotation) {
+    // Keep the row PressHighlight and annotate button as siblings under a plain hover View
+    // to avoid nested Pressables fighting over hover state (docs/hover.md).
+    return <CardHoverableRow>{renderActionAnnotateRow}</CardHoverableRow>;
   }
 
   return (
@@ -195,7 +309,7 @@ export const CardRowView = memo(function CardRowView({
       style={containerStyle}
       highlightStyle={styles.rowPressed}
     >
-      {content}
+      <CardRowInner item={item} isChosen={isChosen} />
     </PressHighlight>
   );
 });
@@ -1060,6 +1174,29 @@ const styles = StyleSheet.create((theme) => ({
   rowContainer: {
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[3],
+  },
+  rowWithAnnotate: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  rowContentFlex: {
+    flex: 1,
+    minWidth: 0,
+  },
+  rowActionOuterWithAnnotate: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  rowPressableFlex: {
+    flex: 1,
+    minWidth: 0,
+    paddingLeft: theme.spacing[4],
+    paddingRight: theme.spacing[2],
+    paddingVertical: theme.spacing[3],
+  },
+  rowActionAnnotateWrap: {
+    paddingRight: theme.spacing[3],
   },
   rowChosen: {
     backgroundColor: theme.colors.surface2,

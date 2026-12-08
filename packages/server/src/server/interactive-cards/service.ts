@@ -13,12 +13,16 @@ import {
   validateInteractiveCardView,
   type AgentCardsUpdateEventPayload,
   type CardItem,
+  type CardItemSource,
   type CardReplyAction,
+  type CardSourceItemType,
+  type CardTableColumn,
   type InteractiveCardActionRecord,
   type InteractiveCardSubmitErrorCode,
   type InteractiveCardView,
   type InteractiveLiveCardRecord,
 } from "@getpaseo/protocol/interactive-cards";
+import { resolveCardSource, type ResolveCardSourceOutcome } from "./sources.js";
 import { InteractiveCardsStore } from "./store.js";
 
 const UPDATE_BROADCAST_COALESCE_MS = 1_000;
@@ -35,6 +39,7 @@ export interface InteractiveCardsServiceOptions {
   logger: Logger;
   deliverUserReply: (input: DeliverCardReplyInput) => Promise<void>;
   isAgentArchived?: (agentId: string) => boolean | Promise<boolean>;
+  getAgentCwd?: (agentId: string) => string | null | Promise<string | null>;
   updateBroadcastCoalesceMs?: number;
 }
 
@@ -299,6 +304,7 @@ export class InteractiveCardsService {
   private readonly logger: Logger;
   private readonly deliverUserReply: (input: DeliverCardReplyInput) => Promise<void>;
   private readonly isAgentArchived?: (agentId: string) => boolean | Promise<boolean>;
+  private readonly getAgentCwd?: (agentId: string) => string | null | Promise<string | null>;
   private readonly coalesceMs: number;
   private readonly listeners = new Set<UpdateListener>();
   private readonly pendingViewTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -310,6 +316,7 @@ export class InteractiveCardsService {
     this.logger = options.logger.child({ module: "interactive-cards" });
     this.deliverUserReply = options.deliverUserReply;
     this.isAgentArchived = options.isAgentArchived;
+    this.getAgentCwd = options.getAgentCwd;
     this.coalesceMs = options.updateBroadcastCoalesceMs ?? UPDATE_BROADCAST_COALESCE_MS;
   }
 
@@ -409,6 +416,24 @@ export class InteractiveCardsService {
       (a, b) => a.createdAt.localeCompare(b.createdAt) || a.cardKey.localeCompare(b.cardKey),
     );
     return { views, inlineBlockKeys, actions };
+  }
+
+  async resolveSource(input: {
+    agentId: string;
+    itemType: CardSourceItemType;
+    source: CardItemSource;
+    chartType?: "bar" | "line" | "pie" | "donut";
+    columns?: CardTableColumn[];
+  }): Promise<ResolveCardSourceOutcome> {
+    const agentCwd = this.getAgentCwd ? await this.getAgentCwd(input.agentId) : null;
+    return resolveCardSource({
+      agentId: input.agentId,
+      itemType: input.itemType,
+      source: input.source,
+      chartType: input.chartType,
+      columns: input.columns,
+      agentCwd,
+    });
   }
 
   async deleteAgent(agentId: string): Promise<void> {

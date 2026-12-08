@@ -65,7 +65,7 @@ function toWireTool(tool: PaseoToolDefinition): Tool {
 }
 
 const INTERACTIVE_CARDS_MCP_INSTRUCTIONS =
-  "When presenting multi-option decisions, structured comparisons/charts, multi-field forms, or status dashboards in Paseo, prefer rendering an interactive declarative card via view_show or a fenced paseo-view block alongside a concise text summary. Read the paseo-cards skill for the schema; choice/multichoice fields automatically render numbered one-per-row options with a built-in custom free-text option.";
+  'In Paseo foreground chats, prefer a fenced ```paseo-view card (or live `view_show` when updating across turns) over raw Markdown tables or pasted dumps when presenting structured comparisons, charts, review/plan checklists (users can annotate items directly into their reply), multi-field forms, or workspace code/diff/CSV/JSON/screenshot views (use `source: { kind: "file" | "git_diff", ... }` instead of retyping file content). Read the `paseo-cards` skill for the concise schema.';
 
 export async function createAgentMcpServer(options: AgentMcpServerOptions): Promise<McpServer> {
   const catalog = await createPaseoToolCatalog(options);

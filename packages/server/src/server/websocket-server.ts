@@ -2743,6 +2743,8 @@ export class VoiceAssistantWebSocketServer {
         fsEntryDuplicate: true,
         // COMPAT(interactiveCards): added in fork v0.17.515, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
         ...(this.interactiveCardsService ? { interactiveCards: true } : {}),
+        // COMPAT(interactiveCardSources): added in fork v0.20.502, remove gate after 2027-06-08 once fork daemon floor >= v0.20.502.
+        ...(this.interactiveCardsService ? { interactiveCardSources: true } : {}),
         // COMPAT(checkoutDiscardChanges): added in v0.3.0, remove gate after 2027-02-08.
         checkoutDiscardChanges: true,
         checkoutDiffAll: true,

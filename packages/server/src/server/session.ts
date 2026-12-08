@@ -3464,10 +3464,30 @@ export class Session {
     }
   }
 
+  private dispatchAgentCardsMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
+    if (msg.type === "agent.cards.list.request") {
+      return this.handleAgentCardsListRequest(msg, source);
+    }
+    if (
+      msg.type === "agent.cards.resolve_source.request" ||
+      msg.type === "agent.cards.submit.request"
+    ) {
+      return handleInteractiveCardsSessionMessage(this.interactiveCardsService, msg, (response) =>
+        this.emitForSource(response, source),
+      );
+    }
+    return undefined;
+  }
+
   private dispatchAgentTimelineMessage(
     msg: SessionInboundMessage,
     source?: object,
   ): Promise<void> | undefined {
+    const cardsHandled = this.dispatchAgentCardsMessage(msg, source);
+    if (cardsHandled) return cardsHandled;
     switch (msg.type) {
       case "fetch_agent_timeline_request":
         return this.handleFetchAgentTimelineRequest(msg, source);
@@ -3483,12 +3503,6 @@ export class Session {
         return this.handleAgentBackgroundWorkListRequest(msg);
       case "agent.background_work.stop.request":
         return this.handleAgentBackgroundWorkStopRequest(msg);
-      case "agent.cards.list.request":
-        return this.handleAgentCardsListRequest(msg, source);
-      case "agent.cards.submit.request":
-        return handleInteractiveCardsSessionMessage(this.interactiveCardsService, msg, (response) =>
-          this.emitForSource(response, source),
-        );
       case "agent.queue.sync.request":
         return this.handleAgentQueueSyncRequest(msg, source);
       case "agent.queue.withdraw.request":
