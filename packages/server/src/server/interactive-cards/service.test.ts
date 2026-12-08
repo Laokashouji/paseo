@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -547,6 +547,83 @@ describe("InteractiveCardsService & MCP tools", () => {
     expect(delivered[0]?.text).toContain("- Approach: Hybrid rollout");
     expect(delivered[0]?.text).toContain("- Environment: Prod (prod)");
     expect(delivered[0]?.text).toContain("- Checks: Lint, Load test");
+
+    service.dispose();
+  });
+
+  it("handles agent.cards.resolve_source.request via session RPC and rejects buttons-only view_show cards", async () => {
+    const home = await createTempHome();
+    const workspace = await createTempHome();
+    await writeFile(path.join(workspace, "sample.ts"), "const a = 1;\nconst b = 2;\n");
+
+    const service = new InteractiveCardsService({
+      paseoHome: home,
+      logger,
+      updateBroadcastCoalesceMs: 0,
+      deliverUserReply: async () => {},
+      getAgentCwd: () => workspace,
+    });
+
+    const outbound: SessionOutboundMessage[] = [];
+    await handleInteractiveCardsSessionMessage(
+      service,
+      {
+        type: "agent.cards.resolve_source.request",
+        requestId: "req-src-1",
+        agentId: "agent-src",
+        itemType: "code",
+        source: { kind: "file", path: "sample.ts", fromLine: 1, toLine: 2 },
+      },
+      (msg) => outbound.push(msg),
+    );
+    expect(outbound).toHaveLength(1);
+    const parsed = SessionOutboundMessageSchema.parse(outbound[0]);
+    expect(parsed.type).toBe("agent.cards.resolve_source.response");
+    if (parsed.type === "agent.cards.resolve_source.response") {
+      expect(parsed.payload.ok).toBe(true);
+      expect(parsed.payload.resolved).toEqual({
+        kind: "code",
+        code: "const a = 1;\nconst b = 2;",
+        language: "ts",
+        totalLines: 2,
+      });
+    }
+
+    const registered = new Map<string, PaseoToolDefinition["handler"]>();
+    registerInteractiveCardTools({
+      scope: "agent",
+      callerAgentId: "agent-src",
+      interactiveCardsService: service,
+      agentManager: {
+        getAgent: () => ({ id: "agent-src", background: false }) as never,
+      },
+      registerTool: (name, _config, handler) => {
+        registered.set(name, handler);
+      },
+    });
+    const showHandler = registered.get(INTERACTIVE_CARD_TOOL_NAMES.show);
+    expect(showHandler).toBeDefined();
+    const blocked = await showHandler!(
+      {
+        view: {
+          fallback: "Pick A or B",
+          sections: [
+            {
+              items: [
+                {
+                  type: "button",
+                  label: "Pick A",
+                  action: { kind: "reply", id: "pick_a", reply: "Pick A" },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {} as never,
+    );
+    expect(blocked.isError).toBe(true);
+    expect(blocked.content[0]?.text).toContain("cannot contain only buttons");
 
     service.dispose();
   });

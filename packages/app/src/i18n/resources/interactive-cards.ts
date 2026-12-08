@@ -22,6 +22,14 @@ const en = {
   updatedVersion: "Updated live card (v{{version}})",
   updatedGeneric: "Updated live card",
   readCard: "Checked live card state",
+  sourceLoading: "Loading workspace source…",
+  sourceUnsupported: "Update the host daemon to load workspace sources.",
+  sourceFailed: "Could not load workspace source.",
+  sourceTruncated: "Truncated",
+  sourceRefresh: "Refresh",
+  annotateItem: "Annotate item",
+  editAnnotation: "Edit annotation",
+  annotatedTag: "Annotated",
 } as const;
 
 const zhCN = {
@@ -48,6 +56,14 @@ const zhCN = {
   updatedVersion: "已更新卡片（v{{version}}）",
   updatedGeneric: "已更新卡片",
   readCard: "已读取卡片状态",
+  sourceLoading: "正在加载工作区数据源…",
+  sourceUnsupported: "请升级宿主 Daemon 以加载工作区数据源。",
+  sourceFailed: "工作区数据源加载失败。",
+  sourceTruncated: "已截断",
+  sourceRefresh: "刷新",
+  annotateItem: "批注此项",
+  editAnnotation: "编辑批注",
+  annotatedTag: "已批注",
 } as const;
 
 const ja = {
@@ -74,6 +90,14 @@ const ja = {
   updatedVersion: "カードを更新しました（v{{version}}）",
   updatedGeneric: "カードを更新しました",
   readCard: "カード状態を確認しました",
+  sourceLoading: "ワークスペースソースを読み込み中…",
+  sourceUnsupported: "ワークスペースソースを読み込むにはホスト Daemon を更新してください。",
+  sourceFailed: "ワークスペースソースを読み込めませんでした。",
+  sourceTruncated: "省略表示",
+  sourceRefresh: "再読み込み",
+  annotateItem: "項目に注釈を追加",
+  editAnnotation: "注釈を編集",
+  annotatedTag: "注釈済み",
 } as const;
 
 const ko = {
@@ -100,6 +124,14 @@ const ko = {
   updatedVersion: "카드 업데이트됨 (v{{version}})",
   updatedGeneric: "카드 업데이트됨",
   readCard: "카드 상태 확인됨",
+  sourceLoading: "워크스페이스 소스 불러오는 중…",
+  sourceUnsupported: "워크스페이스 소스를 불러오려면 호스트 Daemon을 업데이트하세요.",
+  sourceFailed: "워크스페이스 소스를 불러오지 못했습니다.",
+  sourceTruncated: "일부 생략됨",
+  sourceRefresh: "새로고침",
+  annotateItem: "항목 주석 추가",
+  editAnnotation: "주석 편집",
+  annotatedTag: "주석 있음",
 } as const;
 
 const es = {
@@ -126,6 +158,14 @@ const es = {
   updatedVersion: "Tarjeta actualizada (v{{version}})",
   updatedGeneric: "Tarjeta actualizada",
   readCard: "Estado de tarjeta consultado",
+  sourceLoading: "Cargando origen del espacio de trabajo…",
+  sourceUnsupported: "Actualiza el Daemon del host para cargar orígenes del espacio de trabajo.",
+  sourceFailed: "No se pudo cargar el origen del espacio de trabajo.",
+  sourceTruncated: "Truncado",
+  sourceRefresh: "Actualizar",
+  annotateItem: "Anotar elemento",
+  editAnnotation: "Editar anotación",
+  annotatedTag: "Anotado",
 } as const;
 
 const fr = {
@@ -152,6 +192,15 @@ const fr = {
   updatedVersion: "Carte mise à jour (version {{version}})",
   updatedGeneric: "Carte mise à jour",
   readCard: "État de la carte vérifié",
+  sourceLoading: "Chargement de la source…",
+  sourceUnsupported:
+    "Mettez à jour le Daemon hôte pour charger les sources de l'espace de travail.",
+  sourceFailed: "Impossible de charger la source.",
+  sourceTruncated: "Tronqué",
+  sourceRefresh: "Actualiser",
+  annotateItem: "Annoter cet élément",
+  editAnnotation: "Modifier l'annotation",
+  annotatedTag: "Annoté",
 } as const;
 
 const ptBR = {
@@ -178,6 +227,14 @@ const ptBR = {
   updatedVersion: "Cartão atualizado (v{{version}})",
   updatedGeneric: "Cartão atualizado",
   readCard: "Estado do cartão verificado",
+  sourceLoading: "Carregando origem do workspace…",
+  sourceUnsupported: "Atualize o Daemon do host para carregar origens do workspace.",
+  sourceFailed: "Não foi possível carregar a origem do workspace.",
+  sourceTruncated: "Truncado",
+  sourceRefresh: "Atualizar",
+  annotateItem: "Anotar item",
+  editAnnotation: "Editar anotação",
+  annotatedTag: "Anotado",
 } as const;
 
 const ru = {
@@ -205,6 +262,14 @@ const ru = {
   updatedVersion: "Карточка обновлена (v{{version}})",
   updatedGeneric: "Карточка обновлена",
   readCard: "Состояние карточки проверено",
+  sourceLoading: "Загрузка источника рабочего пространства…",
+  sourceUnsupported: "Обновите Daemon хоста для загрузки источников рабочего пространства.",
+  sourceFailed: "Не удалось загрузить источник.",
+  sourceTruncated: "Обрезано",
+  sourceRefresh: "Обновить",
+  annotateItem: "Комментировать пункт",
+  editAnnotation: "Редактировать комментарий",
+  annotatedTag: "Есть комментарий",
 } as const;
 
 const ar = {
@@ -231,6 +296,14 @@ const ar = {
   updatedVersion: "تم تحديث البطاقة (v{{version}})",
   updatedGeneric: "تم تحديث البطاقة",
   readCard: "تم فحص حالة البطاقة",
+  sourceLoading: "جارٍ تحميل مصدر مساحة العمل…",
+  sourceUnsupported: "حدّث Daemon المضيف لتحميل مصادر مساحة العمل.",
+  sourceFailed: "تعذّر تحميل مصدر مساحة العمل.",
+  sourceTruncated: "مقتطع",
+  sourceRefresh: "تحديث",
+  annotateItem: "إضافة ملاحظة",
+  editAnnotation: "تعديل الملاحظة",
+  annotatedTag: "مُعلَّق عليه",
 } as const;
 
 export const interactiveCardsI18n = {

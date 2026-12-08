@@ -194,11 +194,40 @@ export const CardChecklistEntrySchema = z.object({
 });
 export type CardChecklistEntry = z.infer<typeof CardChecklistEntrySchema>;
 
+export const CardFileSourceSchema = z.object({
+  kind: z.literal("file"),
+  path: z.string().min(1).max(600),
+  fromLine: z.number().int().min(1).max(100_000).optional(),
+  toLine: z.number().int().min(1).max(100_000).optional(),
+  format: z.enum(["text", "json", "csv", "jsonl", "image"]).optional(),
+  maxRows: z.number().int().min(1).max(INTERACTIVE_CARD_MAX_TABLE_ROWS).optional(),
+  categoryKey: z.string().min(1).max(80).optional(),
+  valueKeys: z.array(z.string().min(1).max(80)).max(INTERACTIVE_CARD_MAX_CHART_SERIES).optional(),
+});
+export type CardFileSource = z.infer<typeof CardFileSourceSchema>;
+
+export const CardGitDiffSourceSchema = z.object({
+  kind: z.literal("git_diff"),
+  ref: z.string().min(1).max(160).optional(),
+  path: z.string().min(1).max(600).optional(),
+});
+export type CardGitDiffSource = z.infer<typeof CardGitDiffSourceSchema>;
+
+export const CardItemSourceSchema = z.discriminatedUnion("kind", [
+  CardFileSourceSchema,
+  CardGitDiffSourceSchema,
+]);
+export type CardItemSource = z.infer<typeof CardItemSourceSchema>;
+
+export const CardSourceItemTypeSchema = z.enum(["code", "diff", "table", "chart", "image"]);
+export type CardSourceItemType = z.infer<typeof CardSourceItemTypeSchema>;
+
 export const CardChecklistItemSchema = z.object({
   type: z.literal("checklist"),
   key: z.string().max(80).optional(),
   variant: z.enum(["list", "steps"]).optional(),
   items: z.array(CardChecklistEntrySchema).min(1).max(INTERACTIVE_CARD_MAX_CHECKLIST_ITEMS),
+  annotatable: z.boolean().optional(),
 });
 
 export const CardTableColumnSchema = z.object({
@@ -224,9 +253,14 @@ export type CardTableCell = z.infer<typeof CardTableCellSchema>;
 export const CardTableItemSchema = z.object({
   type: z.literal("table"),
   key: z.string().max(80).optional(),
-  columns: z.array(CardTableColumnSchema).min(1).max(INTERACTIVE_CARD_MAX_TABLE_COLUMNS),
-  rows: z.array(z.record(z.string(), CardTableCellSchema)).max(INTERACTIVE_CARD_MAX_TABLE_ROWS),
+  columns: z.array(CardTableColumnSchema).min(1).max(INTERACTIVE_CARD_MAX_TABLE_COLUMNS).optional(),
+  rows: z
+    .array(z.record(z.string(), CardTableCellSchema))
+    .max(INTERACTIVE_CARD_MAX_TABLE_ROWS)
+    .optional(),
+  source: CardFileSourceSchema.optional(),
   caption: z.string().max(240).optional(),
+  annotatable: z.boolean().optional(),
 });
 
 export const CardChartSeriesSchema = z.object({
@@ -253,6 +287,7 @@ export const CardChartItemSchema = z.object({
   categories: z.array(z.string().max(60)).max(INTERACTIVE_CARD_MAX_CHART_POINTS).optional(),
   series: z.array(CardChartSeriesSchema).max(INTERACTIVE_CARD_MAX_CHART_SERIES).optional(),
   slices: z.array(CardChartSliceSchema).max(32).optional(),
+  source: CardFileSourceSchema.optional(),
   stacked: z.boolean().optional(),
   area: z.boolean().optional(),
   center: z
@@ -268,7 +303,8 @@ export const CardCodeItemSchema = z.object({
   key: z.string().max(80).optional(),
   title: z.string().max(160).optional(),
   language: z.string().max(40).optional(),
-  code: z.string().max(24_000),
+  code: z.string().max(24_000).optional(),
+  source: CardFileSourceSchema.optional(),
   maxLines: z.number().int().min(1).max(200).optional(),
 });
 
@@ -277,7 +313,8 @@ export const CardDiffItemSchema = z.object({
   key: z.string().max(80).optional(),
   title: z.string().max(160).optional(),
   filePath: z.string().max(400).optional(),
-  diff: z.string().max(32_000),
+  diff: z.string().max(32_000).optional(),
+  source: CardItemSourceSchema.optional(),
 });
 
 export const CardFileTreeNodeSchema = z.object({
@@ -299,7 +336,8 @@ export const CardFileTreeItemSchema = z.object({
 export const CardImageItemSchema = z.object({
   type: z.literal("image"),
   key: z.string().max(80).optional(),
-  src: z.string().min(1).max(2_000),
+  src: z.string().min(1).max(2_000).optional(),
+  source: CardFileSourceSchema.optional(),
   alt: z.string().max(200).optional(),
   caption: z.string().max(240).optional(),
   aspectRatio: z.number().finite().positive().max(10).optional(),
@@ -316,6 +354,7 @@ export const CardRowItemSchema = z.object({
   badge: CardBadgeSchema.optional(),
   sparkline: z.array(z.number().finite()).max(60).optional(),
   action: CardActionSchema.optional(),
+  annotatable: z.boolean().optional(),
 });
 
 export const CardButtonItemSchema = z.object({
@@ -565,6 +604,67 @@ export const AgentCardsUpdateEventSchema = z.object({
   payload: AgentCardsUpdateEventPayloadSchema,
 });
 export type AgentCardsUpdateEvent = z.infer<typeof AgentCardsUpdateEventSchema>;
+
+export const CardResolvedSourceDataSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("code"),
+    code: z.string().max(26_000),
+    language: z.string().max(40).optional(),
+    totalLines: z.number().int().min(0).optional(),
+  }),
+  z.object({
+    kind: z.literal("diff"),
+    diff: z.string().max(34_000),
+    filePath: z.string().max(400).optional(),
+  }),
+  z.object({
+    kind: z.literal("table"),
+    columns: z.array(CardTableColumnSchema).max(INTERACTIVE_CARD_MAX_TABLE_COLUMNS),
+    rows: z.array(z.record(z.string(), CardTableCellSchema)).max(INTERACTIVE_CARD_MAX_TABLE_ROWS),
+  }),
+  z.object({
+    kind: z.literal("chart"),
+    categories: z.array(z.string().max(60)).max(INTERACTIVE_CARD_MAX_CHART_POINTS).optional(),
+    series: z.array(CardChartSeriesSchema).max(INTERACTIVE_CARD_MAX_CHART_SERIES).optional(),
+    slices: z.array(CardChartSliceSchema).max(32).optional(),
+  }),
+  z.object({
+    kind: z.literal("image"),
+    dataUri: z.string().min(1),
+    mimeType: z.string().min(1).max(80),
+  }),
+]);
+export type CardResolvedSourceData = z.infer<typeof CardResolvedSourceDataSchema>;
+
+export const AgentCardsResolveSourceRequestSchema = z.object({
+  type: z.literal("agent.cards.resolve_source.request"),
+  requestId: z.string().min(1),
+  agentId: z.string().min(1),
+  itemType: CardSourceItemTypeSchema,
+  source: CardItemSourceSchema,
+  chartType: z.enum(["bar", "line", "pie", "donut"]).optional(),
+  columns: z.array(CardTableColumnSchema).max(INTERACTIVE_CARD_MAX_TABLE_COLUMNS).optional(),
+});
+export type AgentCardsResolveSourceRequest = z.infer<typeof AgentCardsResolveSourceRequestSchema>;
+
+export const AgentCardsResolveSourceResponsePayloadSchema = z.object({
+  requestId: z.string().min(1),
+  agentId: z.string().min(1),
+  ok: z.boolean(),
+  resolved: CardResolvedSourceDataSchema.optional(),
+  truncated: z.boolean().optional(),
+  sourceLabel: z.string().max(400).optional(),
+  error: z.string().nullable().optional(),
+});
+export type AgentCardsResolveSourceResponsePayload = z.infer<
+  typeof AgentCardsResolveSourceResponsePayloadSchema
+>;
+
+export const AgentCardsResolveSourceResponseSchema = z.object({
+  type: z.literal("agent.cards.resolve_source.response"),
+  payload: AgentCardsResolveSourceResponsePayloadSchema,
+});
+export type AgentCardsResolveSourceResponse = z.infer<typeof AgentCardsResolveSourceResponseSchema>;
 
 // ============================================================================
 // Shared Synchronous Pure-TS SHA-256 & Deterministic Card Key Helpers
@@ -1330,11 +1430,84 @@ function validateFieldSemantics(
   }
 }
 
+const SAFE_GIT_REF_RE =
+  /^[A-Za-z0-9._/@^~][A-Za-z0-9._/@^~-]*(?:\.\.\.?[A-Za-z0-9._/@^~][A-Za-z0-9._/@^~-]*)?$/;
+
+export function isSafeCardGitRef(ref: string): boolean {
+  const trimmed = ref.trim();
+  if (!trimmed || trimmed.startsWith("-") || /\s/.test(trimmed) || trimmed.includes("\0")) {
+    return false;
+  }
+  return SAFE_GIT_REF_RE.test(trimmed);
+}
+
+function validateFileSourceSemantics(
+  source: CardFileSource,
+  sourcePath: string,
+  errors: string[],
+): void {
+  const trimmed = source.path.trim();
+  if (!trimmed || trimmed.includes("\0")) {
+    errors.push(`${sourcePath}.path: must be a non-empty file path without null bytes`);
+  }
+  if (
+    source.fromLine !== undefined &&
+    source.toLine !== undefined &&
+    source.fromLine > source.toLine
+  ) {
+    errors.push(`${sourcePath}.fromLine: fromLine cannot be greater than toLine`);
+  }
+}
+
+function validateGitDiffSourceSemantics(
+  source: CardGitDiffSource,
+  sourcePath: string,
+  errors: string[],
+): void {
+  if (source.ref !== undefined && !isSafeCardGitRef(source.ref)) {
+    errors.push(`${sourcePath}.ref: invalid or unsafe git ref`);
+  }
+  if (source.path !== undefined) {
+    const trimmed = source.path.trim();
+    if (!trimmed || trimmed.includes("\0") || trimmed.startsWith(":")) {
+      errors.push(`${sourcePath}.path: invalid git diff path filter`);
+    }
+  }
+}
+
+function validateItemSourceSemantics(
+  source: CardItemSource,
+  sourcePath: string,
+  errors: string[],
+): void {
+  if (source.kind === "file") {
+    validateFileSourceSemantics(source, sourcePath, errors);
+  } else {
+    validateGitDiffSourceSemantics(source, sourcePath, errors);
+  }
+}
+
 function validateChartSemantics(
   item: Extract<CardItem, { type: "chart" }>,
   itemPath: string,
   errors: string[],
 ): void {
+  if (item.source) {
+    validateFileSourceSemantics(item.source, `${itemPath}.source`, errors);
+    if (
+      (item.chartType === "pie" || item.chartType === "donut") &&
+      (!item.slices || item.slices.length === 0)
+    ) {
+      return;
+    }
+    if (
+      item.chartType !== "pie" &&
+      item.chartType !== "donut" &&
+      (!item.series || item.series.length === 0)
+    ) {
+      return;
+    }
+  }
   if (item.chartType === "pie" || item.chartType === "donut") {
     if (!item.slices || item.slices.length === 0) {
       errors.push(`${itemPath}.slices: ${item.chartType} chart requires non-empty slices`);
@@ -1360,13 +1533,84 @@ function validateTableSemantics(
   itemPath: string,
   errors: string[],
 ): void {
-  const colKeys = new Set<string>();
-  for (const col of item.columns) {
-    if (colKeys.has(col.key)) {
-      errors.push(`${itemPath}.columns: duplicate column key "${col.key}"`);
+  if (item.source) {
+    validateFileSourceSemantics(item.source, `${itemPath}.source`, errors);
+  } else {
+    if (!item.columns || item.columns.length === 0) {
+      errors.push(`${itemPath}.columns: table requires columns or source`);
     }
-    colKeys.add(col.key);
+    if (!item.rows) {
+      errors.push(`${itemPath}.rows: table requires rows or source`);
+    }
   }
+  if (item.columns) {
+    const colKeys = new Set<string>();
+    for (const col of item.columns) {
+      if (colKeys.has(col.key)) {
+        errors.push(`${itemPath}.columns: duplicate column key "${col.key}"`);
+      }
+      colKeys.add(col.key);
+    }
+  }
+}
+
+function validateImageSemantics(
+  item: { src?: string; source?: CardFileSource },
+  itemPath: string,
+  errors: string[],
+): void {
+  if (item.src === undefined && !item.source) {
+    errors.push(`${itemPath}: image item requires either src or source`);
+  }
+  if (item.src !== undefined && !isAllowedCardImageSrc(item.src)) {
+    errors.push(
+      `${itemPath}.src: only https:// or safe workspace relative image paths are allowed`,
+    );
+  }
+  if (item.source) {
+    validateFileSourceSemantics(item.source, `${itemPath}.source`, errors);
+  }
+}
+
+function validateGridItemSemantics(
+  item: Extract<CardItem, { type: "grid" }>,
+  itemPath: string,
+  actionIds: Set<string>,
+  pageNames: Set<string>,
+  fieldNames: Set<string>,
+  errors: string[],
+): void {
+  item.items.forEach((child, cIdx) => {
+    const childPath = `${itemPath}.items[${cIdx}]`;
+    if (child.type === "image") {
+      validateImageSemantics(child, childPath, errors);
+    }
+    if (child.type === "row" && child.action) {
+      collectAction(child.action, `${childPath}.action`, actionIds, pageNames, fieldNames, errors);
+    }
+  });
+}
+
+function validateCodeItemSemantics(
+  item: Extract<CardItem, { type: "code" }>,
+  itemPath: string,
+  errors: string[],
+): void {
+  if (item.code === undefined && !item.source) {
+    errors.push(`${itemPath}: code item requires either code or source`);
+  }
+  if (item.source) validateFileSourceSemantics(item.source, `${itemPath}.source`, errors);
+}
+
+function validateDiffItemSemantics(
+  item: Extract<CardItem, { type: "diff" }>,
+  itemPath: string,
+  errors: string[],
+): void {
+  if (item.diff === undefined && !item.source) {
+    errors.push(`${itemPath}: diff item requires either diff or source`);
+  }
+  if (item.source) validateItemSourceSemantics(item.source, `${itemPath}.source`, errors);
 }
 
 function validateSingleCardItem(
@@ -1395,29 +1639,17 @@ function validateSingleCardItem(
         );
       }
       return;
+    case "code":
+      validateCodeItemSemantics(item, itemPath, errors);
+      return;
+    case "diff":
+      validateDiffItemSemantics(item, itemPath, errors);
+      return;
     case "image":
-      if (!isAllowedCardImageSrc(item.src)) {
-        errors.push(
-          `${itemPath}.src: only https:// or safe workspace relative image paths are allowed`,
-        );
-      }
+      validateImageSemantics(item, itemPath, errors);
       return;
     case "grid":
-      item.items.forEach((child, cIdx) => {
-        if (child.type === "image" && !isAllowedCardImageSrc(child.src)) {
-          errors.push(`${itemPath}.items[${cIdx}].src: disallowed image src`);
-        }
-        if (child.type === "row" && child.action) {
-          collectAction(
-            child.action,
-            `${itemPath}.items[${cIdx}].action`,
-            actionIds,
-            pageNames,
-            fieldNames,
-            errors,
-          );
-        }
-      });
+      validateGridItemSemantics(item, itemPath, actionIds, pageNames, fieldNames, errors);
       return;
     case "carousel":
       item.items.forEach((entry, cIdx) => {
@@ -1448,6 +1680,26 @@ function validateSingleCardItem(
     default:
       return;
   }
+}
+
+/**
+ * Returns true when a live card contains only action buttons (plus optional dividers) and no
+ * explanatory content or form/data items. Used by `view_show` so agents put context inside the card.
+ */
+export function isActionsOnlyCardView(view: InteractiveCardView): boolean {
+  let hasButton = false;
+  for (const section of view.sections) {
+    if (section.title || section.subtitle) return false;
+    for (const item of section.items) {
+      if (item.type === "divider") continue;
+      if (item.type === "button") {
+        hasButton = true;
+        continue;
+      }
+      return false;
+    }
+  }
+  return hasButton;
 }
 
 function validatePageSections(

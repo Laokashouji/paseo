@@ -27,9 +27,11 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import type { Theme } from "@/styles/theme";
+import { buildCardAnnotationContext, type CardAnnotationContext } from "./annotations";
 import { InteractiveCardContext, useCardMarkdownRenderer, useInteractiveCardHost } from "./context";
 import {
   CardCarouselView,
+  CardChartWithSource,
   CardChecklistView,
   CardCodeView,
   CardDiffView,
@@ -45,7 +47,6 @@ import {
   CardStatGridView,
   CardTableView,
   CardTextView,
-  InteractiveCardChart,
 } from "./display-items";
 import {
   CardButtonGroupView,
@@ -208,6 +209,8 @@ function renderDisplayItem(
     nestedHostValue: ReturnType<typeof useInteractiveCardHost>;
     effectiveRenderMarkdown: (content: string) => ReactNode;
     chartOtherLabel: string;
+    annotation: CardAnnotationContext | null;
+    itemScopeKey: string;
     onOpenFilePath?: (filePath: string) => void;
     onAction: (action: CardAction, overrides?: Record<string, string>) => void;
   },
@@ -234,13 +237,21 @@ function renderDisplayItem(
     case "progress":
       return <CardProgressView item={item} />;
     case "checklist":
-      return <CardChecklistView item={item} />;
+      return (
+        <CardChecklistView
+          item={item}
+          annotation={ctx.annotation}
+          itemScopeKey={ctx.itemScopeKey}
+        />
+      );
     case "table":
-      return <CardTableView item={item} />;
+      return (
+        <CardTableView item={item} annotation={ctx.annotation} itemScopeKey={ctx.itemScopeKey} />
+      );
     case "chart":
-      return <InteractiveCardChart item={item} otherLabel={ctx.chartOtherLabel} />;
+      return <CardChartWithSource item={item} otherLabel={ctx.chartOtherLabel} />;
     case "code":
-      return <CardCodeView item={item} />;
+      return <CardCodeView item={item} onOpenFilePath={ctx.onOpenFilePath} />;
     case "diff":
       return <CardDiffView item={item} />;
     case "file_tree":
@@ -261,6 +272,8 @@ const CardItemDispatcher = memo(function CardItemDispatcher({
   serverId,
   agentId,
   cardKey,
+  itemScopeKey,
+  annotation,
   actionsDisabled,
   fieldsLocked,
   chosenActionId,
@@ -278,6 +291,8 @@ const CardItemDispatcher = memo(function CardItemDispatcher({
   serverId: string;
   agentId: string;
   cardKey: string;
+  itemScopeKey: string;
+  annotation: CardAnnotationContext | null;
   actionsDisabled: boolean;
   fieldsLocked: boolean;
   chosenActionId?: string;
@@ -292,12 +307,14 @@ const CardItemDispatcher = memo(function CardItemDispatcher({
   onAction: (action: CardAction, overrides?: Record<string, string>) => void;
 }) {
   const renderGridChild = useCallback(
-    (child: Extract<CardItem, { type: "grid" }>["items"][number]) => (
+    (child: Extract<CardItem, { type: "grid" }>["items"][number], childIdx: number) => (
       <CardItemDispatcher
         item={child}
         serverId={serverId}
         agentId={agentId}
         cardKey={cardKey}
+        itemScopeKey={`${itemScopeKey}:g${childIdx}`}
+        annotation={annotation}
         actionsDisabled={actionsDisabled}
         fieldsLocked={fieldsLocked}
         chosenActionId={chosenActionId}
@@ -315,6 +332,7 @@ const CardItemDispatcher = memo(function CardItemDispatcher({
     [
       actionsDisabled,
       agentId,
+      annotation,
       busyActionId,
       cardKey,
       chartOtherLabel,
@@ -323,6 +341,7 @@ const CardItemDispatcher = memo(function CardItemDispatcher({
       effectiveValues,
       fieldErrors,
       fieldsLocked,
+      itemScopeKey,
       nestedHostValue,
       onAction,
       onOpenFilePath,
@@ -338,6 +357,8 @@ const CardItemDispatcher = memo(function CardItemDispatcher({
     nestedHostValue,
     effectiveRenderMarkdown,
     chartOtherLabel,
+    annotation,
+    itemScopeKey,
     onOpenFilePath,
     onAction,
   });
@@ -353,6 +374,8 @@ const CardItemDispatcher = memo(function CardItemDispatcher({
         disabled={actionsDisabled && item.action?.kind === "reply"}
         chosenActionId={chosenActionId}
         busyActionId={busyActionId}
+        annotation={annotation}
+        itemScopeKey={itemScopeKey}
         onAction={onAction}
       />
     );
@@ -407,10 +430,12 @@ function resolveGroupWrapperStyle(needsRowHairline: boolean, isGridRow: boolean)
 
 const CardSectionBlock = memo(function CardSectionBlock({
   section,
+  sectionScope,
   hasTopSeparator,
   serverId,
   agentId,
   cardKey,
+  annotation,
   actionsDisabled,
   fieldsLocked,
   chosenActionId,
@@ -425,10 +450,12 @@ const CardSectionBlock = memo(function CardSectionBlock({
   onAction,
 }: {
   section: CardSection;
+  sectionScope: string;
   hasTopSeparator: boolean;
   serverId: string;
   agentId: string;
   cardKey: string;
+  annotation: CardAnnotationContext | null;
   actionsDisabled: boolean;
   fieldsLocked: boolean;
   chosenActionId?: string;
@@ -484,6 +511,8 @@ const CardSectionBlock = memo(function CardSectionBlock({
                   serverId={serverId}
                   agentId={agentId}
                   cardKey={cardKey}
+                  itemScopeKey={`${sectionScope}:${grp.key}`}
+                  annotation={annotation}
                   actionsDisabled={actionsDisabled}
                   fieldsLocked={fieldsLocked}
                   chosenActionId={chosenActionId}
@@ -1063,6 +1092,17 @@ export const InteractiveCardShell = memo(function InteractiveCardShell({
   });
 
   const nestedHostValue = useMemo(() => (host ? { ...host, insideCard: true } : null), [host]);
+  const annotationContext = useMemo(
+    () =>
+      buildCardAnnotationContext({
+        serverId,
+        agentId,
+        cardKey,
+        cardTitle: activeTitle,
+        interactive: Boolean(host?.interactive),
+      }),
+    [activeTitle, agentId, cardKey, host?.interactive, serverId],
+  );
   const chartOtherLabel = t("interactiveCards.chartOther");
 
   return (
@@ -1081,28 +1121,33 @@ export const InteractiveCardShell = memo(function InteractiveCardShell({
           hostSupported={hostSupported}
         />
 
-        {activeSections.map((section, sIdx) => (
-          <CardSectionBlock
-            key={section.id ?? `${section.title ?? "sec"}:${sIdx}`}
-            section={section}
-            hasTopSeparator={sIdx > 0}
-            serverId={serverId}
-            agentId={agentId}
-            cardKey={cardKey}
-            actionsDisabled={locked}
-            fieldsLocked={locked}
-            chosenActionId={chosenActionId}
-            busyActionId={busyActionId}
-            effectiveValues={effectiveValues}
-            fieldErrors={draft?.fieldErrors}
-            nestedHostValue={nestedHostValue}
-            effectiveRenderMarkdown={effectiveRenderMarkdown}
-            chartOtherLabel={chartOtherLabel}
-            onOpenFilePath={host?.onOpenFilePath}
-            onOpenUrl={handlers.handleOpenUrl}
-            onAction={handlers.handleAction}
-          />
-        ))}
+        {activeSections.map((section, sIdx) => {
+          const sectionScope = section.id ?? String(sIdx);
+          return (
+            <CardSectionBlock
+              key={section.id ?? `${section.title ?? "sec"}:${sIdx}`}
+              section={section}
+              sectionScope={sectionScope}
+              hasTopSeparator={sIdx > 0}
+              serverId={serverId}
+              agentId={agentId}
+              cardKey={cardKey}
+              annotation={annotationContext}
+              actionsDisabled={locked}
+              fieldsLocked={locked}
+              chosenActionId={chosenActionId}
+              busyActionId={busyActionId}
+              effectiveValues={effectiveValues}
+              fieldErrors={draft?.fieldErrors}
+              nestedHostValue={nestedHostValue}
+              effectiveRenderMarkdown={effectiveRenderMarkdown}
+              chartOtherLabel={chartOtherLabel}
+              onOpenFilePath={host?.onOpenFilePath}
+              onOpenUrl={handlers.handleOpenUrl}
+              onAction={handlers.handleAction}
+            />
+          );
+        })}
 
         {inlineError ? (
           <View style={styles.errorRow}>

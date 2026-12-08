@@ -2,6 +2,8 @@ import { z } from "zod";
 import {
   INTERACTIVE_CARD_ERROR_PREFIXES,
   INTERACTIVE_CARD_TOOL_NAMES,
+  isActionsOnlyCardView,
+  validateInteractiveCardView,
   type InteractiveCardToolKind,
 } from "@getpaseo/protocol/interactive-cards";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
@@ -36,7 +38,7 @@ const ViewObjectInputSchema = z.record(z.string(), z.unknown());
 
 const ViewShowInputShape = {
   view: ViewObjectInputSchema.describe(
-    "Declarative View JSON object with required plain-text `fallback`, `sections` (array of items such as row, field, button, segmented, table, chart, metric, stat_grid, progress, checklist, code, diff, file_tree, image, grid, carousel, text, markdown, divider, empty, loading), and optional named `pages` for drill-down. Never include secret/password fields or raw html.",
+    'Declarative View JSON: { "version": 1, "title": "...", "fallback": "plain text summary", "sections": [{ "items": [...] }] }. Items: chart, table, checklist (steps), stat_grid, metric, progress, code, diff, image, file_tree, row, field (choice/multichoice/toggle/text/number/date), segmented, button, text, markdown, divider. For workspace files/diffs/CSV/JSON/screenshots, pass `source: { kind: "file", path, fromLine?, toLine? }` or `source: { kind: "git_diff", ref?, path? }` instead of copying file contents. Checklist/table/row items support inline user annotations (`annotatable`). Never collect secrets or embed raw HTML.',
   ),
 };
 
@@ -85,10 +87,22 @@ export function registerInteractiveCardTools(options: RegisterInteractiveCardToo
       {
         title: "Show interactive live card",
         description:
-          "Create a persistent interactive live card in this conversation. Supports declarative sections (row choices, forms with toggle/choice/multichoice/text/multiline/number/date/time/datetime fields, buttons, tables, SVG charts, metrics, progress, checklists, code/diff/file_tree, and named drill-down pages). Keep key conclusions in normal reply text too, always provide a plain-text `fallback`, and never collect passwords or secrets. Do not use cards to replace blocking tool permission approvals or AskUserQuestion. Returns { id, version }.",
+          'Create a persistent live card that can update in place (`view_update`). For one-shot charts, tables, plans, or code/diff/image views, an inline ```paseo-view fence in your reply is usually simpler. Always include substantive context inside the card (not buttons alone) plus a plain-text `fallback`, and keep key conclusions in normal reply text. Minimal example: `{"version":1,"title":"Plan","fallback":"1. Step A","sections":[{"items":[{"type":"checklist","variant":"steps","items":[{"label":"Step A","status":"pending"}]}]}]}`. Never use cards for blocking permission approvals or secret inputs. Returns { id, version }.',
         inputSchema: ViewShowInputShape,
       },
       async (input: { view: Record<string, unknown> }) => {
+        const precheck = validateInteractiveCardView(input.view);
+        if (precheck.ok && isActionsOnlyCardView(precheck.view)) {
+          const errors = [
+            "sections: a live card cannot contain only buttons; include context such as text, markdown, checklist, table, or field items explaining the options.",
+          ];
+          const text = `${INTERACTIVE_CARD_ERROR_PREFIXES.show}\n${errors.map((e) => `- ${e}`).join("\n")}`;
+          return {
+            isError: true,
+            content: [{ type: "text", text }],
+            structuredContent: ensureValidJson({ ok: false, errors }),
+          };
+        }
         const result = await interactiveCardsService.showLiveCard({
           agentId: callerAgentId,
           view: input.view,

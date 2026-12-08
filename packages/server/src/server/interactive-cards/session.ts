@@ -3,7 +3,12 @@ import type { InteractiveCardsService } from "./service.js";
 
 export type InteractiveCardsSessionRequest = Extract<
   SessionInboundMessage,
-  { type: "agent.cards.list.request" | "agent.cards.submit.request" }
+  {
+    type:
+      | "agent.cards.list.request"
+      | "agent.cards.resolve_source.request"
+      | "agent.cards.submit.request";
+  }
 >;
 
 export async function handleInteractiveCardsSessionMessage(
@@ -48,6 +53,65 @@ export async function handleInteractiveCardsSessionMessage(
           views: [],
           inlineBlockKeys: [],
           actions: [],
+          error: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
+    return;
+  }
+
+  if (msg.type === "agent.cards.resolve_source.request") {
+    if (!service) {
+      send({
+        type: "agent.cards.resolve_source.response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          ok: false,
+          error: "Interactive cards service is not available on this host.",
+        },
+      });
+      return;
+    }
+    try {
+      const outcome = await service.resolveSource({
+        agentId: msg.agentId,
+        itemType: msg.itemType,
+        source: msg.source,
+        chartType: msg.chartType,
+        columns: msg.columns,
+      });
+      if (!outcome.ok) {
+        send({
+          type: "agent.cards.resolve_source.response",
+          payload: {
+            requestId: msg.requestId,
+            agentId: msg.agentId,
+            ok: false,
+            error: outcome.error,
+          },
+        });
+        return;
+      }
+      send({
+        type: "agent.cards.resolve_source.response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          ok: true,
+          resolved: outcome.resolved,
+          ...(outcome.truncated ? { truncated: true } : {}),
+          ...(outcome.sourceLabel ? { sourceLabel: outcome.sourceLabel } : {}),
+          error: null,
+        },
+      });
+    } catch (err) {
+      send({
+        type: "agent.cards.resolve_source.response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          ok: false,
           error: err instanceof Error ? err.message : String(err),
         },
       });

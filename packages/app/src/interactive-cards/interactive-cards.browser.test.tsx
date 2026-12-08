@@ -1,18 +1,26 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { fireEvent, within } from "@testing-library/dom";
+import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   computeInlineCardKey,
   type InteractiveCardView,
 } from "@getpaseo/protocol/interactive-cards";
+import {
+  ChatQuoteTray,
+  composeMessageWithQuotes,
+  selectDraftQuotes,
+  useChatQuoteStore,
+} from "@/chat-quotes";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import type { ToastApi } from "@/components/toast-host";
 import { i18n as testI18n } from "@/i18n/i18next";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { InteractiveCardContext, type InteractiveCardHostContextValue } from "./context";
 import { InteractiveInlineCardFence } from "./inline-fence";
 import { renderInteractiveToolCard } from "./live-card";
+import { resetCardSourceCache } from "./source-loader";
 import { applyAgentCardsSnapshot, resetInteractiveCardsStore } from "./store";
 
 void testI18n;
@@ -55,6 +63,12 @@ function mountWithHost(host: InteractiveCardHostContextValue, element: React.Rea
 beforeEach(() => {
   vi.stubGlobal("React", React);
   resetInteractiveCardsStore();
+  resetCardSourceCache();
+  useChatQuoteStore.setState({
+    quotesByDraftKey: {},
+    editingQuoteIdByDraftKey: {},
+    focusRequestByDraftKey: {},
+  });
 });
 
 const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
@@ -837,5 +851,246 @@ describe("Interactive cards (browser)", () => {
       strategy: "Shadow traffic first",
       checks: JSON.stringify(["e2e", "lint rules"]),
     });
+  });
+
+  it("renders P0 workspace sources (code, git_diff, table, chart, image) and supports manual refresh", async () => {
+    let diffCalls = 0;
+    const resolveSourceMock = vi.fn<DaemonClient["resolveAgentCardSource"]>(async (req) => {
+      if (req.itemType === "code") {
+        return {
+          requestId: "req-code",
+          agentId: req.agentId,
+          ok: true,
+          resolved: {
+            kind: "code",
+            code: "export function checkAuth() { return true; }",
+            language: "ts",
+            totalLines: 1,
+          },
+          sourceLabel: "src/auth.ts:1-1",
+          error: null,
+        };
+      }
+      if (req.itemType === "diff") {
+        diffCalls += 1;
+        return {
+          requestId: `req-diff-${diffCalls}`,
+          agentId: req.agentId,
+          ok: true,
+          resolved: {
+            kind: "diff",
+            diff: `--- a/app.ts\n+++ b/app.ts\n@@ -1 +1 @@\n-const v = ${diffCalls - 1};\n+const v = ${diffCalls};\n`,
+            filePath: "app.ts",
+          },
+          sourceLabel: "git diff · app.ts",
+          error: null,
+        };
+      }
+      if (req.itemType === "table") {
+        return {
+          requestId: "req-table",
+          agentId: req.agentId,
+          ok: true,
+          resolved: {
+            kind: "table",
+            columns: [
+              { key: "suite", label: "Suite" },
+              { key: "ms", label: "Duration (ms)", align: "right" },
+            ],
+            rows: [
+              { suite: "protocol", ms: 28 },
+              { suite: "sources", ms: 41 },
+            ],
+          },
+          sourceLabel: "report.csv",
+          error: null,
+        };
+      }
+      if (req.itemType === "chart") {
+        return {
+          requestId: "req-chart",
+          agentId: req.agentId,
+          ok: true,
+          resolved: {
+            kind: "chart",
+            categories: ["Before", "After"],
+            series: [{ name: "Latency", values: [220, 85] }],
+          },
+          sourceLabel: "bench.json",
+          error: null,
+        };
+      }
+      return {
+        requestId: "req-img",
+        agentId: req.agentId,
+        ok: true,
+        resolved: {
+          kind: "image",
+          mimeType: "image/svg+xml",
+          dataUri:
+            "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIvPg==",
+        },
+        sourceLabel: "shot.svg",
+        error: null,
+      };
+    });
+
+    const view: InteractiveCardView = {
+      title: "Workspace Evidence",
+      fallback: "Workspace evidence summary",
+      sections: [
+        {
+          items: [
+            { type: "code", source: { kind: "file", path: "src/auth.ts", fromLine: 1, toLine: 1 } },
+            { type: "diff", source: { kind: "git_diff", path: "app.ts" } },
+            { type: "table", source: { kind: "file", path: "report.csv" } },
+            {
+              type: "chart",
+              chartType: "bar",
+              title: "Latency",
+              source: { kind: "file", path: "bench.json" },
+            },
+            { type: "image", source: { kind: "file", path: "shot.svg" }, alt: "Capture" },
+          ],
+        },
+      ],
+    };
+
+    const rawJson = JSON.stringify(view);
+    const messageText = `\`\`\`paseo-view\n${rawJson}\n\`\`\``;
+    const cardKey = computeInlineCardKey(messageText, 0);
+    applyAgentCardsSnapshot("srv-1", "ag-src", {
+      views: [],
+      inlineBlockKeys: [cardKey],
+      actions: [],
+    });
+
+    const hostValue = createTestHost({
+      serverId: "srv-1",
+      agentId: "ag-src",
+      client: {
+        supportsInteractiveCardSources: () => true,
+        resolveAgentCardSource: resolveSourceMock,
+      } as unknown as DaemonClient,
+      messageText,
+      interactive: true,
+    });
+
+    const { container, queries } = mountWithHost(
+      hostValue,
+      <InteractiveInlineCardFence code={rawJson} />,
+    );
+
+    await waitFor(() => {
+      expect(queries.getByText("src/auth.ts:1-1")).toBeTruthy();
+      expect(queries.getByText("git diff · app.ts")).toBeTruthy();
+      expect(queries.getByText("protocol")).toBeTruthy();
+      expect(queries.getByText("bench.json")).toBeTruthy();
+      expect(queries.getByText("shot.svg")).toBeTruthy();
+    });
+
+    expect(queries.getByTestId("interactive-card-chart")).toBeTruthy();
+    expect(container.querySelector("img")).not.toBeNull();
+    expect(diffCalls).toBe(1);
+
+    const refreshButtons = queries.getAllByTestId("interactive-card-source-refresh");
+    await act(async () => {
+      fireEvent.click(refreshButtons[0]!);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(diffCalls).toBe(2);
+    });
+  });
+
+  it("annotates P1 checklist and table items into QuoteTray and composes a unified reply", async () => {
+    const view: InteractiveCardView = {
+      title: "Migration Plan",
+      fallback: "Review steps and targets",
+      sections: [
+        {
+          id: "steps",
+          items: [
+            {
+              type: "checklist",
+              variant: "steps",
+              items: [
+                {
+                  id: "step_a",
+                  label: "Add source RPC",
+                  detail: "Keep optional fields",
+                  status: "done",
+                },
+                { id: "step_b", label: "Verify browser UI", status: "in_progress" },
+              ],
+            },
+            {
+              type: "table",
+              columns: [
+                { key: "platform", label: "Platform" },
+                { key: "owner", label: "Owner" },
+              ],
+              rows: [{ platform: "Desktop", owner: "Client" }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const rawJson = JSON.stringify(view);
+    const messageText = `\`\`\`paseo-view\n${rawJson}\n\`\`\``;
+    const cardKey = computeInlineCardKey(messageText, 0);
+    const draftKey = buildDraftStoreKey({ serverId: "srv-1", agentId: "ag-ann" });
+
+    applyAgentCardsSnapshot("srv-1", "ag-ann", {
+      views: [],
+      inlineBlockKeys: [cardKey],
+      actions: [],
+    });
+
+    const hostValue = createTestHost({
+      serverId: "srv-1",
+      agentId: "ag-ann",
+      messageText,
+      interactive: true,
+    });
+
+    const { queries } = mountWithHost(
+      hostValue,
+      <div>
+        <InteractiveInlineCardFence code={rawJson} />
+        <ChatQuoteTray draftKey={draftKey} />
+      </div>,
+    );
+
+    act(() => {
+      fireEvent.click(queries.getByTestId("interactive-card-annotate-checklist-step_a"));
+    });
+
+    const firstQuotes = selectDraftQuotes(useChatQuoteStore.getState(), draftKey);
+    expect(firstQuotes).toHaveLength(1);
+    act(() => {
+      useChatQuoteStore.getState().updateCommentBody({
+        draftKey,
+        id: firstQuotes[0]!.id,
+        body: "Double-check symlink handling",
+      });
+      useChatQuoteStore.getState().finishCommentEdit({ draftKey, id: firstQuotes[0]!.id });
+    });
+
+    act(() => {
+      fireEvent.click(queries.getByTestId("interactive-card-annotate-table-0"));
+    });
+
+    const allQuotes = selectDraftQuotes(useChatQuoteStore.getState(), draftKey);
+    expect(allQuotes).toHaveLength(2);
+    expect(queries.getAllByTestId("composer-comment-item")).toHaveLength(2);
+
+    const composed = composeMessageWithQuotes("Proceed after addressing comments.", allQuotes);
+    expect(composed).toContain("[Migration Plan] Add source RPC — Keep optional fields");
+    expect(composed).toContain("Double-check symlink handling");
+    expect(composed).toContain("[Migration Plan] Platform: Desktop · Owner: Client");
+    expect(composed).toContain("Proceed after addressing comments.");
   });
 });

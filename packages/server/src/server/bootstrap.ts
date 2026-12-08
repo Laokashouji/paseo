@@ -1144,6 +1144,12 @@ async function assemblePaseoDaemon({
       const stored = await agentStorage.get(agentId);
       return stored?.archivedAt != null;
     },
+    getAgentCwd: async (agentId) => {
+      const live = agentManager.getAgent(agentId);
+      if (live?.cwd) return live.cwd;
+      const stored = await agentStorage.get(agentId);
+      return stored?.cwd ?? null;
+    },
     deliverUserReply: async ({ agentId, text, clientMessageId }) => {
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");
       await sendPromptToAgent({

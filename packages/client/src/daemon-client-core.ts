@@ -31,6 +31,11 @@ import {
 } from "./connection/index.js";
 import { CreationClient } from "./creation/index.js";
 import type { CreationSnapshot, QueuedAgentMessagePayload } from "@getpaseo/protocol/messages";
+import type {
+  CardItemSource,
+  CardSourceItemType,
+  CardTableColumn,
+} from "@getpaseo/protocol/interactive-cards";
 import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 import {
   type CollectionState,
@@ -1093,6 +1098,14 @@ export interface SubmitAgentCardInput {
   confirmed?: boolean;
 }
 
+export interface ResolveAgentCardSourceInput {
+  agentId: string;
+  itemType: CardSourceItemType;
+  source: CardItemSource;
+  chartType?: "bar" | "line" | "pie" | "donut";
+  columns?: CardTableColumn[];
+}
+
 export interface AgentForkResult {
   agent: AgentSnapshotPayload;
   forkMode: "native";
@@ -1396,6 +1409,8 @@ export type AgentBackgroundWorkListPayload =
   CorrelatedResponsePayload<"agent.background_work.list.response">;
 export type AgentBackgroundWorkItem = AgentBackgroundWorkListPayload["items"][number];
 export type AgentCardsListPayload = CorrelatedResponsePayload<"agent.cards.list.response">;
+export type AgentCardsResolveSourcePayload =
+  CorrelatedResponsePayload<"agent.cards.resolve_source.response">;
 export type AgentCardsSubmitPayload = CorrelatedResponsePayload<"agent.cards.submit.response">;
 export type AgentQueueItem = QueuedAgentMessagePayload;
 export interface AgentQueueListResult {
@@ -4653,6 +4668,30 @@ export class DaemonClientCore {
     return this.lastServerInfoMessage?.features?.interactiveCards === true;
   }
 
+  supportsInteractiveCardSources(): boolean {
+    // COMPAT(interactiveCardSources): added in fork v0.20.503, remove gate after 2027-06-08 once fork daemon floor >= v0.20.503.
+    return this.lastServerInfoMessage?.features?.interactiveCardSources === true;
+  }
+
+  async resolveAgentCardSource(
+    input: ResolveAgentCardSourceInput,
+    options: AgentCardRequestOptions = {},
+  ): Promise<AgentCardsResolveSourcePayload> {
+    this.assertInteractiveCardSourcesSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"agent.cards.resolve_source.response">({
+      requestId: options.requestId,
+      timeout: options.timeout ?? 20000,
+      message: {
+        type: "agent.cards.resolve_source.request",
+        agentId: input.agentId,
+        itemType: input.itemType,
+        source: input.source,
+        ...(input.chartType ? { chartType: input.chartType } : {}),
+        ...(input.columns && input.columns.length > 0 ? { columns: input.columns } : {}),
+      },
+    });
+  }
+
   async listAgentCards(
     agentId: string,
     options: AgentCardRequestOptions = {},
@@ -4700,6 +4739,13 @@ export class DaemonClientCore {
     // COMPAT(interactiveCards): added in fork v0.17.515, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
     if (this.lastServerInfoMessage?.features?.interactiveCards !== true) {
       throw new Error("Update the host to use interactive cards.");
+    }
+  }
+
+  private assertInteractiveCardSourcesSupported(): void {
+    // COMPAT(interactiveCardSources): added in fork v0.20.503, remove gate after 2027-06-08 once fork daemon floor >= v0.20.503.
+    if (this.lastServerInfoMessage?.features?.interactiveCardSources !== true) {
+      throw new Error("Update the host to load workspace data sources in interactive cards.");
     }
   }
 

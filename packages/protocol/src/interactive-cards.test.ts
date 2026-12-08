@@ -5,8 +5,10 @@ import {
   extractFallbackFromRawCardJson,
   extractFencedCardBlocks,
   INTERACTIVE_CARD_MAX_BYTES,
+  isActionsOnlyCardView,
   isAllowedCardUrl,
   isInteractiveCardToolName,
+  isSafeCardGitRef,
   parseInteractiveCardToolOutput,
   resolveInteractiveCardToolKind,
   sha256HexSync,
@@ -330,5 +332,141 @@ describe("interactive-cards protocol", () => {
         },
       }).type,
     ).toBe("agent.cards.update");
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "agent.cards.resolve_source.request",
+        requestId: "req-3",
+        agentId: "agent-1",
+        itemType: "code",
+        source: { kind: "file", path: "src/app.ts", fromLine: 1, toLine: 20 },
+      }).type,
+    ).toBe("agent.cards.resolve_source.request");
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "agent.cards.resolve_source.response",
+        payload: {
+          requestId: "req-3",
+          agentId: "agent-1",
+          ok: true,
+          resolved: { kind: "code", code: "const x = 1;", language: "ts", totalLines: 1 },
+          sourceLabel: "src/app.ts:1-20",
+          error: null,
+        },
+      }).type,
+    ).toBe("agent.cards.resolve_source.response");
+  });
+
+  it("validates P0 source-backed items, rejects unsafe refs/ranges, and detects actions-only cards", () => {
+    const valid = validateInteractiveCardView({
+      title: "Code & Data",
+      fallback: "See workspace files",
+      sections: [
+        {
+          items: [
+            {
+              type: "code",
+              source: { kind: "file", path: "src/index.ts", fromLine: 5, toLine: 25 },
+            },
+            {
+              type: "diff",
+              source: { kind: "git_diff", ref: "HEAD~1..HEAD", path: "src" },
+            },
+            {
+              type: "table",
+              source: { kind: "file", path: "/tmp/results.csv", maxRows: 20 },
+              annotatable: true,
+            },
+            {
+              type: "chart",
+              chartType: "bar",
+              source: {
+                kind: "file",
+                path: "/tmp/bench.json",
+                categoryKey: "name",
+                valueKeys: ["ms"],
+              },
+            },
+            {
+              type: "image",
+              source: { kind: "file", path: "/tmp/shot.png" },
+            },
+            {
+              type: "checklist",
+              variant: "steps",
+              annotatable: true,
+              items: [{ label: "Step 1", status: "done" }],
+            },
+            {
+              type: "row",
+              title: "Static note",
+              annotatable: false,
+            },
+          ],
+        },
+      ],
+    });
+    expect(valid.ok).toBe(true);
+
+    const missingData = validateInteractiveCardView({
+      fallback: "Missing content",
+      sections: [{ items: [{ type: "code" }, { type: "diff" }, { type: "image" }] }],
+    });
+    expect(missingData.ok).toBe(false);
+
+    const badRangeAndRef = validateInteractiveCardView({
+      fallback: "Bad source",
+      sections: [
+        {
+          items: [
+            { type: "code", source: { kind: "file", path: "a.ts", fromLine: 30, toLine: 10 } },
+            { type: "diff", source: { kind: "git_diff", ref: "--upload-pack=evil" } },
+            { type: "diff", source: { kind: "git_diff", path: ":(top)secret" } },
+          ],
+        },
+      ],
+    });
+    expect(badRangeAndRef.ok).toBe(false);
+    expect(isSafeCardGitRef("HEAD~1..HEAD")).toBe(true);
+    expect(isSafeCardGitRef("-n")).toBe(false);
+    expect(isSafeCardGitRef("main;rm -rf /")).toBe(false);
+
+    const buttonsOnly = validateInteractiveCardView({
+      fallback: "Approve or reject",
+      sections: [
+        {
+          items: [
+            {
+              type: "button",
+              label: "Approve",
+              action: { kind: "reply", id: "approve", reply: "Approve" },
+            },
+          ],
+        },
+      ],
+    });
+    expect(buttonsOnly.ok).toBe(true);
+    if (buttonsOnly.ok) {
+      expect(isActionsOnlyCardView(buttonsOnly.view)).toBe(true);
+    }
+
+    const withContext = validateInteractiveCardView({
+      fallback: "Approve or reject",
+      sections: [
+        {
+          items: [
+            { type: "text", text: "Deploy build #42 to staging?" },
+            {
+              type: "button",
+              label: "Approve",
+              action: { kind: "reply", id: "approve", reply: "Approve" },
+            },
+          ],
+        },
+      ],
+    });
+    expect(withContext.ok).toBe(true);
+    if (withContext.ok) {
+      expect(isActionsOnlyCardView(withContext.view)).toBe(false);
+    }
   });
 });

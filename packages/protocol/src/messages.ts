@@ -73,6 +73,8 @@ export { TerminalProfileSchema, type TerminalProfile } from "./terminal-profile.
 import {
   AgentCardsListRequestSchema,
   AgentCardsListResponseSchema,
+  AgentCardsResolveSourceRequestSchema,
+  AgentCardsResolveSourceResponseSchema,
   AgentCardsSubmitRequestSchema,
   AgentCardsSubmitResponseSchema,
   AgentCardsUpdateEventSchema,
@@ -81,6 +83,9 @@ export {
   AgentCardsListRequestSchema,
   AgentCardsListResponsePayloadSchema,
   AgentCardsListResponseSchema,
+  AgentCardsResolveSourceRequestSchema,
+  AgentCardsResolveSourceResponsePayloadSchema,
+  AgentCardsResolveSourceResponseSchema,
   AgentCardsSubmitRequestSchema,
   AgentCardsSubmitResponsePayloadSchema,
   AgentCardsSubmitResponseSchema,
@@ -89,6 +94,9 @@ export {
   type AgentCardsListRequest,
   type AgentCardsListResponse,
   type AgentCardsListResponsePayload,
+  type AgentCardsResolveSourceRequest,
+  type AgentCardsResolveSourceResponse,
+  type AgentCardsResolveSourceResponsePayload,
   type AgentCardsSubmitRequest,
   type AgentCardsSubmitResponse,
   type AgentCardsSubmitResponsePayload,
@@ -3961,6 +3969,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
 
   BrowserHostRegisterRequestSchema,
   AgentCardsListRequestSchema,
+  AgentCardsResolveSourceRequestSchema,
   AgentCardsSubmitRequestSchema,
   SubscriptionReleaseRequestSchema,
   SessionEventsSetSubscriptionRequestSchema,
@@ -4662,6 +4671,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(interactiveCards): added in fork v0.17.515, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
         interactiveCards: z.boolean().optional(),
+        // COMPAT(interactiveCardSources): added in fork v0.20.503, remove gate after 2027-06-08 once fork daemon floor >= v0.20.503.
+        interactiveCardSources: z.boolean().optional(),
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: z.boolean().optional(),
         // COMPAT(routedNetworkTunnel): added in v0.18.3, remove gate after 2027-06-01.
@@ -8398,6 +8409,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
 
   BrowserHostRegisterResponseSchema,
   AgentCardsListResponseSchema,
+  AgentCardsResolveSourceResponseSchema,
   AgentCardsSubmitResponseSchema,
   AgentCardsUpdateEventSchema,
   SubscriptionReleaseResponseSchema,

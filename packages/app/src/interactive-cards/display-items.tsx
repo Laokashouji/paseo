@@ -17,6 +17,8 @@ import type {
   CardBadge,
   CardCarouselEntry,
   CardCarouselItemSchema,
+  CardChartItemSchema,
+  CardChecklistEntry,
   CardChecklistItemSchema,
   CardCodeItemSchema,
   CardDiffItemSchema,
@@ -47,8 +49,15 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import type { Theme } from "@/styles/theme";
 import { parseUnifiedDiff } from "@/utils/tool-call-parsers";
+import {
+  CardAnnotateButton,
+  CardHoverableRow,
+  formatCardAnnotationExcerpt,
+  type CardAnnotationContext,
+} from "./annotations";
 import { InteractiveCardChart, SparklineChart } from "./charts";
 import { ThemedCardIcon } from "./icons";
+import { CardSourceMetaBar, CardSourceStatusBox, useResolvedCardSource } from "./source-loader";
 
 const ThemedCodeBlock = withUnistyles(HighlightedCodeBlock);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -321,36 +330,97 @@ function ChecklistStatusGlyph({
   return <ThemedPending size={15} uniProps={mutedColorMapping} />;
 }
 
-export function CardChecklistView({ item }: { item: z.infer<typeof CardChecklistItemSchema> }) {
+const ChecklistEntryRow = memo(function ChecklistEntryRow({
+  entry,
+  entryIndex,
+  isSteps,
+  isLast,
+  annotation,
+  itemScopeKey,
+}: {
+  entry: CardChecklistEntry;
+  entryIndex: number;
+  isSteps: boolean;
+  isLast: boolean;
+  annotation?: CardAnnotationContext | null;
+  itemScopeKey: string;
+}) {
+  const entryId = entry.id ?? String(entryIndex);
+  const sourceItemId = annotation
+    ? `${annotation.cardKey}:checklist:${itemScopeKey}:${entryId}`
+    : "";
+  const excerpt = useMemo(
+    () =>
+      annotation
+        ? formatCardAnnotationExcerpt(
+            annotation.cardTitle,
+            entry.detail ? `${entry.label} — ${entry.detail}` : entry.label,
+          )
+        : "",
+    [annotation, entry.detail, entry.label],
+  );
+
+  const renderRow = (hovered: boolean) => (
+    <View style={styles.checklistRow}>
+      <View style={styles.checklistGutter}>
+        <ChecklistStatusGlyph status={entry.status} />
+        {isSteps && !isLast ? <View style={styles.stepConnector} /> : null}
+      </View>
+      <View style={styles.checklistBody}>
+        <View style={styles.checklistLabelRow}>
+          <Text
+            style={
+              entry.status === "skipped"
+                ? [styles.checklistLabel, styles.checklistSkipped]
+                : styles.checklistLabel
+            }
+          >
+            {entry.label}
+          </Text>
+          <CardBadgePill badge={entry.badge} />
+        </View>
+        {entry.detail ? <Text style={styles.checklistDetail}>{entry.detail}</Text> : null}
+      </View>
+      {annotation ? (
+        <CardAnnotateButton
+          draftKey={annotation.draftKey}
+          sourceItemId={sourceItemId}
+          excerpt={excerpt}
+          hovered={hovered}
+          testID={`interactive-card-annotate-checklist-${entryId}`}
+        />
+      ) : null}
+    </View>
+  );
+
+  if (!annotation) return renderRow(false);
+  return <CardHoverableRow>{renderRow}</CardHoverableRow>;
+});
+
+export function CardChecklistView({
+  item,
+  annotation,
+  itemScopeKey = "checklist",
+}: {
+  item: z.infer<typeof CardChecklistItemSchema>;
+  annotation?: CardAnnotationContext | null;
+  itemScopeKey?: string;
+}) {
   const isSteps = item.variant === "steps";
+  const effectiveAnnotation = item.annotatable === false ? null : annotation;
   return (
     <View style={styles.checklistRoot}>
-      {item.items.map((entry, idx) => {
-        const isLast = idx === item.items.length - 1;
-        return (
-          <View key={entry.id ?? `${entry.label}:${entry.status}`} style={styles.checklistRow}>
-            <View style={styles.checklistGutter}>
-              <ChecklistStatusGlyph status={entry.status} />
-              {isSteps && !isLast ? <View style={styles.stepConnector} /> : null}
-            </View>
-            <View style={styles.checklistBody}>
-              <View style={styles.checklistLabelRow}>
-                <Text
-                  style={
-                    entry.status === "skipped"
-                      ? [styles.checklistLabel, styles.checklistSkipped]
-                      : styles.checklistLabel
-                  }
-                >
-                  {entry.label}
-                </Text>
-                <CardBadgePill badge={entry.badge} />
-              </View>
-              {entry.detail ? <Text style={styles.checklistDetail}>{entry.detail}</Text> : null}
-            </View>
-          </View>
-        );
-      })}
+      {item.items.map((entry, idx) => (
+        <ChecklistEntryRow
+          key={entry.id ?? `${entry.label}:${entry.status}:${idx}`}
+          entry={entry}
+          entryIndex={idx}
+          isSteps={isSteps}
+          isLast={idx === item.items.length - 1}
+          annotation={effectiveAnnotation}
+          itemScopeKey={itemScopeKey}
+        />
+      ))}
     </View>
   );
 }
@@ -472,12 +542,81 @@ function buildTableRowKey(
   return `${parts.join("|")}:${rowIdx}`;
 }
 
+function summarizeTableRowForAnnotation(
+  columns: readonly CardTableColumn[],
+  row: Record<string, CardTableCell>,
+): string {
+  const parts: string[] = [];
+  for (const col of columns.slice(0, 4)) {
+    const val = cellDisplayText(row[col.key]).trim();
+    if (val) parts.push(`${col.label}: ${val}`);
+  }
+  return parts.join(" · ") || "Row";
+}
+
+const TableDataRowView = memo(function TableDataRowView({
+  columns,
+  row,
+  rowIndex,
+  annotation,
+  itemScopeKey,
+}: {
+  columns: readonly CardTableColumn[];
+  row: Record<string, CardTableCell>;
+  rowIndex: number;
+  annotation?: CardAnnotationContext | null;
+  itemScopeKey: string;
+}) {
+  const sourceItemId = annotation ? `${annotation.cardKey}:table:${itemScopeKey}:${rowIndex}` : "";
+  const excerpt = useMemo(
+    () =>
+      annotation
+        ? formatCardAnnotationExcerpt(
+            annotation.cardTitle,
+            summarizeTableRowForAnnotation(columns, row),
+          )
+        : "",
+    [annotation, columns, row],
+  );
+
+  const renderRow = (hovered: boolean) => (
+    <View style={styles.tableDataRow}>
+      {columns.map((col, idx) => (
+        <TableBodyCell key={col.key} col={col} cell={row[col.key]} isPrimary={idx === 0} />
+      ))}
+      {annotation ? (
+        <View style={styles.tableActionCell}>
+          <CardAnnotateButton
+            draftKey={annotation.draftKey}
+            sourceItemId={sourceItemId}
+            excerpt={excerpt}
+            hovered={hovered}
+            testID={`interactive-card-annotate-table-${rowIndex}`}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+
+  if (!annotation) return renderRow(false);
+  return <CardHoverableRow>{renderRow}</CardHoverableRow>;
+});
+
 export const CardTableView = memo(function CardTableView({
   item,
+  annotation,
+  itemScopeKey = "table",
 }: {
   item: z.infer<typeof CardTableItemSchema>;
+  annotation?: CardAnnotationContext | null;
+  itemScopeKey?: string;
 }) {
   const [sortState, setSortState] = useState<{ key: string; dir: "asc" | "desc" } | null>(null);
+  const sourceState = useResolvedCardSource({
+    itemType: "table",
+    source: item.source,
+    columns: item.columns,
+  });
 
   const toggleSort = useCallback((colKey: string) => {
     setSortState((prev) => {
@@ -487,9 +626,20 @@ export const CardTableView = memo(function CardTableView({
     });
   }, []);
 
+  const resolvedTable = sourceState.resolved?.kind === "table" ? sourceState.resolved : null;
+  const effectiveColumns = useMemo(
+    () => resolvedTable?.columns ?? item.columns ?? [],
+    [item.columns, resolvedTable?.columns],
+  );
+  const effectiveRows = useMemo(
+    () => resolvedTable?.rows ?? item.rows ?? [],
+    [item.rows, resolvedTable?.rows],
+  );
+
   const keyedRows = useMemo(() => {
-    const entries = item.rows.map((row, rowIdx) => ({
-      rowKey: buildTableRowKey(item.columns, row, rowIdx),
+    const entries = effectiveRows.map((row, rowIdx) => ({
+      rowKey: buildTableRowKey(effectiveColumns, row, rowIdx),
+      rowIndex: rowIdx,
       row,
     }));
     if (!sortState) return entries;
@@ -503,10 +653,39 @@ export const CardTableView = memo(function CardTableView({
           : String(av).localeCompare(String(bv));
       return dir === "asc" ? cmp : -cmp;
     });
-  }, [item.columns, item.rows, sortState]);
+  }, [effectiveColumns, effectiveRows, sortState]);
+
+  const effectiveAnnotation = item.annotatable === false ? null : annotation;
+
+  if (
+    item.source &&
+    (sourceState.status === "loading" ||
+      sourceState.status === "error" ||
+      sourceState.status === "unsupported")
+  ) {
+    return (
+      <View style={styles.paddedBlock}>
+        <CardSourceStatusBox
+          status={sourceState.status}
+          error={sourceState.error}
+          onRetry={sourceState.refresh}
+        />
+      </View>
+    );
+  }
 
   return (
     <View style={styles.tableWrap} testID="interactive-card-table">
+      {item.source ? (
+        <View style={styles.tableSourceMeta}>
+          <CardSourceMetaBar
+            label={sourceState.sourceLabel}
+            truncated={sourceState.truncated}
+            showRefresh
+            onRefresh={sourceState.refresh}
+          />
+        </View>
+      ) : null}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -514,7 +693,7 @@ export const CardTableView = memo(function CardTableView({
       >
         <View style={styles.tableInner}>
           <View style={styles.tableHeaderRow}>
-            {item.columns.map((col, idx) => (
+            {effectiveColumns.map((col, idx) => (
               <TableHeaderCell
                 key={col.key}
                 col={col}
@@ -523,13 +702,17 @@ export const CardTableView = memo(function CardTableView({
                 onToggleSort={toggleSort}
               />
             ))}
+            {effectiveAnnotation ? <View style={styles.tableActionHeaderCell} /> : null}
           </View>
-          {keyedRows.map(({ rowKey, row }) => (
-            <View key={rowKey} style={styles.tableDataRow}>
-              {item.columns.map((col, idx) => (
-                <TableBodyCell key={col.key} col={col} cell={row[col.key]} isPrimary={idx === 0} />
-              ))}
-            </View>
+          {keyedRows.map(({ rowKey, rowIndex, row }) => (
+            <TableDataRowView
+              key={rowKey}
+              columns={effectiveColumns}
+              row={row}
+              rowIndex={rowIndex}
+              annotation={effectiveAnnotation}
+              itemScopeKey={itemScopeKey}
+            />
           ))}
         </View>
       </ScrollView>
@@ -538,29 +721,166 @@ export const CardTableView = memo(function CardTableView({
   );
 });
 
-export function CardCodeView({ item }: { item: z.infer<typeof CardCodeItemSchema> }) {
+export const CardChartWithSource = memo(function CardChartWithSource({
+  item,
+  otherLabel,
+}: {
+  item: z.infer<typeof CardChartItemSchema>;
+  otherLabel: string;
+}) {
+  const sourceState = useResolvedCardSource({
+    itemType: "chart",
+    source: item.source,
+    chartType: item.chartType,
+  });
+
+  const resolvedItem = useMemo(() => {
+    if (!item.source || sourceState.resolved?.kind !== "chart") return item;
+    return {
+      ...item,
+      ...(sourceState.resolved.categories ? { categories: sourceState.resolved.categories } : {}),
+      ...(sourceState.resolved.series ? { series: sourceState.resolved.series } : {}),
+      ...(sourceState.resolved.slices ? { slices: sourceState.resolved.slices } : {}),
+    };
+  }, [item, sourceState.resolved]);
+
+  if (
+    item.source &&
+    (sourceState.status === "loading" ||
+      sourceState.status === "error" ||
+      sourceState.status === "unsupported")
+  ) {
+    return (
+      <View style={styles.paddedBlock}>
+        {item.title ? <Text style={styles.subHeader}>{item.title}</Text> : null}
+        <CardSourceStatusBox
+          status={sourceState.status}
+          error={sourceState.error}
+          onRetry={sourceState.refresh}
+        />
+      </View>
+    );
+  }
+
+  return (
+    <View>
+      {item.source ? (
+        <View style={styles.chartSourceMeta}>
+          <CardSourceMetaBar
+            label={sourceState.sourceLabel}
+            truncated={sourceState.truncated}
+            showRefresh
+            onRefresh={sourceState.refresh}
+          />
+        </View>
+      ) : null}
+      <InteractiveCardChart item={resolvedItem} otherLabel={otherLabel} />
+    </View>
+  );
+});
+
+export function CardCodeView({
+  item,
+  onOpenFilePath,
+}: {
+  item: z.infer<typeof CardCodeItemSchema>;
+  onOpenFilePath?: (filePath: string) => void;
+}) {
+  const sourceState = useResolvedCardSource({
+    itemType: "code",
+    source: item.source,
+  });
+
+  const resolvedCode = sourceState.resolved?.kind === "code" ? sourceState.resolved : null;
+  const rawCode = resolvedCode?.code ?? item.code ?? "";
+  const language = item.language ?? resolvedCode?.language;
+
   const code = useMemo(() => {
-    if (!item.maxLines) return item.code;
-    const lines = item.code.split("\n");
+    if (!item.maxLines) return rawCode;
+    const lines = rawCode.split("\n");
     return lines.length > item.maxLines
       ? `${lines.slice(0, item.maxLines).join("\n")}\n…`
-      : item.code;
-  }, [item.code, item.maxLines]);
+      : rawCode;
+  }, [item.maxLines, rawCode]);
+
+  const handleOpenSourceFile = useCallback(() => {
+    if (item.source?.kind === "file" && onOpenFilePath) {
+      onOpenFilePath(item.source.path);
+    }
+  }, [item.source, onOpenFilePath]);
+
+  if (
+    item.source &&
+    (sourceState.status === "loading" ||
+      sourceState.status === "error" ||
+      sourceState.status === "unsupported")
+  ) {
+    return (
+      <View style={styles.paddedBlock}>
+        {item.title ? <Text style={styles.subHeader}>{item.title}</Text> : null}
+        <CardSourceStatusBox
+          status={sourceState.status}
+          error={sourceState.error}
+          onRetry={sourceState.refresh}
+        />
+      </View>
+    );
+  }
 
   return (
     <View style={styles.paddedBlock}>
       {item.title ? <Text style={styles.subHeader}>{item.title}</Text> : null}
-      <ThemedCodeBlock code={code} language={item.language} uniProps={codeBlockMapping} />
+      {item.source ? (
+        <CardSourceMetaBar
+          label={sourceState.sourceLabel}
+          truncated={sourceState.truncated}
+          onOpenPath={onOpenFilePath ? handleOpenSourceFile : undefined}
+        />
+      ) : null}
+      <ThemedCodeBlock code={code} language={language} uniProps={codeBlockMapping} />
     </View>
   );
 }
 
 export function CardDiffView({ item }: { item: z.infer<typeof CardDiffItemSchema> }) {
-  const diffLines = useMemo(() => parseUnifiedDiff(item.diff), [item.diff]);
+  const sourceState = useResolvedCardSource({
+    itemType: "diff",
+    source: item.source,
+  });
+  const resolvedDiff = sourceState.resolved?.kind === "diff" ? sourceState.resolved : null;
+  const rawDiff = resolvedDiff?.diff ?? item.diff ?? "";
+  const diffLines = useMemo(() => parseUnifiedDiff(rawDiff), [rawDiff]);
+  const headerText =
+    item.title ?? item.filePath ?? (item.source ? undefined : resolvedDiff?.filePath);
+
+  if (
+    item.source &&
+    (sourceState.status === "loading" ||
+      sourceState.status === "error" ||
+      sourceState.status === "unsupported")
+  ) {
+    return (
+      <View style={styles.paddedBlock}>
+        {headerText ? <Text style={styles.subHeader}>{headerText}</Text> : null}
+        <CardSourceStatusBox
+          status={sourceState.status}
+          error={sourceState.error}
+          onRetry={sourceState.refresh}
+        />
+      </View>
+    );
+  }
+
   return (
     <View style={styles.paddedBlock}>
-      {item.title || item.filePath ? (
-        <Text style={styles.subHeader}>{item.title ?? item.filePath}</Text>
+      {headerText ? <Text style={styles.subHeader}>{headerText}</Text> : null}
+      {item.source ? (
+        <CardSourceMetaBar
+          label={sourceState.sourceLabel}
+          truncated={sourceState.truncated}
+          showRefresh={item.source.kind === "git_diff"}
+          onRefresh={sourceState.refresh}
+        />
       ) : null}
       <View style={styles.diffBox}>
         <DiffViewer diffLines={diffLines} />
@@ -640,18 +960,46 @@ export const CardImageView = memo(function CardImageView({
 }: {
   item: z.infer<typeof CardImageItemSchema>;
 }) {
+  const sourceState = useResolvedCardSource({
+    itemType: "image",
+    source: item.source,
+  });
+  const resolvedImage = sourceState.resolved?.kind === "image" ? sourceState.resolved : null;
+  const effectiveUri = resolvedImage?.dataUri ?? item.src ?? "";
+
   const [lightbox, setLightbox] = useState<ImageLightboxSource | null>(null);
-  const imageSource = useMemo(() => ({ uri: item.src }), [item.src]);
+  const imageSource = useMemo(() => ({ uri: effectiveUri }), [effectiveUri]);
   const imageStyle = useMemo(
     () => [styles.imageEl, { aspectRatio: item.aspectRatio ?? 16 / 9 }],
     [item.aspectRatio],
   );
   const handleOpen = useCallback(() => {
-    setLightbox({ type: "uri", uri: item.src });
-  }, [item.src]);
+    if (effectiveUri) {
+      setLightbox({ type: "uri", uri: effectiveUri });
+    }
+  }, [effectiveUri]);
   const handleClose = useCallback(() => setLightbox(null), []);
+
+  if (
+    item.source &&
+    (sourceState.status === "loading" ||
+      sourceState.status === "error" ||
+      sourceState.status === "unsupported")
+  ) {
+    return (
+      <View style={styles.paddedBlock}>
+        <CardSourceStatusBox
+          status={sourceState.status}
+          error={sourceState.error}
+          onRetry={sourceState.refresh}
+        />
+      </View>
+    );
+  }
+
   return (
     <View style={styles.paddedBlock}>
+      {item.source ? <CardSourceMetaBar label={sourceState.sourceLabel} /> : null}
       <PressHighlight
         onPress={handleOpen}
         style={styles.imageFrame}
@@ -999,6 +1347,24 @@ const styles = StyleSheet.create((theme) => ({
   },
   tableWrap: {
     paddingVertical: theme.spacing[2],
+  },
+  tableSourceMeta: {
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: theme.spacing[1.5],
+  },
+  chartSourceMeta: {
+    paddingHorizontal: theme.spacing[4],
+    paddingTop: theme.spacing[2],
+  },
+  tableActionHeaderCell: {
+    width: 34,
+    flexShrink: 0,
+  },
+  tableActionCell: {
+    width: 34,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
   },
   tableScrollContent: {
     flexGrow: 1,
