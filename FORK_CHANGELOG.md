@@ -2,6 +2,19 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.20.501 - 2026-12-08
+
+- **侧边栏管理主机**：在侧边栏的主机切换菜单中选择「管理主机」，即可打开主机设置。
+
+### 改进
+
+- daemon 启动后优先加载可见、置顶和最近使用的工作区的 Git 状态与 PR 标记
+
+### 修复
+
+- 同步上游 0.20.1，修复通过 npm 或 Docker 安装后无法列出 Paseo MCP 工具的问题
+- Codex 命令以非零状态退出时，对话中会显示退出码
+
 ## 0.19.505 - 2026-12-07
 
 ### 改进
