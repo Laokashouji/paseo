@@ -2,6 +2,17 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.20.504 - 2026-12-08
+
+- **Antigravity Swarm 看板与 Artifact 审阅面板**：在 Antigravity 对话中查看 Swarm 实时消息板、成员状态与日志，并在对话流或侧栏面板中直接审阅并批准 Artifact。
+- **Antigravity 原生子会话与原生分叉**：`/boost`、`invoke_subagent` 与 Swarm Worker 接入 Paseo 原生子会话轨道，从 Antigravity 对话最新轮次执行 `/branch` 改走 ACP 原生分叉。
+
+### 改进
+
+- Antigravity 配额查询优先使用 `agy usage --json`，查询时不再产生空对话记录
+- Antigravity 内置命令列表补齐 `/swarm`，并支持 `edit_file`、`invoke_subagent`、`run_workflow` 与 `swarm` 工具调用展示
+- 默认信任内置 Antigravity 插件，不再弹出运行确认窗口，并透传权限审批升级原因
+
 ## 0.20.503 - 2026-12-08
 
 - **交互卡片引用工作区数据**：交互卡片中的代码、diff、表格、图表和图片可直接读取工作区或临时目录内的实时文件，并支持手动刷新。
