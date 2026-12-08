@@ -1,10 +1,19 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  readArtifactContent,
+  readArtifactsSnapshot,
+  watchArtifactsDirectory,
+} from "./artifact-watcher.js";
 import { createAntigravityProvider } from "./provider.js";
+import { AntigravitySessionRegistry } from "./session-registry.js";
+import { AntigravitySubagentBridge } from "./subagent-bridge.js";
+import { readSwarmSnapshot, readWorkerTranscript, watchSwarmDirectory } from "./swarm-watcher.js";
+import { mapToolCall } from "./tool-calls.js";
 
 const directories: string[] = [];
 
@@ -1747,3 +1756,483 @@ it.each([
     }
   },
 );
+
+describe("Antigravity Phase 1 & 2 enhancements", () => {
+  it("maps edit_file (single & multi Edits), ArtifactMetadata, invoke_subagent, run_workflow, and swarm tool calls", () => {
+    const multiEdit = mapToolCall(
+      {
+        id: "call_edit",
+        name: "edit_file",
+        title: "Edit file",
+        kind: "edit",
+        status: "completed",
+        input: {
+          Path: "/repo/a.ts",
+          Edits: [
+            { Target: "const a = 1;", Replacement: "const a = 2;" },
+            { Target: "const b = 1;", Replacement: "const b = 3;" },
+          ],
+          ArtifactMetadata: {
+            Summary: "Plan update",
+            UserFacing: true,
+            RequestFeedback: true,
+          },
+        },
+        output: null,
+        locations: [],
+      },
+      { sessionId: "s1" },
+    );
+    expect(multiEdit.detail).toMatchObject({
+      type: "edit",
+      filePath: "/repo/a.ts",
+      unifiedDiff: expect.stringContaining("@@ edit #2 @@"),
+    });
+    expect(multiEdit.metadata).toMatchObject({
+      antigravityArtifact: {
+        path: "/repo/a.ts",
+        fileName: "a.ts",
+        summary: "Plan update",
+        userFacing: true,
+        requestFeedback: true,
+      },
+    });
+
+    const sub = mapToolCall(
+      {
+        id: "call_sub",
+        name: "invoke_subagent",
+        title: "Invoke subagent",
+        status: "completed",
+        input: { TypeName: "research", Role: "Code Auditor", Prompt: "Check auth" },
+        output: { text: "Spawned 7411f3d9-6001-4b3d-8702-3d6cbe91f700" },
+        locations: [],
+      },
+      { sessionId: "s1" },
+    );
+    expect(sub.detail).toMatchObject({
+      type: "sub_agent",
+      subAgentType: "research",
+      description: "Code Auditor",
+      childSessionId: "7411f3d9-6001-4b3d-8702-3d6cbe91f700",
+    });
+
+    const workflow = mapToolCall(
+      {
+        id: "call_wf",
+        name: "run_workflow",
+        title: "Run workflow",
+        status: "completed",
+        input: { Description: "Parallel lint audit", ScriptPath: "/tmp/audit.py" },
+        output: { text: "Logs:\nAll green" },
+        locations: [],
+      },
+      { sessionId: "s1" },
+    );
+    expect(workflow.detail).toMatchObject({
+      type: "plain_text",
+      label: "Parallel lint audit",
+      icon: "sparkles",
+    });
+
+    const swarmCall = mapToolCall(
+      {
+        id: "call_sw",
+        name: "swarm",
+        title: "Swarm",
+        status: "completed",
+        input: { action: "add", name: "verifier", model: "gemini-4-neon", brief: "Verify diffs" },
+        output: { text: "Added @verifier" },
+        locations: [],
+      },
+      { sessionId: "s1" },
+    );
+    expect(swarmCall.detail).toMatchObject({
+      type: "plain_text",
+      label: "Swarm · add @verifier",
+      icon: "bot",
+    });
+  });
+
+  it("watches Swarm files via fs.watch, parses board/members/plan/edges, and reads worker transcripts", async () => {
+    const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-swarm-"));
+    directories.push(appDataDir);
+    const coordId = "11111111-1111-4111-8111-111111111111";
+    const workerId = "22222222-2222-4222-8222-222222222222";
+    const brainDir = path.join(appDataDir, "brain", coordId);
+    const swarmDir = path.join(brainDir, ".system_generated", "swarm");
+    await mkdir(brainDir, { recursive: true });
+
+    const snapshots: Array<Awaited<ReturnType<typeof readSwarmSnapshot>>> = [];
+    const stop = watchSwarmDirectory({
+      agentId: "agent-1",
+      conversationId: coordId,
+      appDataDir,
+      onSnapshot: (snap) => snapshots.push(snap),
+    });
+
+    try {
+      await expect.poll(() => snapshots.length).toBeGreaterThanOrEqual(1);
+      expect(snapshots[0]?.active).toBe(false);
+
+      await mkdir(swarmDir, { recursive: true });
+      await writeFile(
+        path.join(swarmDir, "plan.json"),
+        JSON.stringify({
+          goal: { title: "Refactor auth module", line: "Split token logic and verify tests." },
+          tasks: { worker1: "Implement token refresh", verifier: "Run integration suite" },
+          threads: [
+            {
+              id: "t1",
+              title: "Auth Core",
+              goal: "Zero regressions",
+              tasks: ["worker1", "verifier"],
+            },
+          ],
+        }),
+      );
+      await writeFile(
+        path.join(swarmDir, "members.json"),
+        JSON.stringify({
+          title: "Auth Swarm",
+          members: {
+            coordinator: { conversation_id: coordId, model: "gemini-4-neon", role: "coordinator" },
+            worker1: { conversation_id: workerId, model: "gemini-4-hydrogen", role: "worker" },
+            verifier: {
+              phase: "RUNNING",
+              wait_since: 2,
+              model: "gemini-4-neon",
+              role: "verifier",
+            },
+          },
+        }),
+      );
+      await writeFile(
+        path.join(swarmDir, "board.jsonl"),
+        [
+          JSON.stringify({
+            seq: 1,
+            agent: "coordinator",
+            text: "@worker1 implement refresh",
+            time: "2026-12-08T09:00:01Z",
+          }),
+          JSON.stringify({
+            seq: 2,
+            agent: "worker1",
+            text: "Done, @verifier please check",
+            time: "2026-12-08T09:01:00Z",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      await expect.poll(() => snapshots.at(-1)?.totalPosts ?? 0, { timeout: 3_000 }).toBe(2);
+
+      const latest = snapshots.at(-1)!;
+      expect(latest.active).toBe(true);
+      expect(latest.title).toBe("Auth Swarm");
+      expect(latest.plan?.goalTitle).toBe("Refactor auth module");
+      expect(latest.members.map((m) => [m.name, m.state])).toEqual([
+        ["coordinator", "working"],
+        ["worker1", "working"],
+        ["verifier", "waiting"],
+      ]);
+      expect(latest.edges).toEqual([
+        { from: "coordinator", to: "worker1", count: 1 },
+        { from: "worker1", to: "verifier", count: 1 },
+      ]);
+
+      const workerLogsDir = path.join(appDataDir, "brain", workerId, ".system_generated", "logs");
+      await mkdir(workerLogsDir, { recursive: true });
+      await writeFile(
+        path.join(workerLogsDir, "transcript.jsonl"),
+        [
+          JSON.stringify({
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            content: "Checking token store",
+          }),
+          JSON.stringify({
+            step_index: 2,
+            type: "GENERIC",
+            tool: "run_command",
+            status: "DONE",
+            content: "tests ok",
+          }),
+        ].join("\n") + "\n",
+      );
+      const transcript = await readWorkerTranscript({ appDataDir, workerConversationId: workerId });
+      expect(transcript.totalSteps).toBe(2);
+      expect(transcript.steps[1]).toMatchObject({
+        kind: "tool",
+        title: "run_command",
+        summary: "tests ok",
+      });
+    } finally {
+      stop();
+    }
+  });
+
+  it("watches Artifacts with runtime RequestFeedback hints and blocks path traversal", async () => {
+    const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-artifacts-"));
+    directories.push(appDataDir);
+    const convId = "33333333-3333-4333-8333-333333333333";
+    const brainDir = path.join(appDataDir, "brain", convId);
+    await mkdir(brainDir, { recursive: true });
+
+    const registry = new AntigravitySessionRegistry();
+    registry.bind({
+      agentId: "agent-a",
+      conversationId: convId,
+      appDataDir,
+      cwd: "/repo",
+      boundarySessionId: "b-1",
+    });
+
+    const planPath = path.join(brainDir, "teamwork-prompt.md");
+    await writeFile(planPath, "# Teamwork Prompt\nProject dir: ~/teamwork_projects/demo-app\n");
+    await writeFile(
+      `${planPath}.metadata.json`,
+      JSON.stringify({
+        summary: "Scoping prompt for review",
+        userFacing: true,
+        updatedAt: "2026-12-08T10:00:00Z",
+      }),
+    );
+    registry.recordArtifactHint("b-1", {
+      path: planPath,
+      summary: "Scoping prompt for review",
+      userFacing: true,
+      requestFeedback: true,
+    });
+
+    const snapshots: Array<Awaited<ReturnType<typeof readArtifactsSnapshot>>> = [];
+    const stop = watchArtifactsDirectory({
+      agentId: "agent-a",
+      conversationId: convId,
+      appDataDir,
+      registry,
+      onSnapshot: (snap) => snapshots.push(snap),
+    });
+
+    try {
+      await expect.poll(() => snapshots.at(-1)?.artifacts.length ?? 0).toBe(1);
+      const snap = snapshots.at(-1)!;
+      expect(snap.pendingFeedbackCount).toBe(1);
+      expect(snap.teamworkDir).toContain("teamwork_projects/demo-app");
+
+      const content = await readArtifactContent({
+        conversationId: convId,
+        appDataDir,
+        targetPath: planPath,
+        registry,
+      });
+      expect(content.content).toContain("# Teamwork Prompt");
+      expect(content.requestFeedback).toBe(true);
+
+      await expect(
+        readArtifactContent({
+          conversationId: convId,
+          appDataDir,
+          targetPath: path.join(appDataDir, "outside.md"),
+          registry,
+        }),
+      ).rejects.toThrow(/outside this conversation/);
+    } finally {
+      stop();
+    }
+  });
+
+  it("bridges .system_generated/subagents and child transcript.jsonl into Paseo subagent events", async () => {
+    const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-subagent-"));
+    directories.push(appDataDir);
+    const parentConvId = "44444444-4444-4444-8444-444444444444";
+    const childConvId = "55555555-5555-4555-8555-555555555555";
+    const subagentsDir = path.join(
+      appDataDir,
+      "brain",
+      parentConvId,
+      ".system_generated",
+      "subagents",
+    );
+    const childLogsDir = path.join(appDataDir, "brain", childConvId, ".system_generated", "logs");
+    await mkdir(subagentsDir, { recursive: true });
+    await mkdir(childLogsDir, { recursive: true });
+
+    const events: ProviderEvent[] = [];
+    const bridge = new AntigravitySubagentBridge({
+      parentBoundarySessionId: "parent-boundary",
+      conversationId: parentConvId,
+      appDataDir,
+      cwd: "/repo",
+      emit: (event) => events.push(event),
+    });
+    bridge.noteParentToolCall("call_sub_1", "DeepInvestigator");
+    bridge.start();
+
+    try {
+      await writeFile(
+        path.join(childLogsDir, "transcript.jsonl"),
+        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", content: "Found root cause" }) +
+          "\n",
+      );
+      await writeFile(
+        path.join(subagentsDir, `${childConvId}.json`),
+        JSON.stringify({
+          conversationId: childConvId,
+          subagentDescriptor: { typeName: "self", role: "DeepInvestigator" },
+          state: "SUBAGENT_STATE_ALIVE",
+          workspaceUris: ["file:///repo"],
+        }),
+      );
+
+      const hasTimelineItem = () => events.some((e) => e.type === "timeline.item");
+      const hasCompletedTurn = () =>
+        events.some((e) => e.type === "session.turn" && e.state === "completed");
+
+      await expect.poll(hasTimelineItem, { timeout: 3_000 }).toBe(true);
+
+      expect(events.find((e) => e.type === "session.opened")).toMatchObject({
+        type: "session.opened",
+        parentSessionId: "parent-boundary",
+        toolCallId: "call_sub_1",
+        title: "DeepInvestigator",
+        restoration: "parent",
+      });
+
+      await writeFile(
+        path.join(subagentsDir, `${childConvId}.json`),
+        JSON.stringify({
+          conversationId: childConvId,
+          subagentDescriptor: { typeName: "self", role: "DeepInvestigator" },
+          state: "SUBAGENT_STATE_COMPLETED",
+          workspaceUris: ["file:///repo"],
+        }),
+      );
+
+      await expect.poll(hasCompletedTurn, { timeout: 3_000 }).toBe(true);
+    } finally {
+      bridge.stop();
+    }
+  });
+
+  it("marks alive subagent turn completed on final DONE PLANNER_RESPONSE without tool_calls", async () => {
+    const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-subagent-alive-"));
+    directories.push(appDataDir);
+    const parentConvId = "66666666-6666-4666-8666-666666666666";
+    const childConvId = "77777777-7777-4777-8777-777777777777";
+    const subagentsDir = path.join(
+      appDataDir,
+      "brain",
+      parentConvId,
+      ".system_generated",
+      "subagents",
+    );
+    const childLogsDir = path.join(appDataDir, "brain", childConvId, ".system_generated", "logs");
+    await mkdir(subagentsDir, { recursive: true });
+    await mkdir(childLogsDir, { recursive: true });
+
+    const events: ProviderEvent[] = [];
+    const bridge = new AntigravitySubagentBridge({
+      parentBoundarySessionId: "parent-boundary",
+      conversationId: parentConvId,
+      appDataDir,
+      cwd: "/repo",
+      emit: (event) => events.push(event),
+    });
+    bridge.start();
+
+    try {
+      await writeFile(
+        path.join(subagentsDir, `${childConvId}.json`),
+        JSON.stringify({
+          conversationId: childConvId,
+          subagentDescriptor: { typeName: "research", role: "Line Counter" },
+          state: "SUBAGENT_STATE_ALIVE",
+          workspaceUris: ["file:///repo"],
+        }),
+      );
+      await writeFile(
+        path.join(childLogsDir, "transcript.jsonl"),
+        [
+          JSON.stringify({
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [{ name: "read_file" }],
+          }),
+          JSON.stringify({
+            step_index: 2,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "demo.txt has 3 lines",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      const isCompletedTurn = (e: ProviderEvent) =>
+        e.type === "session.turn" && e.state === "completed";
+      const hasCompleted = () => events.some(isCompletedTurn);
+      await expect.poll(hasCompleted, { timeout: 3_000 }).toBe(true);
+      expect(events.find((e) => e.type === "session.opened")).toMatchObject({
+        type: "session.opened",
+        capabilities: [],
+      });
+    } finally {
+      bridge.stop();
+    }
+  });
+
+  it("advertises session.subsession on parent session.opened and intercepts synthetic child close", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1 } });
+        }
+        if (method === "session/new") {
+          send({ id, result: { sessionId: "native-parent-1", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+        }
+      });
+    `);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["session.subsession", "prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      expect(connection.capabilities).toContain("session.subsession");
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "parent-1",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      const isParentOpened = (e: ProviderEvent) =>
+        e.type === "session.opened" && e.sessionId === "parent-1";
+      const findParentOpened = () => events.find(isParentOpened);
+      await expect.poll(findParentOpened).toMatchObject({
+        type: "session.opened",
+        sessionId: "parent-1",
+        capabilities: expect.arrayContaining(["session.subsession"]),
+      });
+
+      await connection.send({
+        type: "session.close",
+        sessionId: "agy-subagent:child-synthetic-1",
+      });
+      expect(events).toContainEqual({
+        type: "session.closed",
+        sessionId: "agy-subagent:child-synthetic-1",
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+});

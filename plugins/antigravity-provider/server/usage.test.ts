@@ -209,3 +209,51 @@ it("reports API key sign-in as having no subscription quota", async () => {
     },
   });
 });
+
+it("prefers `agy usage --json` (1.5.22+) without falling back to `-p /usage`", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-direct-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  const callsPath = path.join(directory, "calls.json");
+  await writeFile(
+    cli,
+    `
+    const { appendFileSync } = require("node:fs");
+    appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+    if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(["usage", "--json"])) process.exit(2);
+    console.log(JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [{
+            name: "Gemini Models",
+            buckets: [{
+              id: "gemini-weekly",
+              name: "Weekly Limit Remaining",
+              window: "weekly",
+              remaining_fraction: 0.5,
+              reset_time: "2026-12-13T01:10:08Z"
+            }]
+          }]
+        }
+      }
+    }));
+  `,
+  );
+  const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
+  const source = new Usage().registration();
+  const [account] = await source.discover({ kind: "global", launch });
+  expect(await source.fetch(account!.input)).toMatchObject({
+    status: "available",
+    windows: [
+      { id: "gemini-weekly", usedPct: expect.closeTo(50), remainingPct: expect.closeTo(50) },
+    ],
+  });
+  const { readFile } = await import("node:fs/promises");
+  const invocations = (await readFile(callsPath, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[]);
+  expect(invocations).toEqual([["usage", "--json"]]);
+});

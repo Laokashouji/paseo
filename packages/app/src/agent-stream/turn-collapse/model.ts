@@ -55,6 +55,10 @@ function isLiveInteractiveCardItem(item: StreamItem): boolean {
   );
 }
 
+function isPinnedArtifactCardItem(item: StreamItem): boolean {
+  return item.kind === "plugin" && item.itemKind === "antigravity-artifact";
+}
+
 function summarizeTurn(
   items: readonly StreamItem[],
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
@@ -62,6 +66,7 @@ function summarizeTurn(
   const calls: (ToolCallItem | ThoughtItem)[] = [];
   const countedSources = new Set<string>();
   for (const item of items) {
+    if (isPinnedArtifactCardItem(item)) continue;
     const source = item.kind === "plugin" ? item.source : item;
     if (!source || (source.kind !== "tool_call" && source.kind !== "thought")) continue;
     if (isTurnTrigger(source) || isLiveInteractiveCardItem(source) || countedSources.has(source.id))
@@ -126,7 +131,8 @@ function staysVisibleWhenCollapsed(item: StreamItem): boolean {
     isTurnTrigger(item) ||
     item.kind === "compaction" ||
     item.kind === "provider_switch" ||
-    isLiveInteractiveCardItem(item)
+    isLiveInteractiveCardItem(item) ||
+    isPinnedArtifactCardItem(item)
   );
 }
 

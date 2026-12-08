@@ -152,6 +152,8 @@ export interface AcpToolCallSnapshot {
   locations: readonly string[];
   /** The row Paseo shows. Without it, Paseo builds the standard row for the call's ACP `kind`. */
   detail?: ProviderToolCallDetail;
+  /** Optional structured metadata preserved onto the emitted tool_call timeline item. */
+  metadata?: Readonly<Record<string, JsonValue>>;
 }
 
 export type AcpVendorUpdate =

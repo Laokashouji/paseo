@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { DEFAULT_TRUSTED_PLUGIN_IDS } from "./defaults";
 import type { PluginExecutionDecision } from "./storage";
 import {
   PluginExecutionApprovals,
@@ -14,10 +15,7 @@ export type {
   PluginExecutionApprovalsOptions,
   PluginExecutionDecision,
 };
-export { PluginExecutionApprovals };
-
-/** Built-in plugins shipped with Paseo whose client bundles are trusted by default. */
-export const DEFAULT_TRUSTED_PLUGIN_IDS: ReadonlySet<string> = new Set(["session-archive"]);
+export { DEFAULT_TRUSTED_PLUGIN_IDS, PluginExecutionApprovals };
 
 export const pluginExecutionApprovals = new PluginExecutionApprovals(AsyncStorage, {
   defaultTrustedPluginIds: DEFAULT_TRUSTED_PLUGIN_IDS,

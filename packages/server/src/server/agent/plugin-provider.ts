@@ -57,6 +57,7 @@ import type {
   AgentRunResult,
   AgentSession,
   AgentSessionConfig,
+  AgentSessionForkInput,
   AgentSlashCommand,
   AgentStreamEvent,
   AgentTimelineItem,
@@ -161,17 +162,23 @@ function providerError(error: ProviderError): Error {
   });
 }
 
-function isProviderRequestReply(
-  event: ProviderEvent,
-): event is Extract<
+function isProviderRequestReply(event: ProviderEvent): event is Extract<
   ProviderEvent,
-  { type: "request.completed" | "catalog" | "sessions" | "session.can_stop_runtime" }
+  {
+    type:
+      | "request.completed"
+      | "catalog"
+      | "sessions"
+      | "session.can_stop_runtime"
+      | "session.forked";
+  }
 > {
   return (
     event.type === "request.completed" ||
     event.type === "catalog" ||
     event.type === "sessions" ||
-    event.type === "session.can_stop_runtime"
+    event.type === "session.can_stop_runtime" ||
+    event.type === "session.forked"
   );
 }
 
@@ -785,17 +792,30 @@ class ProviderRuntime {
   private finishRequest(
     event: Extract<
       ProviderEvent,
-      { type: "request.completed" | "catalog" | "sessions" | "session.can_stop_runtime" }
+      {
+        type:
+          | "request.completed"
+          | "catalog"
+          | "sessions"
+          | "session.can_stop_runtime"
+          | "session.forked";
+      }
     >,
   ): void {
     const request = this.requests.get(event.requestId);
     if (!request) return;
     if (
-      event.type === "session.can_stop_runtime" &&
+      (event.type === "session.can_stop_runtime" || event.type === "session.forked") &&
       this.providerSessions.get(event.sessionId)?.id !== request.sessionId
     ) {
       this.requests.delete(event.requestId);
-      request.reject(new Error("Runtime safety response belongs to another session"));
+      request.reject(
+        new Error(
+          event.type === "session.forked"
+            ? "Session fork response belongs to another session"
+            : "Runtime safety response belongs to another session",
+        ),
+      );
       return;
     }
     this.requests.delete(event.requestId);
@@ -927,6 +947,23 @@ class ProviderRuntimeSession {
     const input = { ...token, sessionId: this.providerSessionId };
     requireProviderCapabilities(this.capabilities, input);
     await this.runtime.complete(input);
+  }
+
+  async fork(options: { cwd?: string; title?: string }): Promise<ProviderPersistence> {
+    this.assertLiveForRequest();
+    const input: Extract<ProviderInput, { type: "session.fork" }> = {
+      type: "session.fork",
+      requestId: randomUUID(),
+      sessionId: this.providerSessionId,
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+      ...(options.title ? { title: options.title } : {}),
+    };
+    requireProviderCapabilities(this.capabilities, input);
+    const event = await this.runtime.complete(input);
+    if (event.type !== "session.forked") {
+      throw new Error("Invalid session fork response");
+    }
+    return event.persistence;
   }
 
   async interrupt(): Promise<void> {
@@ -1585,6 +1622,7 @@ class PluginAgentSession implements AgentSession {
       ...capabilities,
       supportsRewindConversation: capabilities.supportsRewindConversation && resumable,
       supportsRewindBoth: capabilities.supportsRewindBoth && resumable,
+      supportsNativeFork: capabilities.supportsNativeFork && resumable,
     };
   }
 
@@ -1821,6 +1859,24 @@ class PluginAgentSession implements AgentSession {
   async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
     await this.revert(input.messageId, "both");
     return { kind: "at_target" };
+  }
+
+  async forkSession(input: AgentSessionForkInput): Promise<AgentPersistenceHandle> {
+    this.assertReplayComplete();
+    if (
+      input.nextUserMessageId ||
+      input.currentTurnUserMessageId ||
+      input.boundaryAssistantMessageId
+    ) {
+      throw new Error(
+        `Provider '${this.provider}' only supports native session fork from the latest turn.`,
+      );
+    }
+    const persistence = await this.bridge.fork({
+      cwd: input.targetCwd,
+      title: input.title,
+    });
+    return persistenceHandle(this.provider, persistence);
   }
 
   timelineHistory(): ImportedProviderSession["timeline"] {
@@ -2298,6 +2354,7 @@ function agentCapabilities(capabilities: readonly string[]): AgentCapabilityFlag
     supportsRewindConversation: supports("session.revert.conversation"),
     supportsRewindFiles: supports("session.revert.files"),
     supportsRewindBoth: supports("session.revert.both"),
+    supportsNativeFork: supports("session.fork"),
   };
 }
 

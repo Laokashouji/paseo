@@ -95,6 +95,40 @@ function formatShortLabel(groupLabel: string, window: string): string {
   return groupLabel ? `${groupLabel} ${period}` : period;
 }
 
+/**
+ * Prefer `agy usage --json` (added in agy 1.5.22, checks quota without creating a conversation)
+ * and fall back to `agy -p /usage --output-format json` for older CLI builds.
+ */
+async function fetchUsageResponse(
+  launch: ProviderLaunch,
+  prefix: readonly string[],
+): Promise<z.infer<typeof response>> {
+  const execOptions = {
+    env: launch.env,
+    timeout: 18_000,
+    maxBuffer: 1024 * 1024,
+  };
+  try {
+    const direct = await execCommand(launch.command, [...prefix, "usage", "--json"], execOptions);
+    const parsed = response.safeParse(JSON.parse(direct.stdout));
+    if (parsed.success) return parsed.data;
+  } catch {
+    // Fall back to legacy `-p /usage --output-format json` below.
+  }
+
+  let legacy;
+  try {
+    legacy = await execCommand(
+      launch.command,
+      [...prefix, "-p", "/usage", "--output-format", "json"],
+      execOptions,
+    );
+  } catch {
+    throw new Error("Antigravity usage command failed or timed out. Check that agy is signed in.");
+  }
+  return response.parse(JSON.parse(legacy.stdout));
+}
+
 export class Usage {
   private readonly launches = new Map<string, ProviderLaunch>();
 
@@ -123,23 +157,8 @@ export class Usage {
         if (!launch) throw new Error("Antigravity launch no longer exists");
         const acpIndex = launch.args.indexOf("acp");
         if (acpIndex < 0) throw new Error("Antigravity launch does not contain the acp subcommand");
-        let result;
-        try {
-          result = await execCommand(
-            launch.command,
-            [...launch.args.slice(0, acpIndex), "-p", "/usage", "--output-format", "json"],
-            {
-              env: launch.env,
-              timeout: 18_000,
-              maxBuffer: 1024 * 1024,
-            },
-          );
-        } catch {
-          throw new Error(
-            "Antigravity usage command failed or timed out. Check that agy is signed in.",
-          );
-        }
-        const data = response.parse(JSON.parse(result.stdout));
+        const prefix = launch.args.slice(0, acpIndex);
+        const data = await fetchUsageResponse(launch, prefix);
         if (data.status !== "SUCCESS") {
           const message = data.error || data.response || `agy usage returned ${data.status}`;
           if (isApiKeySignIn(message)) {

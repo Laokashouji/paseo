@@ -4680,3 +4680,120 @@ test("surfaces inline session.runtime_failed before session.prompt_result withou
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("bridges plugin session.fork to AgentManager.forkAgent at latest turn and rejects mid-history cut", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-plugin-fork-"));
+  const logger = createTestLogger();
+  const forkRequests: Array<{ sessionId: string; cwd?: string; title?: string }> = [];
+
+  let turnSeq = 0;
+  const harness = createProviderHarness({
+    capabilities: [...CAPABILITIES, "session.fork"],
+    completeTurn: false,
+    async handleInput(input, emit) {
+      if (input.type === "session.prompt") {
+        turnSeq += 1;
+        const turnId = `turn-${turnSeq}`;
+        const text =
+          input.prompt.input.type === "message"
+            ? input.prompt.input.content
+                .map((part) => (part.type === "text" ? part.text : ""))
+                .join("")
+            : input.prompt.input.name;
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "turn", turnId },
+        });
+        emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            type: "user_message",
+            id: `user-${turnSeq}`,
+            messageId: `provider-user-${turnSeq}`,
+            clientMessageId: input.prompt.clientMessageId,
+            text,
+          },
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            type: "assistant_message",
+            id: `assistant-${turnSeq}`,
+            messageId: `provider-assistant-${turnSeq}`,
+            text: `reply-${turnSeq}`,
+          },
+        });
+        emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "completed" });
+        return true;
+      }
+      if (input.type !== "session.fork") return false;
+      forkRequests.push({
+        sessionId: input.sessionId,
+        cwd: input.cwd,
+        title: input.title,
+      });
+      emit({
+        type: "session.forked",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        persistence: { version: 1, data: { sessionId: `forked-${input.sessionId}` } },
+      });
+      return true;
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    {
+      ...harness.registration,
+      id: "forkable-plugin",
+      label: "Forkable Plugin",
+    },
+  ]);
+  const manager = new AgentManager({
+    logger,
+    clients: plugins.clients(),
+    providerDefinitions: plugins.definitions(),
+  });
+
+  try {
+    const source = await manager.createAgent({ provider: "forkable-plugin", cwd: dir }, undefined, {
+      workspaceId: undefined,
+    });
+    expect(source.capabilities.supportsNativeFork).toBe(true);
+
+    await manager.runAgent(source.id, "first turn");
+    await manager.runAgent(source.id, "second turn");
+
+    const forked = await manager.forkAgent({
+      sourceAgentId: source.id,
+      title: "Branch A",
+    });
+    expect(forked.id).not.toBe(source.id);
+    expect(forked.config.title).toBe("Branch A");
+    expect(forkRequests).toHaveLength(1);
+    expect(forkRequests[0]).toMatchObject({ cwd: dir, title: "Branch A" });
+
+    // Mid-history boundary cut is rejected cleanly so clients can fall back to summary fork.
+    const rows = await manager.getTimelineRows(source.id);
+    const head = await manager.getLoadedTimelineHead(source.id);
+    const firstUser = rows.find((row) => row.item.type === "user_message");
+    expect(firstUser).toBeDefined();
+    expect(head).not.toBeNull();
+    await expect(
+      manager.forkAgent({
+        sourceAgentId: source.id,
+        boundaryCursor: { epoch: head!.epoch, seq: firstUser!.seq },
+      }),
+    ).rejects.toThrow(/only supports native session fork from the latest turn/);
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
