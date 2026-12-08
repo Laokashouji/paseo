@@ -124,10 +124,12 @@ export function syncPluginCatalog({
             const installed = await client.listPlugins().catch(() => null);
             if (cancelled) return undefined;
             if (installed !== null) {
-              approvals.pruneHostPlugins(
-                serverId,
-                installed.map((item) => item.id),
-              );
+              // Keep active catalog IDs alongside installed plugins so built-in plugins
+              // (absent from `listPlugins()`) never lose saved execution decisions.
+              approvals.pruneHostPlugins(serverId, [
+                ...installed.map((item) => item.id),
+                ...catalogIds,
+              ]);
             }
           }
         }

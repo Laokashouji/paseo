@@ -26,12 +26,19 @@ export interface PluginExecutionApprovalQueueState {
   totalInBatch: number;
 }
 
+export interface PluginExecutionApprovalsOptions {
+  /** Built-in plugin IDs trusted by default without per-host execution prompts. */
+  defaultTrustedPluginIds?: ReadonlySet<string>;
+}
+
 const IDLE_QUEUE_STATE: PluginExecutionApprovalQueueState = {
   current: null,
   pendingCount: 0,
   step: 0,
   totalInBatch: 0,
 };
+
+const EMPTY_PLUGIN_ID_SET: ReadonlySet<string> = new Set();
 
 function pluginKey(serverId: string, pluginId: string): string {
   return `${serverId}\0${pluginId}`;
@@ -64,7 +71,14 @@ export class PluginExecutionApprovals {
   private bypassWriteGeneration = 0;
   private bypassPersistDirty = false;
 
-  constructor(private readonly storage: PluginExecutionApprovalStorage) {}
+  private readonly defaultTrustedPluginIds: ReadonlySet<string>;
+
+  constructor(
+    private readonly storage: PluginExecutionApprovalStorage,
+    options?: PluginExecutionApprovalsOptions,
+  ) {
+    this.defaultTrustedPluginIds = options?.defaultTrustedPluginIds ?? EMPTY_PLUGIN_ID_SET;
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -150,7 +164,8 @@ export class PluginExecutionApprovals {
   }
 
   getEffectiveDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
-    return this.bypass ? null : this.getDecision(serverId, pluginId);
+    if (this.bypass || this.defaultTrustedPluginIds.has(pluginId)) return null;
+    return this.getDecision(serverId, pluginId);
   }
 
   getDecidedPluginIds(serverId: string): string[] {
@@ -159,6 +174,9 @@ export class PluginExecutionApprovals {
   }
 
   isApproved(serverId: string, pluginId: string): boolean {
+    if (this.defaultTrustedPluginIds.has(pluginId)) {
+      return true;
+    }
     if (!this.hydrated) {
       if (this.preHydrationBypass === true) {
         return true;
@@ -188,9 +206,12 @@ export class PluginExecutionApprovals {
     }
     const activeIds = new Set(pluginIds);
     let changed = this.pruneQueue(
-      (item) => item.serverId === serverId && !activeIds.has(item.pluginId),
+      (item) =>
+        item.serverId === serverId &&
+        (!activeIds.has(item.pluginId) || this.defaultTrustedPluginIds.has(item.pluginId)),
     );
     for (const pluginId of pluginIds) {
+      if (this.defaultTrustedPluginIds.has(pluginId)) continue;
       if (this.getDecision(serverId, pluginId) !== null) continue;
       if (this.queue.some((item) => item.serverId === serverId && item.pluginId === pluginId)) {
         continue;
@@ -235,6 +256,7 @@ export class PluginExecutionApprovals {
 
   /** Directly records a user decision (e.g. Allow or Block from Settings -> Plugins). */
   setDecision(serverId: string, pluginId: string, decision: PluginExecutionDecision): void {
+    if (this.defaultTrustedPluginIds.has(pluginId)) return;
     const previous = this.getDecision(serverId, pluginId);
     const removedPending = this.pruneQueue(
       (item) => item.serverId === serverId && item.pluginId === pluginId,
@@ -320,9 +342,14 @@ export class PluginExecutionApprovals {
         return false;
       }),
     ]);
+    let droppedDefaultTrusted = false;
     for (const [serverId, entries] of Object.entries(loaded)) {
       if (this.preHydrationClearedHosts.has(serverId)) continue;
       for (const [pluginId, decision] of Object.entries(entries)) {
+        if (this.defaultTrustedPluginIds.has(pluginId)) {
+          droppedDefaultTrusted = true;
+          continue;
+        }
         if (this.preHydrationOverrides.has(pluginKey(serverId, pluginId))) continue;
         this.writeDecisionToMap(serverId, pluginId, decision);
       }
@@ -337,7 +364,7 @@ export class PluginExecutionApprovals {
       this.pruneQueue(() => true);
     }
     this.hydrated = true;
-    if (hadPreHydrationDecisionEdits) {
+    if (hadPreHydrationDecisionEdits || droppedDefaultTrusted) {
       this.schedulePersist();
     }
     this.publish();

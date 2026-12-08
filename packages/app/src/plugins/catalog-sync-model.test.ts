@@ -694,8 +694,11 @@ function memoryApprovalStorage(initial?: Record<string, Record<string, "approved
   };
 }
 
-function approvalHarness(initial?: Record<string, Record<string, "approved" | "declined">>) {
-  const approvals = new PluginExecutionApprovals(memoryApprovalStorage(initial));
+function approvalHarness(
+  initial?: Record<string, Record<string, "approved" | "declined">>,
+  approvalOptions?: { defaultTrustedPluginIds?: ReadonlySet<string> },
+) {
+  const approvals = new PluginExecutionApprovals(memoryApprovalStorage(initial), approvalOptions);
   const executed: string[] = [];
   let disposals = 0;
   const registry = new PluginRegistry({
@@ -953,4 +956,35 @@ it("activates queued and declined plugins immediately when bypass turns on, and 
   expect(h.disposals()).toBe(2);
   expect(h.approvals.getQueueState().current?.pluginId).toBe("pending");
   expect(h.approvals.getQueueState().pendingCount).toBe(1);
+});
+
+it("keeps saved decisions for active catalog-only built-in plugins when pruning against listPlugins", async () => {
+  const h = approvalHarness({
+    host: { "builtin-client": "approved", "disabled-plugin": "approved" },
+  });
+  // Built-in plugin is present in catalog, absent from listPlugins(); disabled user plugin is the inverse.
+  h.client.catalog = [probeEntry("builtin-client")];
+  h.client.installedPlugins = [
+    { id: "disabled-plugin", path: "/tmp/disabled", enabled: false, status: "disabled" },
+  ];
+  h.sync({ pluginManagementSupported: true });
+
+  await expect.poll(() => h.client.listFetches).toBe(1);
+  expect(h.approvals.getDecision("host", "builtin-client")).toBe("approved");
+  expect(h.approvals.getDecision("host", "disabled-plugin")).toBe("approved");
+  expect(h.approvals.getQueueState().current).toBeNull();
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["builtin-client"]);
+});
+
+it("executes default-trusted built-in plugins without prompting while still prompting third-party plugins", async () => {
+  const h = approvalHarness(undefined, {
+    defaultTrustedPluginIds: new Set(["session-archive"]),
+  });
+  h.client.catalog = [probeEntry("session-archive"), probeEntry("third-party")];
+  h.sync({ pluginManagementSupported: true });
+
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("third-party");
+  expect(h.approvals.getQueueState().totalInBatch).toBe(1);
+  expect(h.executed).toEqual(["host/session-archive"]);
+  expect(h.registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["session-archive"]);
 });

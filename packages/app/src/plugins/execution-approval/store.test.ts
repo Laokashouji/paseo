@@ -404,4 +404,49 @@ describe("PluginExecutionApprovals", () => {
     expect(approvals.isBypassDisableUnsaved()).toBe(false);
     expect(values.has("@paseo:plugin-execution-approval-bypass")).toBe(false);
   });
+
+  it("trusts default-trusted built-in plugins without prompting and drops stale stored decisions", async () => {
+    const storage = new MemoryStorage();
+    storage.values.set(
+      "@paseo:plugin-execution-approvals",
+      JSON.stringify({
+        "host-a": { "session-archive": "declined", alpha: "approved" },
+      }),
+    );
+
+    const approvals = new PluginExecutionApprovals(storage, {
+      defaultTrustedPluginIds: new Set(["session-archive"]),
+    });
+
+    // Trusted immediately even before hydration finishes.
+    expect(approvals.isApproved("host-a", "session-archive")).toBe(true);
+    expect(approvals.isApproved("host-b", "session-archive")).toBe(true);
+    expect(approvals.isApproved("host-a", "alpha")).toBe(false);
+
+    await approvals.load();
+    await approvals.flushPersistence();
+
+    expect(approvals.isApproved("host-a", "session-archive")).toBe(true);
+    expect(approvals.getDecision("host-a", "session-archive")).toBeNull();
+    expect(approvals.getEffectiveDecision("host-a", "session-archive")).toBeNull();
+    expect(approvals.getDecision("host-a", "alpha")).toBe("approved");
+    expect(JSON.parse(storage.values.get("@paseo:plugin-execution-approvals")!)).toEqual({
+      "host-a": { alpha: "approved" },
+    });
+
+    // Reconciling only prompts for non-default-trusted plugins.
+    approvals.reconcileHostPlugins("host-a", ["session-archive", "beta"]);
+    expect(approvals.getQueueState()).toMatchObject({
+      current: { serverId: "host-a", pluginId: "beta" },
+      step: 1,
+      totalInBatch: 1,
+      pendingCount: 1,
+    });
+
+    // Clearing host trust or calling setDecision never un-trusts built-in plugins.
+    approvals.setDecision("host-a", "session-archive", "declined");
+    approvals.clearHost("host-a");
+    expect(approvals.isApproved("host-a", "session-archive")).toBe(true);
+    expect(approvals.getDecision("host-a", "session-archive")).toBeNull();
+  });
 });

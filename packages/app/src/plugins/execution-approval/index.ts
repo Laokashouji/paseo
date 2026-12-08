@@ -5,16 +5,23 @@ import {
   PluginExecutionApprovals,
   type PluginExecutionApprovalQueueState,
   type PluginExecutionApprovalRequest,
+  type PluginExecutionApprovalsOptions,
 } from "./store";
 
 export type {
   PluginExecutionApprovalQueueState,
   PluginExecutionApprovalRequest,
+  PluginExecutionApprovalsOptions,
   PluginExecutionDecision,
 };
 export { PluginExecutionApprovals };
 
-export const pluginExecutionApprovals = new PluginExecutionApprovals(AsyncStorage);
+/** Built-in plugins shipped with Paseo whose client bundles are trusted by default. */
+export const DEFAULT_TRUSTED_PLUGIN_IDS: ReadonlySet<string> = new Set(["session-archive"]);
+
+export const pluginExecutionApprovals = new PluginExecutionApprovals(AsyncStorage, {
+  defaultTrustedPluginIds: DEFAULT_TRUSTED_PLUGIN_IDS,
+});
 
 export function usePluginExecutionApprovalQueue(): PluginExecutionApprovalQueueState {
   return useSyncExternalStore(
