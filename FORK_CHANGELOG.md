@@ -2,6 +2,13 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.20.502 - 2026-12-08
+
+### 修复
+
+- 默认信任内置「对话归档」插件，不再弹出运行确认窗口，并修复插件目录刷新时误删内置插件审批记录的问题
+- 桌面端划词浮层仅在当前活跃的对话面板生效，并修复 Markdown 输入框与代码编辑器在重复渲染时持续累积主题样式规则的问题
+
 ## 0.20.501 - 2026-12-08
 
 - **侧边栏管理主机**：在侧边栏的主机切换菜单中选择「管理主机」，即可打开主机设置。
