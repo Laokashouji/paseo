@@ -217,13 +217,30 @@ function parsePlannerStep(
   const content = readStr(record.content) ?? "";
   const thinking = readStr(record.thinking) ?? "";
   const summary = content || thinking;
-  if (!summary) return null;
-  return {
-    ...meta,
-    kind: "assistant",
-    title: content ? "Assistant" : "Thinking",
-    summary: truncateText(summary, 500),
-  };
+  if (summary) {
+    return {
+      ...meta,
+      kind: "assistant",
+      title: content ? "Assistant" : "Thinking",
+      summary: truncateText(summary, 500),
+    };
+  }
+  if (Array.isArray(record.tool_calls) && record.tool_calls.length > 0) {
+    const names = record.tool_calls
+      .map((tc) =>
+        tc && typeof tc === "object" && typeof (tc as Record<string, unknown>).name === "string"
+          ? ((tc as Record<string, unknown>).name as string)
+          : "tool",
+      )
+      .slice(0, 4);
+    return {
+      ...meta,
+      kind: "tool",
+      title: names[0] ?? "Tool",
+      summary: `调用工具：${names.join(", ")}`,
+    };
+  }
+  return null;
 }
 
 function parseUserStep(
@@ -303,14 +320,15 @@ function parseMembersRoster(
       if (!value || typeof value !== "object" || Array.isArray(value)) continue;
       const entry = value as Record<string, unknown>;
       const latestPost = latestPostByAgent.get(name);
-      const state = deriveMemberState(entry);
+      const waitSince = readWaitSince(entry);
+      const state = deriveMemberState(entry, waitSince);
       members.push({
         name,
         conversationId: readStr(entry.conversation_id) ?? readStr(entry.conversationId),
         model: readStr(entry.model),
         role: readStr(entry.role),
         state,
-        waitSince: readStr(entry.wait_since) ?? readStr(entry.waitSince),
+        waitSince,
         lastPostSeq: latestPost?.seq ?? null,
         lastPostPreview: latestPost ? truncateText(latestPost.text, 140) : null,
         taskSummary: plan?.tasks[name] ?? null,
@@ -341,14 +359,27 @@ function memberStateRank(state: SwarmMemberState): number {
   }
 }
 
-function deriveMemberState(entry: Record<string, unknown>): SwarmMemberState {
+function readWaitSince(entry: Record<string, unknown>): string | null {
+  const raw = entry.wait_since ?? entry.waitSince;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return `#${raw}`;
+  }
+  return readStr(raw);
+}
+
+function deriveMemberState(
+  entry: Record<string, unknown>,
+  waitSince: string | null,
+): SwarmMemberState {
   if (entry.killed === true) return "killed";
   const rawState = readStr(entry.state)?.toLowerCase();
   if (rawState === "working" || rawState === "active") return "working";
   if (rawState === "waiting" || rawState === "idle") return "waiting";
   if (rawState === "killed") return "killed";
   if (rawState === "stopped") return "stopped";
-  const waitSince = readStr(entry.wait_since) ?? readStr(entry.waitSince);
+  const rawPhase = readStr(entry.phase)?.toLowerCase();
+  if (rawPhase === "stopped") return "stopped";
+  if (rawPhase === "killed") return "killed";
   if (waitSince) return "waiting";
   return "working";
 }

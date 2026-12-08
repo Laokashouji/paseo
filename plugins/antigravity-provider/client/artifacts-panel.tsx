@@ -9,6 +9,7 @@ import {
   type ArtifactsSnapshot,
   type ArtifactSummary,
 } from "../shared/contracts.js";
+import { recordArtifactFeedbackDecision } from "./artifact-feedback-state.js";
 
 export interface ArtifactsPanelExtraParams {
   readonly path?: string;
@@ -149,6 +150,7 @@ export function ArtifactsPanel({
         comment: reviseComment.trim() || undefined,
       })
         .then(() => {
+          recordArtifactFeedbackDecision(params.agentId, activeArtifact.fileName, decision);
           toast.show(decision === "approve" ? "已发送批准并继续指令" : "已发送修改意见", {
             variant: "success",
           });

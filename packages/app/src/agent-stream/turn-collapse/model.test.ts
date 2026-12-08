@@ -334,4 +334,39 @@ describe("collapseTurns", () => {
     expect(ids(cardOnly.tail)).toEqual(["u2", "card-1", "r2"]);
     expect(cardOnly.summaryRowsByHostId.size).toBe(0);
   });
+
+  it("keeps Antigravity user-facing artifact cards visible when a completed turn collapses", () => {
+    const artifactCard: StreamItem = {
+      kind: "plugin",
+      id: "antigravity-artifact-1",
+      source: shell("write-artifact"),
+      timestamp: at,
+      pluginId: "antigravity-provider",
+      pluginItemId: "write-artifact/0",
+      itemKind: "antigravity-artifact",
+      version: 1,
+      data: {
+        path: "/brain/conv/plan.md",
+        fileName: "plan.md",
+        summary: "Plan",
+        userFacing: true,
+        requestFeedback: true,
+        toolName: "write_file",
+      },
+    };
+
+    const withOtherWork = collapse([user("u1"), shell("c1"), artifactCard, reply("r1")]);
+    expect(ids(withOtherWork.tail)).toEqual([
+      "u1",
+      "turn-summary:u1",
+      "antigravity-artifact-1",
+      "r1",
+    ]);
+    expect(withOtherWork.summaryRowsByHostId.get("u1")?.tools).toMatchObject({ commandCount: 1 });
+    expect(withOtherWork.hostIdByHiddenRowId.has("antigravity-artifact-1")).toBe(false);
+
+    const cardOnly = collapse([user("u2"), artifactCard, reply("r2")]);
+    expect(ids(cardOnly.tail)).toEqual(["u2", "antigravity-artifact-1", "r2"]);
+    expect(cardOnly.summaryRowsByHostId.size).toBe(0);
+  });
 });

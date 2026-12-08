@@ -15,6 +15,10 @@ import {
   submitArtifactFeedbackRpc,
   type ArtifactCardData,
 } from "../shared/contracts.js";
+import {
+  recordArtifactFeedbackDecision,
+  useArtifactFeedbackDecision,
+} from "./artifact-feedback-state.js";
 
 const toolArtifactMetaSchema = z.object({
   path: z.string().min(1),
@@ -56,11 +60,14 @@ export function AntigravityArtifactCard({
   const toast = useToast();
   const workspaceId = useAgent(agentId, (agent) => agent.workspaceId);
   const submitFeedback = useRpc(submitArtifactFeedbackRpc);
-  const [approved, setApproved] = useState(false);
+  const sharedDecision = useArtifactFeedbackDecision(agentId, item.data.fileName);
+  const approved = sharedDecision === "approve";
+  const revised = sharedDecision === "revise";
+  const resolved = approved || revised;
   const [submitting, setSubmitting] = useState(false);
 
   const onApprovePress = useCallback(() => {
-    if (submitting || approved) return;
+    if (submitting || resolved) return;
     setSubmitting(true);
     void submitFeedback({
       agentId,
@@ -68,7 +75,7 @@ export function AntigravityArtifactCard({
       decision: "approve",
     })
       .then(() => {
-        setApproved(true);
+        recordArtifactFeedbackDecision(agentId, item.data.fileName, "approve");
         toast.show("已批准并继续执行", { variant: "success" });
         return undefined;
       })
@@ -78,7 +85,7 @@ export function AntigravityArtifactCard({
       .finally(() => {
         setSubmitting(false);
       });
-  }, [agentId, approved, item.data.fileName, submitFeedback, submitting, toast]);
+  }, [agentId, item.data.fileName, resolved, submitFeedback, submitting, toast]);
 
   const approveBtnStyle = submitting ? styles.primaryBtnDisabled : styles.primaryBtn;
 
@@ -90,7 +97,7 @@ export function AntigravityArtifactCard({
           <Text style={styles.title} numberOfLines={1}>
             {item.data.fileName}
           </Text>
-          {item.data.requestFeedback && !approved ? (
+          {item.data.requestFeedback && !resolved ? (
             <View style={styles.pendingTag}>
               <Text style={styles.pendingTagText}>待确认</Text>
             </View>
@@ -98,6 +105,11 @@ export function AntigravityArtifactCard({
           {approved ? (
             <View style={styles.approvedTag}>
               <Text style={styles.approvedTagText}>已批准</Text>
+            </View>
+          ) : null}
+          {revised ? (
+            <View style={styles.approvedTag}>
+              <Text style={styles.approvedTagText}>已提意见</Text>
             </View>
           ) : null}
         </View>
@@ -110,7 +122,7 @@ export function AntigravityArtifactCard({
               styles={styles}
             />
           ) : null}
-          {item.data.requestFeedback && !approved ? (
+          {item.data.requestFeedback && !resolved ? (
             <Pressable disabled={submitting} onPress={onApprovePress} style={approveBtnStyle}>
               <Text style={styles.primaryBtnText}>{submitting ? "发送中…" : "批准并继续"}</Text>
             </Pressable>

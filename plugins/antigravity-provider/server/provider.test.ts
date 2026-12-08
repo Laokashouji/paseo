@@ -1899,7 +1899,8 @@ describe("Antigravity Phase 1 & 2 enhancements", () => {
             coordinator: { conversation_id: coordId, model: "gemini-4-neon", role: "coordinator" },
             worker1: { conversation_id: workerId, model: "gemini-4-hydrogen", role: "worker" },
             verifier: {
-              wait_since: "2026-12-08T09:00:00Z",
+              phase: "RUNNING",
+              wait_since: 2,
               model: "gemini-4-neon",
               role: "verifier",
             },
@@ -2111,6 +2112,127 @@ describe("Antigravity Phase 1 & 2 enhancements", () => {
       await expect.poll(hasCompletedTurn, { timeout: 3_000 }).toBe(true);
     } finally {
       bridge.stop();
+    }
+  });
+
+  it("marks alive subagent turn completed on final DONE PLANNER_RESPONSE without tool_calls", async () => {
+    const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-subagent-alive-"));
+    directories.push(appDataDir);
+    const parentConvId = "66666666-6666-4666-8666-666666666666";
+    const childConvId = "77777777-7777-4777-8777-777777777777";
+    const subagentsDir = path.join(
+      appDataDir,
+      "brain",
+      parentConvId,
+      ".system_generated",
+      "subagents",
+    );
+    const childLogsDir = path.join(appDataDir, "brain", childConvId, ".system_generated", "logs");
+    await mkdir(subagentsDir, { recursive: true });
+    await mkdir(childLogsDir, { recursive: true });
+
+    const events: ProviderEvent[] = [];
+    const bridge = new AntigravitySubagentBridge({
+      parentBoundarySessionId: "parent-boundary",
+      conversationId: parentConvId,
+      appDataDir,
+      cwd: "/repo",
+      emit: (event) => events.push(event),
+    });
+    bridge.start();
+
+    try {
+      await writeFile(
+        path.join(subagentsDir, `${childConvId}.json`),
+        JSON.stringify({
+          conversationId: childConvId,
+          subagentDescriptor: { typeName: "research", role: "Line Counter" },
+          state: "SUBAGENT_STATE_ALIVE",
+          workspaceUris: ["file:///repo"],
+        }),
+      );
+      await writeFile(
+        path.join(childLogsDir, "transcript.jsonl"),
+        [
+          JSON.stringify({
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [{ name: "read_file" }],
+          }),
+          JSON.stringify({
+            step_index: 2,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "demo.txt has 3 lines",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      const isCompletedTurn = (e: ProviderEvent) =>
+        e.type === "session.turn" && e.state === "completed";
+      const hasCompleted = () => events.some(isCompletedTurn);
+      await expect.poll(hasCompleted, { timeout: 3_000 }).toBe(true);
+      expect(events.find((e) => e.type === "session.opened")).toMatchObject({
+        type: "session.opened",
+        capabilities: [],
+      });
+    } finally {
+      bridge.stop();
+    }
+  });
+
+  it("advertises session.subsession on parent session.opened and intercepts synthetic child close", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1 } });
+        }
+        if (method === "session/new") {
+          send({ id, result: { sessionId: "native-parent-1", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+        }
+      });
+    `);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["session.subsession", "prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      expect(connection.capabilities).toContain("session.subsession");
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "parent-1",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      const isParentOpened = (e: ProviderEvent) =>
+        e.type === "session.opened" && e.sessionId === "parent-1";
+      const findParentOpened = () => events.find(isParentOpened);
+      await expect.poll(findParentOpened).toMatchObject({
+        type: "session.opened",
+        sessionId: "parent-1",
+        capabilities: expect.arrayContaining(["session.subsession"]),
+      });
+
+      await connection.send({
+        type: "session.close",
+        sessionId: "agy-subagent:child-synthetic-1",
+      });
+      expect(events).toContainEqual({
+        type: "session.closed",
+        sessionId: "agy-subagent:child-synthetic-1",
+      });
+    } finally {
+      await connection.close();
     }
   });
 });

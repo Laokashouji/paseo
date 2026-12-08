@@ -112,6 +112,7 @@ def:
         - "packages/plugin/src/server/acp*"
         - "packages/plugin/src/server/provider*"
         - "packages/app/src/plugins/execution-approval/**"
+        - "packages/app/src/agent-stream/turn-collapse/model*"
         - "plugins/antigravity-provider/**"
 
     - title: "9. 对话自动命名与闲置会话总结（Auto Title & Idle Recap）"

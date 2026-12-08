@@ -20,8 +20,10 @@ interface SubagentRecord {
 interface TrackedChild {
   boundaryId: string;
   conversationId: string;
+  turnSeq: number;
   turnId: string;
-  completed: boolean;
+  turnActive: boolean;
+  terminated: boolean;
   emittedSteps: number;
   transcriptWatcher: { promote: () => void; stop: () => void } | null;
 }
@@ -66,6 +68,18 @@ export class AntigravitySubagentBridge {
       },
     });
     void this.scanSubagents();
+  }
+
+  closeChild(boundaryId: string): void {
+    for (const [convId, child] of this.children.entries()) {
+      if (child.boundaryId !== boundaryId) continue;
+      child.transcriptWatcher?.stop();
+      child.transcriptWatcher = null;
+      child.terminated = true;
+      child.turnActive = false;
+      this.children.delete(convId);
+      break;
+    }
   }
 
   stop(): void {
@@ -121,8 +135,10 @@ export class AntigravitySubagentBridge {
     const tracked: TrackedChild = {
       boundaryId,
       conversationId: record.conversationId,
+      turnSeq: 1,
       turnId,
-      completed: false,
+      turnActive: true,
+      terminated: false,
       emittedSteps: 0,
       transcriptWatcher: null,
     };
@@ -133,7 +149,7 @@ export class AntigravitySubagentBridge {
       sessionId: boundaryId,
       parentSessionId: this.input.parentBoundarySessionId,
       ...(toolCallId ? { toolCallId } : {}),
-      capabilities: ["prompt.message"],
+      capabilities: [],
       restoration: "parent",
       title: record.role || record.typeName || "Subagent",
       description: record.typeName ? `Antigravity ${record.typeName} subagent` : undefined,
@@ -185,21 +201,55 @@ export class AntigravitySubagentBridge {
     tracked.emittedSteps = lines.length;
 
     for (const line of freshLines) {
+      const rawRecord = safeParseJsonRecord(line);
+      const rawType = typeof rawRecord?.type === "string" ? rawRecord.type : "";
+      if (rawType === "USER_INPUT" && !tracked.turnActive && !tracked.terminated) {
+        tracked.turnSeq += 1;
+        tracked.turnId = `agy-subagent-turn:${tracked.conversationId}:${tracked.turnSeq}`;
+        tracked.turnActive = true;
+        this.input.emit({
+          type: "session.turn",
+          sessionId: tracked.boundaryId,
+          turnId: tracked.turnId,
+          state: "started",
+        });
+      }
+
       const step = parseTranscriptLine(line);
-      if (!step) continue;
-      const item = toChildTimelineItem(tracked.conversationId, step);
-      if (!item) continue;
-      this.input.emit({
-        type: "timeline.item",
-        sessionId: tracked.boundaryId,
-        item,
-        ...(step.createdAt ? { timestamp: step.createdAt } : {}),
-      });
+      if (step) {
+        const item = toChildTimelineItem(tracked.conversationId, step);
+        if (item) {
+          this.input.emit({
+            type: "timeline.item",
+            sessionId: tracked.boundaryId,
+            item,
+            ...(step.createdAt ? { timestamp: step.createdAt } : {}),
+          });
+        }
+      }
+
+      // Antigravity subagents remain SUBAGENT_STATE_ALIVE after finishing a turn so the parent can
+      // message them again; a DONE PLANNER_RESPONSE without tool_calls marks the turn idle.
+      if (
+        rawRecord &&
+        rawType === "PLANNER_RESPONSE" &&
+        rawRecord.status === "DONE" &&
+        !hasToolCalls(rawRecord) &&
+        tracked.turnActive
+      ) {
+        tracked.turnActive = false;
+        this.input.emit({
+          type: "session.turn",
+          sessionId: tracked.boundaryId,
+          turnId: tracked.turnId,
+          state: "completed",
+        });
+      }
     }
   }
 
   private updateChildLifecycle(tracked: TrackedChild, rawState: string): void {
-    if (tracked.completed) return;
+    if (tracked.terminated) return;
     const upper = rawState.toUpperCase();
     const isTerminal =
       upper.includes("DONE") ||
@@ -210,7 +260,9 @@ export class AntigravitySubagentBridge {
       upper.includes("STOPPED");
     if (!isTerminal) return;
 
-    tracked.completed = true;
+    tracked.terminated = true;
+    if (!tracked.turnActive) return;
+    tracked.turnActive = false;
     let turnState: "completed" | "failed" | "canceled" = "completed";
     if (upper.includes("FAILED")) {
       turnState = "failed";
@@ -289,4 +341,19 @@ function toChildTimelineItem(
     return { type: "user_message", id, text: step.summary };
   }
   return null;
+}
+
+function safeParseJsonRecord(line: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(line);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasToolCalls(record: Record<string, unknown>): boolean {
+  return Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
 }

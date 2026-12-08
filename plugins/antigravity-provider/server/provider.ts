@@ -438,14 +438,33 @@ function wrapAntigravityConnection(input: {
 
   const unsubscribeInner = inner.onEvent((event) => {
     const startedBridge = observeInnerEvent(event);
-    for (const listener of listeners) listener(event);
+    const outboundEvent =
+      event.type === "session.opened" &&
+      !event.parentSessionId &&
+      supportsSubsession &&
+      !event.capabilities.includes("session.subsession")
+        ? { ...event, capabilities: [...event.capabilities, "session.subsession"] as const }
+        : event;
+    for (const listener of listeners) listener(outboundEvent);
     startedBridge?.start();
   });
+
+  const isSyntheticChildSession = (sessionId: string): boolean =>
+    sessionId.startsWith("agy-subagent:");
 
   return {
     version: inner.version,
     capabilities,
     async send(message) {
+      if ("sessionId" in message && isSyntheticChildSession(message.sessionId)) {
+        if (message.type === "session.close") {
+          for (const bridge of subagentBridges.values()) {
+            bridge.closeChild(message.sessionId);
+          }
+          emitSynthetic({ type: "session.closed", sessionId: message.sessionId });
+        }
+        return;
+      }
       if (message.type === "session.open") {
         const mergedEnv = { ...launchEnv, ...message.config.env };
         const appDataDir = resolveAntigravityAppDataDir(mergedEnv);
