@@ -67,3 +67,26 @@ test("session-archive starts and publishes its client bundle when loaded from an
     await daemon.close();
   }
 }, 60_000);
+
+test("antigravity-provider compiles server & client bundles outside the monorepo (packaged desktop layout)", async () => {
+  const sourceDir = path.join(resolveBuiltinPluginsRoot(), "antigravity-provider");
+  const isolatedRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-packaged-antigravity-"));
+  tempRoots.push(isolatedRoot);
+  const pluginDir = path.join(isolatedRoot, "builtin-plugins", "antigravity-provider");
+
+  await cp(sourceDir, pluginDir, {
+    recursive: true,
+    filter: (source) =>
+      !source.split(path.sep).some((segment) => segment === "node_modules" || segment === "test") &&
+      !/\.(test|spec)\.[cm]?[jt]sx?$/.test(source) &&
+      !source.endsWith(".tsbuildinfo"),
+  });
+
+  const bundles = await compilePlugin({
+    server: path.join(pluginDir, "index.server.ts"),
+    client: path.join(pluginDir, "index.client.tsx"),
+  });
+
+  expect(bundles.serverBundle).toBeTruthy();
+  expect(bundles.clientBundle).toBeTruthy();
+});

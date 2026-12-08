@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginLayoutTab } from "@getpaseo/plugin/client";
 import { compilePlugin } from "../../../server/src/server/plugins/compiler";
+import { DEFAULT_TRUSTED_PLUGIN_IDS } from "./execution-approval/defaults";
 import { runPluginClientBundle, type PluginClientRuntime } from "./evaluate";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -140,5 +141,45 @@ describe("session-archive builtin client bundle", () => {
     expect(evaluated.composerActionItems).toEqual([]);
     expect(evaluated.settingsScreens).toEqual([]);
     expect(evaluated.commandCenterItems).toEqual([]);
+  });
+});
+
+describe("antigravity-provider builtin client bundle", () => {
+  it("is trusted by default and registers Swarm/Artifacts panels, status items, slash commands, and timeline card", async () => {
+    expect(DEFAULT_TRUSTED_PLUGIN_IDS.has("antigravity-provider")).toBe(true);
+
+    const pluginDir = path.join(repoRoot, "plugins", "antigravity-provider");
+    const bundles = await compilePlugin({
+      server: path.join(pluginDir, "index.server.ts"),
+      client: path.join(pluginDir, "index.client.tsx"),
+    });
+    expect(bundles.serverBundle).toBeTruthy();
+    expect(bundles.clientBundle).toBeTruthy();
+
+    const { runtime } = createRuntime();
+    const evaluated = runPluginClientBundle(
+      { serverId: "host", pluginId: "antigravity-provider" },
+      bundles.clientBundle!,
+      runtime,
+    );
+
+    expect(evaluated.workspacePanels.map((panel) => panel.id)).toEqual(["swarm", "artifacts"]);
+    expect(evaluated.composerStatusItems.map((item) => item.id)).toEqual([
+      "antigravity-swarm",
+      "antigravity-artifacts",
+    ]);
+    expect(evaluated.clientSlashCommands.map((command) => command.name)).toEqual([
+      "swarm-board",
+      "artifacts",
+    ]);
+    expect(evaluated.timelineTransformers.map((item) => item.id)).toEqual([
+      "antigravity-artifact-card",
+    ]);
+    expect(evaluated.timelineRenderers.map((item) => item.kind)).toEqual(["antigravity-artifact"]);
+
+    await evaluated.cleanup();
+    expect(evaluated.workspacePanels).toEqual([]);
+    expect(evaluated.composerStatusItems).toEqual([]);
+    expect(evaluated.clientSlashCommands).toEqual([]);
   });
 });

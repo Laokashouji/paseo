@@ -3,13 +3,21 @@ import { stat } from "node:fs/promises";
 import { execCommand } from "@getpaseo/plugin/server";
 import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
 import type {
+  ProviderConnection,
+  ProviderEvent,
   ProviderInstallationLaunch,
   ProviderLaunch,
   ProviderMode,
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import { mapToolCall } from "./tool-calls.js";
+import {
+  AntigravitySessionRegistry,
+  extractConversationIdFromPersistence,
+  resolveAntigravityAppDataDir,
+} from "./session-registry.js";
+import { AntigravitySubagentBridge } from "./subagent-bridge.js";
+import { extractArtifactMetaFromToolCall, mapToolCall } from "./tool-calls.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -27,7 +35,7 @@ const trailingExecutorError =
 const standaloneExecutorError =
   /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/;
 
-// agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
+// agy 1.5.13+ advertises these built-in commands and its invocable skills in one ACP list.
 const builtInCommands = new Set([
   "goal",
   "compact",
@@ -38,6 +46,7 @@ const builtInCommands = new Set([
   "teamwork",
   "learn",
   "boost",
+  "swarm",
 ]);
 
 type NativeModeMetadata = Pick<ProviderMode, "permissionTier" | "icon" | "isUnattended">;
@@ -76,57 +85,66 @@ function decorateModes(modes: readonly ProviderMode[]): ProviderMode[] {
   });
 }
 
-const antigravity: AcpTransformer = {
-  discover(catalog) {
-    return { ...catalog, modes: decorateModes(catalog.modes) };
-  },
-  config(state) {
-    return { ...state, modes: decorateModes(state.modes) };
-  },
-  command(command) {
-    return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
-  },
-  toolCall: mapToolCall,
-  turnEnd({ stopReason, lastAssistantMessage }) {
-    if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
-    const match =
-      trailingExecutorError.exec(lastAssistantMessage) ??
-      standaloneExecutorError.exec(lastAssistantMessage);
-    return match ? { state: "failed", error: { message: match[1] } } : null;
-  },
-  sessionOpen({ persistence, systemPrompt, agentMetadata }) {
-    // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
-    const saved = legacySession.safeParse(persistence);
-    return {
-      sessionId: saved.success ? saved.data.data.conversationId : undefined,
-      metadata:
-        systemPrompt && systemPromptCapability.safeParse(agentMetadata).success
-          ? { antigravity: { systemPrompt: { append: systemPrompt } } }
-          : undefined,
-    };
-  },
-  async configure(change, { apply, catalog }) {
-    // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
-    if (change.target === "model" && change.value) {
-      const legacyModel = /^(.*)-(xhigh|high|medium|low|minimal)$/.exec(change.value);
-      if (legacyModel) {
-        const { models } = catalog();
-        const [, model, effort] = legacyModel;
-        if (
-          !models.some((option) => option.id === change.value) &&
-          models.some((option) => option.id === model)
-        ) {
-          await apply({ target: "model", value: model });
-          if (catalog().thinkingOptions?.some((option) => option.id === effort)) {
-            await apply({ target: "thinking", value: effort });
+function createAntigravityTransformer(registry?: AntigravitySessionRegistry): AcpTransformer {
+  return {
+    discover(catalog) {
+      return { ...catalog, modes: decorateModes(catalog.modes) };
+    },
+    config(state) {
+      return { ...state, modes: decorateModes(state.modes) };
+    },
+    command(command) {
+      return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
+    },
+    toolCall(call, context) {
+      const mapped = mapToolCall(call, context);
+      const artifact = extractArtifactMetaFromToolCall(call);
+      if (artifact && registry) {
+        registry.recordArtifactHint(context.sessionId, artifact);
+      }
+      return mapped;
+    },
+    turnEnd({ stopReason, lastAssistantMessage }) {
+      if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
+      const match =
+        trailingExecutorError.exec(lastAssistantMessage) ??
+        standaloneExecutorError.exec(lastAssistantMessage);
+      return match ? { state: "failed", error: { message: match[1] } } : null;
+    },
+    sessionOpen({ persistence, systemPrompt, agentMetadata }) {
+      // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
+      const saved = legacySession.safeParse(persistence);
+      return {
+        sessionId: saved.success ? saved.data.data.conversationId : undefined,
+        metadata:
+          systemPrompt && systemPromptCapability.safeParse(agentMetadata).success
+            ? { antigravity: { systemPrompt: { append: systemPrompt } } }
+            : undefined,
+      };
+    },
+    async configure(change, { apply, catalog }) {
+      // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
+      if (change.target === "model" && change.value) {
+        const legacyModel = /^(.*)-(xhigh|high|medium|low|minimal)$/.exec(change.value);
+        if (legacyModel) {
+          const { models } = catalog();
+          const [, model, effort] = legacyModel;
+          if (
+            !models.some((option) => option.id === change.value) &&
+            models.some((option) => option.id === model)
+          ) {
+            await apply({ target: "model", value: model });
+            if (catalog().thinkingOptions?.some((option) => option.id === effort)) {
+              await apply({ target: "thinking", value: effort });
+            }
+            return "handled";
           }
-          return "handled";
         }
       }
-    }
-    return "pass";
-  },
-};
+      return "pass";
+    },
+  };
+}
 
 const MIN_AGY_VERSION = [1, 5, 1] as const;
 const MIN_AGY_VERSION_LABEL = "1.5.1";
@@ -234,7 +252,14 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
 const relayedSubagentToolCallId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
 
-export function createAntigravityProvider(): ProviderRegistration {
+export interface CreateAntigravityProviderOptions {
+  registry?: AntigravitySessionRegistry;
+}
+
+export function createAntigravityProvider(
+  options: CreateAntigravityProviderOptions = {},
+): ProviderRegistration {
+  const registry = options.registry;
   const provider = runAcpProvider({
     id: "antigravity",
     label: "Antigravity",
@@ -268,14 +293,23 @@ export function createAntigravityProvider(): ProviderRegistration {
         default: true,
       },
     },
-    transformers: [antigravity],
+    transformers: [createAntigravityTransformer(registry)],
   });
   return {
     ...provider,
+    async connect(request) {
+      const inner = await provider.connect(request);
+      return wrapAntigravityConnection({
+        inner,
+        registry,
+        launchEnv: request.launch?.env,
+        supportsSubsession: request.capabilities.includes("session.subsession"),
+      });
+    },
     // An on-demand catalog is reused across Paseo upgrades with its modes as first discovered, so
     // fold the mode metadata table into the cache key to invalidate stale catalogs automatically.
-    async getCatalogCacheKey(options) {
-      const key = await provider.getCatalogCacheKey?.(options);
+    async getCatalogCacheKey(catalogOptions) {
+      const key = await provider.getCatalogCacheKey?.(catalogOptions);
       return key && `mode-metadata:${modeMetadataFingerprint}:${key}`;
     },
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
@@ -320,6 +354,126 @@ export function createAntigravityProvider(): ProviderRegistration {
         };
       }
       return { available: true, diagnostic: signIn };
+    },
+  };
+}
+
+function wrapAntigravityConnection(input: {
+  inner: ProviderConnection;
+  registry?: AntigravitySessionRegistry;
+  launchEnv?: Readonly<Record<string, string>>;
+  supportsSubsession: boolean;
+}): ProviderConnection {
+  const { inner, registry, launchEnv, supportsSubsession } = input;
+  const capabilities =
+    supportsSubsession && !inner.capabilities.includes("session.subsession")
+      ? [...inner.capabilities, "session.subsession"]
+      : inner.capabilities;
+  const listeners = new Set<(event: ProviderEvent) => void>();
+  const subagentBridges = new Map<string, AntigravitySubagentBridge>();
+  const openMeta = new Map<string, { appDataDir: string; cwd: string }>();
+
+  const emitSynthetic = (event: ProviderEvent) => {
+    for (const listener of listeners) listener(event);
+  };
+
+  const stopBridge = (boundarySessionId: string) => {
+    const bridge = subagentBridges.get(boundarySessionId);
+    if (bridge) {
+      bridge.stop();
+      subagentBridges.delete(boundarySessionId);
+    }
+    openMeta.delete(boundarySessionId);
+  };
+
+  const maybeStartSubagentBridge = (
+    event: Extract<ProviderEvent, { type: "session.opened" }>,
+  ): AntigravitySubagentBridge | null => {
+    const convId = extractConversationIdFromPersistence(event.persistence);
+    if (!supportsSubsession || !convId || subagentBridges.has(event.sessionId)) return null;
+    const meta = openMeta.get(event.sessionId);
+    const bridge = new AntigravitySubagentBridge({
+      parentBoundarySessionId: event.sessionId,
+      conversationId: convId,
+      appDataDir: meta?.appDataDir ?? resolveAntigravityAppDataDir(launchEnv),
+      cwd: event.cwd || meta?.cwd || "",
+      emit: emitSynthetic,
+    });
+    subagentBridges.set(event.sessionId, bridge);
+    return bridge;
+  };
+
+  const observeInnerEvent = (event: ProviderEvent): AntigravitySubagentBridge | null => {
+    if (event.type === "session.opened" && !event.parentSessionId) {
+      registry?.noteSessionOpened({
+        boundarySessionId: event.sessionId,
+        persistence: event.persistence,
+        cwd: event.cwd,
+      });
+      return maybeStartSubagentBridge(event);
+    }
+    if (event.type === "session.persistence") {
+      registry?.noteSessionOpened({
+        boundarySessionId: event.sessionId,
+        persistence: event.persistence,
+      });
+      return null;
+    }
+    if (
+      event.type === "timeline.item" &&
+      event.item.type === "tool_call" &&
+      event.item.name === "invoke_subagent"
+    ) {
+      const role =
+        event.item.detail.type === "sub_agent" ? event.item.detail.description : undefined;
+      subagentBridges.get(event.sessionId)?.noteParentToolCall(event.item.callId, role);
+      return null;
+    }
+    if (event.type === "session.closed") {
+      stopBridge(event.sessionId);
+      registry?.noteSessionClosed(event.sessionId);
+    }
+    return null;
+  };
+
+  const unsubscribeInner = inner.onEvent((event) => {
+    const startedBridge = observeInnerEvent(event);
+    for (const listener of listeners) listener(event);
+    startedBridge?.start();
+  });
+
+  return {
+    version: inner.version,
+    capabilities,
+    async send(message) {
+      if (message.type === "session.open") {
+        const mergedEnv = { ...launchEnv, ...message.config.env };
+        const appDataDir = resolveAntigravityAppDataDir(mergedEnv);
+        openMeta.set(message.sessionId, { appDataDir, cwd: message.config.cwd });
+        registry?.noteSessionOpenRequest({
+          boundarySessionId: message.sessionId,
+          agentId: mergedEnv.PASEO_AGENT_ID,
+          env: mergedEnv,
+          cwd: message.config.cwd,
+          persistence: message.persistence,
+        });
+      } else if (message.type === "session.close") {
+        stopBridge(message.sessionId);
+        registry?.noteSessionClosed(message.sessionId);
+      }
+      await inner.send(message);
+    },
+    onEvent(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async close() {
+      unsubscribeInner();
+      for (const bridge of subagentBridges.values()) bridge.stop();
+      subagentBridges.clear();
+      openMeta.clear();
+      listeners.clear();
+      await inner.close();
     },
   };
 }

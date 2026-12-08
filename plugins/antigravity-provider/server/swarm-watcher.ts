@@ -1,0 +1,455 @@
+import { existsSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import type {
+  SwarmEdge,
+  SwarmMember,
+  SwarmMemberState,
+  SwarmPlan,
+  SwarmPost,
+  SwarmSnapshot,
+  WorkerTranscriptStep,
+} from "../shared/contracts.js";
+import { watchDirectoryWithPromotion } from "./dir-watcher.js";
+import { isUuidLike, resolveBrainDir } from "./session-registry.js";
+
+const MENTION_PATTERN = /@([a-z0-9][a-z0-9_-]{0,23})/gi;
+const MAX_BOARD_POSTS = 300;
+const DEBOUNCE_MS = 120;
+
+export function emptySwarmSnapshot(agentId: string, conversationId: string | null): SwarmSnapshot {
+  return {
+    agentId,
+    conversationId,
+    active: false,
+    title: null,
+    plan: null,
+    members: [],
+    posts: [],
+    edges: [],
+    totalPosts: 0,
+    updatedAt: null,
+  };
+}
+
+export function extractMentions(text: string): string[] {
+  const mentions: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(MENTION_PATTERN)) {
+    const raw = match[1]?.toLowerCase();
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    mentions.push(raw);
+  }
+  return mentions;
+}
+
+export async function readSwarmSnapshot(input: {
+  agentId: string;
+  conversationId: string;
+  appDataDir: string;
+}): Promise<SwarmSnapshot> {
+  const swarmDir = path.join(
+    resolveBrainDir(input.appDataDir, input.conversationId),
+    ".system_generated",
+    "swarm",
+  );
+  if (!existsSync(swarmDir)) {
+    return emptySwarmSnapshot(input.agentId, input.conversationId);
+  }
+
+  const [membersRaw, boardRaw, planRaw] = await Promise.all([
+    readOptionalText(path.join(swarmDir, "members.json")),
+    readOptionalText(path.join(swarmDir, "board.jsonl")),
+    readOptionalText(path.join(swarmDir, "plan.json")),
+  ]);
+
+  if (membersRaw === null && boardRaw === null && planRaw === null) {
+    return emptySwarmSnapshot(input.agentId, input.conversationId);
+  }
+
+  const plan = planRaw ? parseSwarmPlan(planRaw) : null;
+  const allPosts = boardRaw ? parseBoardPosts(boardRaw) : [];
+  const latestPostByAgent = new Map<string, SwarmPost>();
+  for (const post of allPosts) {
+    latestPostByAgent.set(post.agent, post);
+  }
+
+  const parsedRoster = membersRaw ? parseMembersRoster(membersRaw, plan, latestPostByAgent) : null;
+  const members = parsedRoster?.members ?? [];
+  const title = parsedRoster?.title ?? plan?.goalTitle ?? null;
+  const edges = buildMentionEdges(allPosts, members);
+  const posts = allPosts.length > MAX_BOARD_POSTS ? allPosts.slice(-MAX_BOARD_POSTS) : allPosts;
+  const updatedAt = await resolveLatestMtimeIso([
+    path.join(swarmDir, "board.jsonl"),
+    path.join(swarmDir, "members.json"),
+    path.join(swarmDir, "plan.json"),
+  ]);
+
+  return {
+    agentId: input.agentId,
+    conversationId: input.conversationId,
+    active: true,
+    title,
+    plan,
+    members,
+    posts,
+    edges,
+    totalPosts: allPosts.length,
+    updatedAt,
+  };
+}
+
+/**
+ * Watches a session's `.system_generated/swarm/` directory purely via event-driven `fs.watch`.
+ * When `swarm/` has not been created yet, mounts on the nearest existing ancestor directory and
+ * promotes automatically as soon as `swarm/` appears.
+ */
+export function watchSwarmDirectory(input: {
+  agentId: string;
+  conversationId: string;
+  appDataDir: string;
+  onSnapshot: (snapshot: SwarmSnapshot) => void;
+}): () => void {
+  const brainDir = resolveBrainDir(input.appDataDir, input.conversationId);
+  const sysDir = path.join(brainDir, ".system_generated");
+  const swarmDir = path.join(sysDir, "swarm");
+  const brainRoot = path.join(input.appDataDir, "brain");
+
+  let closed = false;
+  let lastSerialized = "";
+
+  const emitSnapshot = async () => {
+    if (closed) return;
+    try {
+      const snapshot = await readSwarmSnapshot(input);
+      if (closed) return;
+      const serialized = JSON.stringify(snapshot);
+      if (serialized === lastSerialized) return;
+      lastSerialized = serialized;
+      input.onSnapshot(snapshot);
+    } catch {
+      // Transient partial writes resolve on the next fs event.
+    }
+  };
+
+  const watcher = watchDirectoryWithPromotion({
+    candidates: [swarmDir, sysDir, brainDir, brainRoot, input.appDataDir],
+    debounceMs: DEBOUNCE_MS,
+    onChange: () => {
+      void emitSnapshot();
+    },
+  });
+
+  void emitSnapshot();
+
+  return () => {
+    closed = true;
+    watcher.stop();
+  };
+}
+
+export async function readWorkerTranscript(input: {
+  appDataDir: string;
+  workerConversationId: string;
+  limit?: number;
+}): Promise<{
+  workerConversationId: string;
+  steps: WorkerTranscriptStep[];
+  totalSteps: number;
+}> {
+  if (!isUuidLike(input.workerConversationId)) {
+    throw new Error("Invalid worker conversation ID");
+  }
+  const transcriptPath = path.join(
+    resolveBrainDir(input.appDataDir, input.workerConversationId),
+    ".system_generated",
+    "logs",
+    "transcript.jsonl",
+  );
+  const raw = await readOptionalText(transcriptPath);
+  if (!raw) {
+    return { workerConversationId: input.workerConversationId, steps: [], totalSteps: 0 };
+  }
+  const limit = input.limit ?? 30;
+  const allSteps: WorkerTranscriptStep[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parsed = parseTranscriptLine(trimmed);
+    if (parsed) allSteps.push(parsed);
+  }
+  return {
+    workerConversationId: input.workerConversationId,
+    steps: allSteps.length > limit ? allSteps.slice(-limit) : allSteps,
+    totalSteps: allSteps.length,
+  };
+}
+
+export function parseTranscriptLine(line: string): WorkerTranscriptStep | null {
+  try {
+    const record = JSON.parse(line) as Record<string, unknown>;
+    const meta = {
+      stepIndex: typeof record.step_index === "number" ? record.step_index : 0,
+      status: typeof record.status === "string" ? record.status : null,
+      createdAt: typeof record.created_at === "string" ? record.created_at : null,
+    };
+    const rawType = typeof record.type === "string" ? record.type : "";
+    if (rawType === "PLANNER_RESPONSE") return parsePlannerStep(record, meta);
+    if (rawType === "USER_INPUT") return parseUserStep(record, meta);
+    if (rawType === "GENERIC") return parseToolStep(record, meta);
+    return parseSystemStep(record, rawType, meta);
+  } catch {
+    return null;
+  }
+}
+
+interface TranscriptStepMeta {
+  stepIndex: number;
+  status: string | null;
+  createdAt: string | null;
+}
+
+function parsePlannerStep(
+  record: Record<string, unknown>,
+  meta: TranscriptStepMeta,
+): WorkerTranscriptStep | null {
+  const content = readStr(record.content) ?? "";
+  const thinking = readStr(record.thinking) ?? "";
+  const summary = content || thinking;
+  if (!summary) return null;
+  return {
+    ...meta,
+    kind: "assistant",
+    title: content ? "Assistant" : "Thinking",
+    summary: truncateText(summary, 500),
+  };
+}
+
+function parseUserStep(
+  record: Record<string, unknown>,
+  meta: TranscriptStepMeta,
+): WorkerTranscriptStep | null {
+  const content = readStr(record.content) ?? readStr(record.text);
+  if (!content) return null;
+  return { ...meta, kind: "user", title: "Prompt", summary: truncateText(content, 400) };
+}
+
+function parseToolStep(
+  record: Record<string, unknown>,
+  meta: TranscriptStepMeta,
+): WorkerTranscriptStep {
+  const title = readStr(record.tool) ?? readStr(record.tool_name) ?? "Tool";
+  const content = readStr(record.content) ?? "(no output)";
+  return { ...meta, kind: "tool", title, summary: truncateText(content, 400) };
+}
+
+function parseSystemStep(
+  record: Record<string, unknown>,
+  rawType: string,
+  meta: TranscriptStepMeta,
+): WorkerTranscriptStep | null {
+  const content = readStr(record.content);
+  if (!content) return null;
+  return {
+    ...meta,
+    kind: "system",
+    title: rawType || "Event",
+    summary: truncateText(content, 300),
+  };
+}
+
+function parseBoardPosts(raw: string): SwarmPost[] {
+  const posts: SwarmPost[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const item = JSON.parse(trimmed) as Record<string, unknown>;
+      const seq = typeof item.seq === "number" ? item.seq : posts.length + 1;
+      const agent =
+        typeof item.agent === "string" && item.agent.trim() ? item.agent.trim() : "unknown";
+      const text = typeof item.text === "string" ? item.text : "";
+      const time = typeof item.time === "string" ? item.time : null;
+      posts.push({
+        seq,
+        agent,
+        mentions: extractMentions(text),
+        text,
+        time,
+      });
+    } catch {
+      // Skip incomplete trailing line mid-write.
+    }
+  }
+  return posts;
+}
+
+function parseMembersRoster(
+  raw: string,
+  plan: SwarmPlan | null,
+  latestPostByAgent: ReadonlyMap<string, SwarmPost>,
+): { title: string | null; members: SwarmMember[] } | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const title =
+      typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : null;
+    const membersObj = parsed.members;
+    if (!membersObj || typeof membersObj !== "object" || Array.isArray(membersObj)) {
+      return { title, members: [] };
+    }
+    const members: SwarmMember[] = [];
+    for (const [name, value] of Object.entries(membersObj as Record<string, unknown>)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const entry = value as Record<string, unknown>;
+      const latestPost = latestPostByAgent.get(name);
+      const state = deriveMemberState(entry);
+      members.push({
+        name,
+        conversationId: readStr(entry.conversation_id) ?? readStr(entry.conversationId),
+        model: readStr(entry.model),
+        role: readStr(entry.role),
+        state,
+        waitSince: readStr(entry.wait_since) ?? readStr(entry.waitSince),
+        lastPostSeq: latestPost?.seq ?? null,
+        lastPostPreview: latestPost ? truncateText(latestPost.text, 140) : null,
+        taskSummary: plan?.tasks[name] ?? null,
+      });
+    }
+    members.sort((left, right) => {
+      if (left.name === "coordinator") return -1;
+      if (right.name === "coordinator") return 1;
+      const diff = memberStateRank(left.state) - memberStateRank(right.state);
+      return diff !== 0 ? diff : left.name.localeCompare(right.name);
+    });
+    return { title, members };
+  } catch {
+    return null;
+  }
+}
+
+function memberStateRank(state: SwarmMemberState): number {
+  switch (state) {
+    case "working":
+      return 0;
+    case "waiting":
+      return 1;
+    case "stopped":
+      return 2;
+    case "killed":
+      return 3;
+  }
+}
+
+function deriveMemberState(entry: Record<string, unknown>): SwarmMemberState {
+  if (entry.killed === true) return "killed";
+  const rawState = readStr(entry.state)?.toLowerCase();
+  if (rawState === "working" || rawState === "active") return "working";
+  if (rawState === "waiting" || rawState === "idle") return "waiting";
+  if (rawState === "killed") return "killed";
+  if (rawState === "stopped") return "stopped";
+  const waitSince = readStr(entry.wait_since) ?? readStr(entry.waitSince);
+  if (waitSince) return "waiting";
+  return "working";
+}
+
+function parseSwarmPlan(raw: string): SwarmPlan | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const goal = asRecord(parsed.goal);
+    return {
+      goalTitle: goal ? readStr(goal.title) : null,
+      goalLine: goal ? readStr(goal.line) : null,
+      tasks: parsePlanTasks(parsed.tasks),
+      threads: parsePlanThreads(parsed.threads),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parsePlanTasks(raw: unknown): Record<string, string> {
+  const tasks: Record<string, string> = {};
+  const record = asRecord(raw);
+  if (!record) return tasks;
+  for (const [key, value] of Object.entries(record)) {
+    const text = readStr(value);
+    if (text) tasks[key] = text;
+  }
+  return tasks;
+}
+
+function parsePlanThreads(raw: unknown): SwarmPlan["threads"] {
+  if (!Array.isArray(raw)) return [];
+  const threads: SwarmPlan["threads"] = [];
+  for (const item of raw) {
+    const entry = asRecord(item);
+    if (!entry) continue;
+    const id = readStr(entry.id) ?? `thread-${threads.length + 1}`;
+    const title = readStr(entry.title) ?? id;
+    const goal = readStr(entry.goal);
+    const taskList = Array.isArray(entry.tasks)
+      ? entry.tasks.filter(
+          (name): name is string => typeof name === "string" && name.trim().length > 0,
+        )
+      : [];
+    threads.push({ id, title, goal, tasks: taskList });
+  }
+  return threads;
+}
+
+function buildMentionEdges(
+  posts: readonly SwarmPost[],
+  members: readonly SwarmMember[],
+): SwarmEdge[] {
+  const knownNames = new Set(members.map((m) => m.name.toLowerCase()));
+  const counts = new Map<string, SwarmEdge>();
+  for (const post of posts) {
+    const from = post.agent.toLowerCase();
+    for (const mention of post.mentions) {
+      if (mention === from) continue;
+      if (mention !== "all" && knownNames.size > 0 && !knownNames.has(mention)) continue;
+      const key = `${from}->${mention}`;
+      const existing = counts.get(key);
+      if (existing) existing.count += 1;
+      else counts.set(key, { from: post.agent, to: mention, count: 1 });
+    }
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.from.localeCompare(b.from));
+}
+
+async function readOptionalText(filePath: string): Promise<string | null> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+async function resolveLatestMtimeIso(paths: readonly string[]): Promise<string | null> {
+  let latest = 0;
+  for (const filePath of paths) {
+    try {
+      const info = await stat(filePath);
+      if (info.mtimeMs > latest) latest = info.mtimeMs;
+    } catch {
+      // Optional file may not exist yet.
+    }
+  }
+  return latest > 0 ? new Date(latest).toISOString() : null;
+}
+
+function readStr(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function truncateText(text: string, maxChars: number): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  return collapsed.length > maxChars ? `${collapsed.slice(0, maxChars - 1)}…` : collapsed;
+}

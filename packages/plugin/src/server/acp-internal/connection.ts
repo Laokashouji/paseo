@@ -138,6 +138,9 @@ export async function createAcpProviderConnection(
   if (probe.agentCapabilities.loadSession) {
     supportedCapabilities.push("session.persistence");
   }
+  if (probe.agentCapabilities.sessionCapabilities?.fork !== undefined) {
+    supportedCapabilities.push("session.fork");
+  }
   if (options.acpOptions?.deferTurnOnRunningTools) {
     supportedCapabilities.push("prompt.steer");
   }
@@ -370,6 +373,19 @@ async function dispatch(
       state.emit({ type: "request.completed", requestId: input.requestId });
       return;
     }
+    case "session.fork": {
+      const session = requireSession(state, input.sessionId);
+      const persistence = await mutateSession(session, () =>
+        session.runtime.fork({ cwd: input.cwd }),
+      );
+      state.emit({
+        type: "session.forked",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        persistence,
+      });
+      return;
+    }
     case "session.close": {
       const session = requireSession(state, input.sessionId);
       // The session stays routable until its process is confirmed gone, so a failed close can retry.
@@ -534,12 +550,15 @@ async function openSession(
   }
 }
 
-async function mutateSession(
+async function mutateSession<Result = void>(
   session: AcpBoundarySession,
-  operation: () => Promise<void>,
-): Promise<void> {
+  operation: () => Promise<Result>,
+): Promise<Result> {
   const result = session.mutationLane.then(operation);
-  session.mutationLane = result.catch(() => undefined);
+  session.mutationLane = result.then(
+    () => undefined,
+    () => undefined,
+  );
   return result;
 }
 
@@ -631,6 +650,7 @@ class AcpRuntime {
   readonly connection: ClientSideConnection;
   agentCapabilities: AgentCapabilities = {};
   nativeSessionId = "";
+  private sessionCwd = "";
   private readonly child: ChildProcessWithoutNullStreams | null;
   private emit: (event: ProviderEvent) => void;
   private readonly messages = new Map<string, string>();
@@ -839,6 +859,7 @@ class AcpRuntime {
   ): Promise<readonly ProviderCapability[]> {
     const mcpServers = toAcpMcpServers(input.config);
     this.mcpServerNames = mcpServers.map((server) => server.name);
+    this.sessionCwd = input.config.cwd;
     let nativeSessionId = readNativeSessionId(input.persistence);
     const metadata: Record<string, unknown> = {};
     for (const transformer of this.transformers) {
@@ -906,6 +927,21 @@ class AcpRuntime {
       this.agentCapabilities.loadSession === true &&
       sessionCapabilities.includes("session.persistence");
     return sessionCapabilities;
+  }
+
+  async fork(input: { cwd?: string }): Promise<ProviderPersistence> {
+    if (!this.nativeSessionId) {
+      throw new Error("ACP session is not open");
+    }
+    const cwd = input.cwd?.trim() || this.sessionCwd || process.cwd();
+    const response = await this.call(
+      this.connection.unstable_forkSession({
+        sessionId: this.nativeSessionId,
+        cwd,
+        mcpServers: [],
+      }),
+    );
+    return nativePersistence(response.sessionId);
   }
 
   private async finishSessionOpen(isConnectionClosed: () => boolean): Promise<void> {
@@ -1730,6 +1766,7 @@ class AcpRuntime {
     }
     const permissionId = `permission:${request.toolCall.toolCallId}`;
     const { presentation } = this.presentToolCall(request.toolCall);
+    const review = extractPermissionReview(request);
     return new Promise((resolve) => {
       this.permissions.set(permissionId, {
         kind: "tool",
@@ -1746,8 +1783,10 @@ class AcpRuntime {
           name: request.toolCall.name ?? request.toolCall.title ?? "Tool",
           kind: "tool",
           title: request.toolCall.title ?? undefined,
+          ...(review?.description ? { description: review.description } : {}),
           input: jsonRecord(request.toolCall.rawInput),
           detail: toolCallDetail(presentation),
+          ...(review?.metadata ? { metadata: review.metadata } : {}),
           actions: request.options.map((option) => ({
             id: option.optionId,
             label: option.name,
@@ -3027,6 +3066,7 @@ function toolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
     callId: snapshot.id,
     name: snapshot.name ?? snapshot.title,
     detail,
+    ...(snapshot.metadata ? { metadata: snapshot.metadata } : {}),
   };
   if (status === "failed") {
     return { ...base, status, error: snapshot.output ?? { message: "Tool failed" } };
@@ -3044,6 +3084,62 @@ function terminalToolItem(
     return { ...item, status: "failed", error: item.error ?? { message: "Turn failed" } };
   }
   return { ...item, status: state, error: null };
+}
+
+function extractPermissionReview(
+  request: RequestPermissionRequest,
+): { description?: string; metadata?: Readonly<Record<string, JsonValue>> } | null {
+  const candidates = [request._meta, request.toolCall._meta];
+  for (const rawMeta of candidates) {
+    if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) continue;
+    const antigravity = Reflect.get(rawMeta, "antigravity");
+    const autoReview =
+      antigravity && typeof antigravity === "object" && !Array.isArray(antigravity)
+        ? Reflect.get(antigravity, "autoReview")
+        : Reflect.get(rawMeta, "autoReview");
+    if (autoReview === undefined || autoReview === null) continue;
+    const reviewJson = jsonValue(autoReview);
+    const description = formatAutoReviewDescription(reviewJson);
+    const metadata: Record<string, JsonValue> = {
+      autoReview: reviewJson,
+    };
+    return {
+      ...(description ? { description } : {}),
+      metadata,
+    };
+  }
+  return null;
+}
+
+function formatAutoReviewDescription(review: JsonValue): string | undefined {
+  if (typeof review === "string") {
+    const trimmed = review.trim();
+    return trimmed ? `Auto-review: ${trimmed}` : undefined;
+  }
+  if (typeof review !== "object" || review === null || Array.isArray(review)) {
+    return undefined;
+  }
+  const reason = readNonEmptyString(review, "reason", "explanation", "summary", "message");
+  const decision = readNonEmptyString(review, "decision", "verdict", "action", "outcome");
+  const risk = readNonEmptyString(review, "risk", "riskLevel", "severity");
+  const header = [decision, risk].filter(Boolean).join(" · ");
+  if (reason && header) return `Auto-review (${header}): ${reason}`;
+  if (reason) return `Auto-review: ${reason}`;
+  if (header) return `Auto-review: ${header}`;
+  return undefined;
+}
+
+function readNonEmptyString(
+  record: Readonly<Record<string, JsonValue>>,
+  ...keys: string[]
+): string | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
 }
 
 function jsonValue(value: unknown) {

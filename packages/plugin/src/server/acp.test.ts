@@ -10077,4 +10077,188 @@ lines.on("line", (line) => {
       await connection.close();
     }
   }, 15_000);
+
+  it("advertises session.fork and returns forked native persistence via ACP session/fork", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        protocolVersion: message.params.protocolVersion,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { fork: {} },
+        },
+      },
+    });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-root", modes: null, configOptions: [] } });
+  } else if (message.method === "session/fork") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { sessionId: "native-fork:" + message.params.sessionId + ":" + message.params.cwd },
+    });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const registration = runAcpProvider({
+      id: "test-acp-fork",
+      label: "Test ACP Fork",
+      command: [process.execPath, executable],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.fork"],
+    });
+    expect(connection.capabilities).toContain("session.fork");
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "paseo-root",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.requestId === "open-1",
+      );
+      await connection.send({
+        type: "session.fork",
+        requestId: "fork-1",
+        sessionId: "paseo-root",
+        cwd: "/tmp/branch",
+      });
+      const forked = await waitForEvent(
+        events,
+        (event) => event.type === "session.forked" && event.requestId === "fork-1",
+      );
+      expect(forked).toEqual({
+        type: "session.forked",
+        requestId: "fork-1",
+        sessionId: "paseo-root",
+        persistence: {
+          version: 1,
+          data: { sessionId: "native-fork:native-root:/tmp/branch" },
+        },
+      });
+    } finally {
+      await connection.close();
+    }
+  }, 15_000);
+
+  it("forwards _meta.antigravity.autoReview escalation reason on permission requests", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        protocolVersion: message.params.protocolVersion,
+        agentCapabilities: { _meta: { antigravity: { autoReview: true } } },
+      },
+    });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      id: "perm-req-1",
+      method: "session/request_permission",
+      params: {
+        sessionId: "native-1",
+        toolCall: {
+          toolCallId: "call_rm",
+          title: "Run shell command",
+          name: "run_command",
+          kind: "execute",
+          rawInput: { CommandLine: "rm -rf /tmp/demo" },
+        },
+        options: [
+          { optionId: "allow", name: "Allow once", kind: "allow_once" },
+          { optionId: "deny", name: "Reject", kind: "reject_once" },
+        ],
+        _meta: {
+          antigravity: {
+            autoReview: {
+              decision: "escalate",
+              risk: "high",
+              reason: "Destructive command outside repository boundary",
+            },
+          },
+        },
+      },
+    });
+  } else if (message.id === "perm-req-1") {
+    // Permission response handled; prompt turn remains open until closed.
+  }
+});
+`);
+    const registration = runAcpProvider({
+      id: "test-acp-autoreview",
+      label: "Test ACP AutoReview",
+      command: [process.execPath, executable],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "paseo-1",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: false },
+        history: "skip",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.requestId === "open-1",
+      );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-1",
+        prompt: {
+          clientMessageId: "msg-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "clean up" }] },
+        },
+      });
+      const permission = await waitForEvent(events, (event) => event.type === "session.permission");
+      expect(permission).toMatchObject({
+        type: "session.permission",
+        request: {
+          description:
+            "Auto-review (escalate · high): Destructive command outside repository boundary",
+          metadata: {
+            autoReview: {
+              decision: "escalate",
+              risk: "high",
+              reason: "Destructive command outside repository boundary",
+            },
+          },
+        },
+      });
+    } finally {
+      await connection.close();
+    }
+  }, 15_000);
 });

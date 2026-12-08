@@ -17,6 +17,7 @@ export const PROVIDER_CAPABILITIES = [
   "session.can_stop_runtime",
   "session.archive",
   "session.configure",
+  "session.fork",
   "session.launch_wrap",
   "session.list",
   "session.metrics",
@@ -416,6 +417,13 @@ export type ProviderInput =
       token: JsonValue;
       scope: "conversation" | "files" | "both";
     }
+  | {
+      type: "session.fork";
+      requestId: string;
+      sessionId: string;
+      cwd?: string;
+      title?: string;
+    }
   | { type: "session.archive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.unarchive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.can_stop_runtime"; requestId: string; sessionId: string }
@@ -750,6 +758,12 @@ export type ProviderTimelineItem =
 
 export type ProviderEvent =
   | { type: "session.can_stop_runtime"; requestId: string; sessionId: string; canStop: boolean }
+  | {
+      type: "session.forked";
+      requestId: string;
+      sessionId: string;
+      persistence: ProviderPersistence;
+    }
   | { type: "catalog"; requestId: string; catalog: ProviderCatalog }
   | { type: "sessions"; requestId: string; sessions: ProviderSessionSummary[] }
   | { type: "request.completed"; requestId: string }
@@ -868,6 +882,8 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
       return ["session.configure"];
     case "session.revert":
       return [`session.revert.${input.scope}`];
+    case "session.fork":
+      return ["session.fork"];
     case "session.archive":
       return ["session.archive"];
     case "session.unarchive":
@@ -1153,6 +1169,15 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       sessionId: idSchema,
       token: z.json(),
       scope: z.enum(["conversation", "files", "both"]),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.fork"),
+      requestId: idSchema,
+      sessionId: idSchema,
+      cwd: z.string().optional(),
+      title: z.string().optional(),
     })
     .strip(),
   z
@@ -1597,6 +1622,14 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       requestId: idSchema,
       sessionId: idSchema,
       canStop: z.boolean(),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.forked"),
+      requestId: idSchema,
+      sessionId: idSchema,
+      persistence: persistenceSchema,
     })
     .strip(),
   z
