@@ -850,7 +850,8 @@ export function CardDiffView({ item }: { item: z.infer<typeof CardDiffItemSchema
   const resolvedDiff = sourceState.resolved?.kind === "diff" ? sourceState.resolved : null;
   const rawDiff = resolvedDiff?.diff ?? item.diff ?? "";
   const diffLines = useMemo(() => parseUnifiedDiff(rawDiff), [rawDiff]);
-  const headerText = item.title ?? item.filePath ?? resolvedDiff?.filePath;
+  const headerText =
+    item.title ?? item.filePath ?? (item.source ? undefined : resolvedDiff?.filePath);
 
   if (
     item.source &&

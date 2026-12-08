@@ -4671,7 +4671,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(interactiveCards): added in fork v0.17.515, remove gate after 2027-05-30 once fork daemon floor >= v0.18.501.
         interactiveCards: z.boolean().optional(),
-        // COMPAT(interactiveCardSources): added in fork v0.20.502, remove gate after 2027-06-08 once fork daemon floor >= v0.20.502.
+        // COMPAT(interactiveCardSources): added in fork v0.20.503, remove gate after 2027-06-08 once fork daemon floor >= v0.20.503.
         interactiveCardSources: z.boolean().optional(),
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: z.boolean().optional(),

@@ -4669,7 +4669,7 @@ export class DaemonClientCore {
   }
 
   supportsInteractiveCardSources(): boolean {
-    // COMPAT(interactiveCardSources): added in fork v0.20.502, remove gate after 2027-06-08 once fork daemon floor >= v0.20.502.
+    // COMPAT(interactiveCardSources): added in fork v0.20.503, remove gate after 2027-06-08 once fork daemon floor >= v0.20.503.
     return this.lastServerInfoMessage?.features?.interactiveCardSources === true;
   }
 
@@ -4743,7 +4743,7 @@ export class DaemonClientCore {
   }
 
   private assertInteractiveCardSourcesSupported(): void {
-    // COMPAT(interactiveCardSources): added in fork v0.20.502, remove gate after 2027-06-08 once fork daemon floor >= v0.20.502.
+    // COMPAT(interactiveCardSources): added in fork v0.20.503, remove gate after 2027-06-08 once fork daemon floor >= v0.20.503.
     if (this.lastServerInfoMessage?.features?.interactiveCardSources !== true) {
       throw new Error("Update the host to load workspace data sources in interactive cards.");
     }
