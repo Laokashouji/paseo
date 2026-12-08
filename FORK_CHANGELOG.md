@@ -2,6 +2,16 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.20.503 - 2026-12-08
+
+- **交互卡片引用工作区数据**：交互卡片中的代码、diff、表格、图表和图片可直接读取工作区或临时目录内的实时文件，并支持手动刷新。
+- **卡片条目批注**：悬停交互卡片中的检查清单、表格行或列表行即可添加批注，汇总到输入框上方的引用评论托盘后随正文一并发送。
+
+### 改进
+
+- 卡片代码片段支持点击路径打开对应文件，表格与图表可直接从 CSV、TSV、JSON 和 JSONL 文件解析生成
+- `view_show` 拒绝仅包含按钮的空壳卡片，并精简交互卡片的默认触发指引与示例骨架
+
 ## 0.20.502 - 2026-12-08
 
 ### 修复
