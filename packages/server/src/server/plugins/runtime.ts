@@ -70,6 +70,7 @@ import { evaluateBundle } from "./bundle-evaluator.js";
 import { PluginNotificationDispatcher, type ValidatedPluginNotification } from "./notifications.js";
 
 const REQUEST_TIMEOUT_MS = 30_000;
+const PROMPT_BEFORE_TIMEOUT_MS = 3_000;
 const WORKTREE_MANAGER_TIMEOUT_MS = 120_000;
 const TOOL_CALL_TIMEOUT_MS = 10 * 60_000;
 
@@ -367,6 +368,9 @@ function isWorktreeManagerRequest(message: PluginProcessRequest): boolean {
 }
 
 function requestTimeoutMs(message: PluginProcessRequest): number | null {
+  if (message.type === "hook" && message.name === "agent.prompt.before") {
+    return PROMPT_BEFORE_TIMEOUT_MS;
+  }
   if (message.type === "tool.call") return TOOL_CALL_TIMEOUT_MS;
   if (isWorktreeManagerRequest(message)) return WORKTREE_MANAGER_TIMEOUT_MS;
   // An updater runs as long as it needs; daemon shutdown aborts it.
@@ -895,6 +899,13 @@ export class PluginRuntime {
           });
         }
       } catch (error) {
+        if (name === "agent.prompt.before") {
+          // 发消息是高频交互，单插件超时或抛错时降级跳过，不阻断用户消息送达。
+          const message = `Plugin ${loaded.id} ${name} failed (skipped): ${describeError(error)}`;
+          this.logger.warn({ err: error, pluginId: loaded.id, hook: name }, message);
+          this.appendLog(loaded.id, "stderr", `[paseo] ${message}`);
+          continue;
+        }
         throw new Error(`Plugin ${loaded.id} ${name} failed: ${describeError(error)}`, {
           cause: error,
         });

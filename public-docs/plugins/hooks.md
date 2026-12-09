@@ -59,6 +59,7 @@ Paseo only sees the returned promise, so detached work gets no error reporting a
 | `agent.create.before`     | yes   | `{ request: { config, env?, metadata, workspaceId } }` | Saved config except `cwd`; `env`; `metadata`                           |
 | `agent.create.after`      | no    | `{ agent }`                                            |                                                                        |
 | `agent.open.before`       | yes   | `{ request }`                                          | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
+| `agent.prompt.before`     | yes   | `{ request }`                                          | `injections`, `promptText` (3s timeout, fail-open)                     |
 | `agent.close.after`       | no    | `{ agent }`                                            |                                                                        |
 | `agent.archive.after`     | no    | `{ agent, archivedAt }`                                |                                                                        |
 | `agent.turn.before`       | no    | `{ agent, turnId }`                                    |                                                                        |
@@ -655,6 +656,49 @@ server.addHook("agent.archive.after", async ({ agent, archivedAt }) => {
   console.log(agent, archivedAt);
 });
 ```
+
+## agent.prompt.before
+
+Paseo waits for this hook before sending a user prompt (`delivery: "turn"`) or steering an active turn (`delivery: "steer"`). Receives `{ request }`; return a replacement request or `undefined`. Only `injections` and `promptText` may change.
+
+Unlike other waiting hooks, `agent.prompt.before` uses a 3-second timeout and fails open: a throw, invalid return value, or timeout logs an error against the plugin and continues with the previous request so plugins cannot block user messages.
+
+```ts
+server.addHook("agent.prompt.before", async ({ request }) => {
+  if (request.background || request.userText.trim().startsWith("/")) return;
+  return {
+    ...request,
+    injections: [
+      ...request.injections,
+      {
+        text: "<system-reminder>\nWorkspace status changed.\n</system-reminder>",
+        placement: "before",
+        visibility: "hidden",
+        label: "workspace-reminder",
+      },
+    ],
+  };
+});
+```
+
+| Request field    | Meaning                                                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `agentId`        | Read-only; target agent ID                                                                                                                 |
+| `workspaceId`    | Read-only; agent's workspace ID, or `null`                                                                                                 |
+| `parentAgentId`  | Read-only; parent agent ID, or `null`                                                                                                      |
+| `provider`       | Read-only; provider ID                                                                                                                     |
+| `cwd`            | Read-only; agent working directory                                                                                                         |
+| `title`          | Read-only; current agent title, or `null`                                                                                                  |
+| `background`     | Read-only; `true` for a [background agent](#background-agents)                                                                             |
+| `labels`         | Read-only; agent label map                                                                                                                 |
+| `metadata`       | Read-only; agent metadata map                                                                                                              |
+| `delivery`       | Read-only; `"turn"` for a new turn or `"steer"` for steering an active turn                                                                |
+| `userText`       | Read-only; the user's original submitted text before any hook rewrites                                                                     |
+| `hasAttachments` | Read-only; `true` when the prompt includes image, file, or text attachments                                                                |
+| `promptText`     | Plain text sent as the user's message. Change it to rewrite the text; leave it unchanged to preserve raw slash-command strings             |
+| `injections`     | Ordered list of `{ text, placement?, visibility?, label? }` items. `placement` defaults to `"before"`, `visibility` defaults to `"hidden"` |
+
+Hidden injections (`visibility: "hidden"`) are delivered to the model without appearing in the human chat timeline. Keeping dynamic per-turn reminders in `injections` instead of `agent.open.before.appendSystemPrompt` preserves provider prompt caches across turns.
 
 ## agent.turn.before
 

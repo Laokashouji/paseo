@@ -309,10 +309,7 @@ export class PluginService {
     this.globalStartsBlocked = config.pluginsEnabled !== true;
     await this.builtinPlugins.load(async (plugin) => {
       try {
-        await this.runtime.startBuiltinPlugin?.(plugin);
-        await this.publishProviderRegistrations(plugin.id, plugin.directory);
-        this.publishUsageSources(plugin.id);
-        this.publishTunnelProviders(plugin.id);
+        await this.startBuiltin(plugin);
       } catch (error) {
         this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");
       }
@@ -563,6 +560,26 @@ export class PluginService {
 
   async reloadPlugin(pluginId: string): Promise<PluginListItem> {
     return this.enqueue(async () => {
+      PluginIdSchema.parse(pluginId);
+      const builtin = this.builtinPlugins.get(pluginId);
+      if (builtin) {
+        if (!this.runtime.startBuiltinPlugin) {
+          throw new Error(`Built-in plugin runtime is unavailable: ${pluginId}`);
+        }
+        this.errors.delete(pluginId);
+        try {
+          await this.restart(async () => {
+            await this.stopPlugin(pluginId);
+            await this.startBuiltin(builtin);
+          });
+        } catch (error) {
+          this.recordFailure(pluginId, error);
+          this.notify(pluginId);
+          throw error;
+        }
+        this.notify(pluginId);
+        return this.describeBuiltinItem(builtin);
+      }
       const source = this.requireEnabledSource(pluginId);
       if (this.configStore.get().pluginsEnabled !== true) {
         throw new Error("Plugins are globally disabled");
@@ -706,6 +723,44 @@ export class PluginService {
       config.plugins?.[pluginId]?.enabled !== false &&
       config.plugins?.[pluginId] !== undefined
     );
+  }
+
+  private async startBuiltin(plugin: BuiltinPlugin): Promise<void> {
+    await this.runtime.startBuiltinPlugin?.(plugin);
+    try {
+      await this.publishProviderRegistrations(plugin.id, plugin.directory);
+      this.publishUsageSources(plugin.id);
+      this.publishTunnelProviders(plugin.id);
+    } catch (error) {
+      try {
+        this.removeProviderRegistrations(plugin.id);
+        this.removeUsageSources(plugin.id);
+        await this.removeTunnelProviders(plugin.id);
+      } finally {
+        await this.runtime.stopPluginById(plugin.id);
+      }
+      throw error;
+    }
+  }
+
+  private async describeBuiltinItem(plugin: BuiltinPlugin): Promise<PluginListItem> {
+    const running = this.runtime.catalog().some((entry) => entry.id === plugin.id);
+    const item: PluginListItem = {
+      id: plugin.id,
+      path: plugin.directory,
+      enabled: true,
+      status: running ? "running" : "failed",
+    };
+    const manifest = await readPluginManifest(path.resolve(plugin.directory)).catch(() => null);
+    if (manifest) {
+      item.name = manifest.name;
+      item.description = manifest.description;
+      item.icon = manifest.icon;
+      item.media = manifest.media;
+    }
+    const error = this.errors.get(plugin.id);
+    if (error && item.status === "failed") item.error = error;
+    return item;
   }
 
   private async startPlugin(

@@ -631,3 +631,55 @@ test("describeHookWorkspace exposes untrusted based on untrustedSource", () => {
     }),
   ).toMatchObject({ id: "wks_1", untrusted: true });
 });
+
+test("agent.prompt.before composes injections and rejects changes to read-only fields", async () => {
+  const hooks = new PluginHookHandlers(() => {});
+  hooks.addHook("agent.prompt.before", async ({ request }) => ({
+    ...request,
+    injections: [
+      ...request.injections,
+      { text: "<note>first</note>", placement: "after", visibility: "hidden", label: "one" },
+    ],
+  }));
+  hooks.addHook("agent.prompt.before", async ({ request }) => ({
+    ...request,
+    promptText: `${request.promptText} (expanded)`,
+    injections: [...request.injections, { text: "second", placement: "before" }],
+  }));
+
+  const initial = {
+    agentId: "ag_1",
+    workspaceId: "wks_1",
+    parentAgentId: null,
+    provider: "claude",
+    cwd: "/work/a",
+    title: "Demo",
+    background: false,
+    labels: {},
+    metadata: {},
+    delivery: "turn" as const,
+    userText: "hello",
+    hasAttachments: false,
+    promptText: "hello",
+    injections: [],
+  };
+
+  const result = await hooks.invoke("op", "agent.prompt.before", initial, paseo);
+  expect(result).toMatchObject({
+    userText: "hello",
+    promptText: "hello (expanded)",
+    injections: [
+      { text: "<note>first</note>", placement: "after", visibility: "hidden", label: "one" },
+      { text: "second", placement: "before" },
+    ],
+  });
+
+  const mutatingReadOnly = new PluginHookHandlers(() => {});
+  mutatingReadOnly.addHook("agent.prompt.before", async ({ request }) => ({
+    ...request,
+    userText: "tampered",
+  }));
+  await expect(
+    mutatingReadOnly.invoke("op2", "agent.prompt.before", initial, paseo),
+  ).rejects.toThrow("agent.prompt.before hooks can only change promptText and injections");
+});

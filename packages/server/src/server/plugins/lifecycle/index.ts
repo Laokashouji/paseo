@@ -98,6 +98,15 @@ const launchWrapSchema = z
   .tuple([z.string().refine(isAbsolute, "wrap executable must be an absolute path")], z.string())
   .optional();
 
+const promptInjectionSchema = z
+  .object({
+    text: z.string(),
+    placement: z.enum(["before", "after"]).optional(),
+    visibility: z.enum(["hidden", "visible"]).optional(),
+    label: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+
 const beforeSchemas = {
   "worktree.create.before": worktreeRequestSchema,
   "agent.create.before": CreateAgentRequestMessageSchema.pick({
@@ -127,6 +136,24 @@ const beforeSchemas = {
       env: z.record(z.string(), z.string()),
       mcpServers: CreateAgentRequestMessageSchema.shape.config.shape.mcpServers.unwrap(),
       wrap: launchWrapSchema,
+    })
+    .strict(),
+  "agent.prompt.before": z
+    .object({
+      agentId: z.string(),
+      workspaceId: z.string().nullable(),
+      parentAgentId: z.string().nullable(),
+      provider: z.string(),
+      cwd: z.string(),
+      title: z.string().nullable(),
+      background: z.boolean(),
+      labels: z.record(z.string(), z.string()),
+      metadata: z.record(z.string(), z.custom<JsonValue>()),
+      delivery: z.enum(["turn", "steer"]),
+      userText: z.string(),
+      hasAttachments: z.boolean(),
+      promptText: z.string(),
+      injections: z.array(promptInjectionSchema),
     })
     .strict(),
   "workspace.create.before": WorkspaceCreateRequestSchema.omit({
@@ -160,6 +187,23 @@ const beforeSchemas = {
 
 // Request fields a hook reads but can't change, with the error a changed one gets.
 const readOnlyRequestFields = {
+  "agent.prompt.before": {
+    fields: [
+      "agentId",
+      "workspaceId",
+      "parentAgentId",
+      "provider",
+      "cwd",
+      "title",
+      "background",
+      "labels",
+      "metadata",
+      "delivery",
+      "userText",
+      "hasAttachments",
+    ],
+    message: "agent.prompt.before hooks can only change promptText and injections",
+  },
   "terminal.create.before": {
     fields: ["workspaceId", "cwd", "source", "name", "command", "args", "input"],
     message: "terminal.create.before hooks can only change env and wrap",
@@ -383,6 +427,10 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
     const next = beforeSchemas["workspace.create.before"].parse(result);
     // Omitted means unchanged; an explicit {} still replaces.
     return { ...result, metadata: next.metadata ?? previous.metadata };
+  }
+  if (name === "agent.prompt.before") {
+    assertReadOnlyFields(name, input, result);
+    return result;
   }
   if (name === "terminal.create.before" || name === "command.run.before") {
     assertReadOnlyFields(name, input, result);

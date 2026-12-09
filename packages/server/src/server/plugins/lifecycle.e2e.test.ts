@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
 import { createPaseoClient } from "@getpaseo/client";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
@@ -1908,6 +1909,205 @@ test("worktree includes reach the first agent without copying tracked or unignor
       beforeFailure.entries.map(({ id }) => id).sort(),
     );
     expect(git("worktree", "list", "--porcelain").toString()).toBe(worktreesBeforeFailure);
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 60_000);
+
+test("agent.prompt.before injects hidden and visible context, chains plugins, and fails open on error", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-prompt-before-"));
+  const goodDir = path.join(root, "good-injector");
+  const badDir = path.join(root, "bad-injector");
+  const receivedPrompts: unknown[] = [];
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      onStartTurn(prompt) {
+        receivedPrompts.push(prompt);
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await mkdir(goodDir, { recursive: true });
+    await mkdir(badDir, { recursive: true });
+    const reqVersion = `>=${resolveDaemonVersion(import.meta.url)}`;
+    await writeFile(
+      path.join(goodDir, "paseo-plugin.json"),
+      JSON.stringify({ id: "a-prompt-good", requirements: { paseo: reqVersion } }),
+    );
+    await writeFile(
+      path.join(goodDir, "index.server.ts"),
+      `
+export default function contribute(server) {
+  server.addHook("agent.prompt.before", async ({ request }) => {
+    if (request.background) return;
+    if (request.userText === "hidden-case") {
+      return {
+        ...request,
+        injections: [
+          ...request.injections,
+          {
+            text: "<system-reminder>Task T1 is blocked by PR !565</system-reminder>",
+            placement: "after",
+            visibility: "hidden",
+            label: "hub.context",
+          },
+        ],
+      };
+    }
+    if (request.userText === "visible-case") {
+      return {
+        ...request,
+        promptText: "expanded visible-case",
+        injections: [
+          ...request.injections,
+          { text: "[tag]", placement: "before", visibility: "visible" },
+        ],
+      };
+    }
+    return;
+  });
+  return () => {};
+}
+`,
+    );
+    await writeFile(
+      path.join(badDir, "paseo-plugin.json"),
+      JSON.stringify({ id: "b-prompt-failing", requirements: { paseo: reqVersion } }),
+    );
+    await writeFile(
+      path.join(badDir, "index.server.ts"),
+      `
+export default function contribute(server) {
+  server.addHook("agent.prompt.before", async () => {
+    throw new Error("simulated plugin crash");
+  });
+  return () => {};
+}
+`,
+    );
+
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(goodDir);
+    await client.installDirectoryPlugin(badDir);
+
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: root,
+      title: "Prompt before E2E",
+      modeId: "bypassPermissions",
+    });
+
+    await client.sendMessage(agent.id, "hidden-case");
+    await expect.poll(() => receivedPrompts.length, { timeout: 10_000 }).toBe(1);
+    expect(receivedPrompts[0]).toEqual([
+      { type: "text", text: "hidden-case" },
+      {
+        type: "text",
+        mimeType: "text/plain",
+        title: "hub.context",
+        text: "<system-reminder>Task T1 is blocked by PR !565</system-reminder>",
+      },
+    ]);
+
+    await expect
+      .poll(async () => {
+        const page = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 20 });
+        return page.entries
+          .filter((e) => e.item.type === "user_message")
+          .map((e) => (e.item.type === "user_message" ? e.item.text : ""));
+      })
+      .toEqual(["hidden-case"]);
+
+    // 确认失败插件记录了 stderr 日志但未阻断消息发送
+    await expect
+      .poll(async () => {
+        const logs = await client.getPluginLogs("b-prompt-failing");
+        return logs.some((l) => l.message.includes("simulated plugin crash"));
+      })
+      .toBe(true);
+
+    await client.sendMessage(agent.id, "visible-case");
+    await expect.poll(() => receivedPrompts.length, { timeout: 10_000 }).toBe(2);
+    expect(receivedPrompts[1]).toBe("[tag]\n\nexpanded visible-case");
+
+    await expect
+      .poll(async () => {
+        const page = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 20 });
+        return page.entries
+          .filter((e) => e.item.type === "user_message")
+          .map((e) => (e.item.type === "user_message" ? e.item.text : ""));
+      })
+      .toEqual(["hidden-case", "[tag]\n\nexpanded visible-case"]);
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 60_000);
+
+test("agent.prompt.before fails open when a plugin exceeds the prompt-hook timeout", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-prompt-before-timeout-"));
+  const slowDir = path.join(root, "slow-injector");
+  const receivedPrompts: unknown[] = [];
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      onStartTurn(prompt) {
+        receivedPrompts.push(prompt);
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await mkdir(slowDir, { recursive: true });
+    await writeFile(
+      path.join(slowDir, "paseo-plugin.json"),
+      JSON.stringify({
+        id: "slow-prompt-hook",
+        requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+      }),
+    );
+    await writeFile(
+      path.join(slowDir, "index.server.ts"),
+      `
+export default function contribute(server) {
+  server.addHook("agent.prompt.before", async (_payload, { signal }) => {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 10_000);
+      signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      }, { once: true });
+    });
+  });
+  return () => {};
+}
+`,
+    );
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(slowDir);
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: root,
+      title: "Prompt timeout E2E",
+      modeId: "bypassPermissions",
+    });
+
+    await client.sendMessage(agent.id, "must-not-block");
+    await expect.poll(() => receivedPrompts.length, { timeout: 10_000 }).toBe(1);
+    expect(receivedPrompts[0]).toBe("must-not-block");
+    await expect
+      .poll(async () => {
+        const logs = await client.getPluginLogs("slow-prompt-hook");
+        return logs.some((l) => l.message.includes("agent.prompt.before failed (skipped)"));
+      })
+      .toBe(true);
   } finally {
     await client.close();
     await daemon.close();

@@ -153,6 +153,45 @@ export interface PluginSessionOpenRequest {
   wrap?: PluginLaunchWrap;
 }
 
+/** A context block a plugin injects into a single prompt before it is sent to the model. */
+export interface PluginPromptInjection {
+  /** Text injected into the prompt sent to the model. Any format is allowed. */
+  text: string;
+  /** Where to place the injection relative to the user's message. Defaults to `"after"`. */
+  placement?: "before" | "after";
+  /**
+   * Whether the injection appears in the chat timeline.
+   * - `"hidden"` (default): sent to the model only; the timeline keeps the user's original text.
+   * - `"visible"`: included in both the model prompt and the user message text.
+   */
+  visibility?: "hidden" | "visible";
+  /** Optional source/purpose tag (e.g. `"workspace-hub.context"`) for diagnostics or deduplication. */
+  label?: string;
+}
+
+/** A prompt Paseo is about to deliver to a provider session for one turn or steer. */
+export interface PluginAgentPromptBeforeRequest {
+  readonly agentId: string;
+  readonly workspaceId: string | null;
+  readonly parentAgentId: string | null;
+  readonly provider: string;
+  readonly cwd: string;
+  readonly title: string | null;
+  readonly background: boolean;
+  readonly labels: Readonly<Record<string, string>>;
+  readonly metadata: Readonly<Record<string, JsonValue>>;
+  /** Whether this prompt starts a new turn or steers an active turn. */
+  readonly delivery: "turn" | "steer";
+  /** The user's original submitted text before any hook rewrites (read-only). */
+  readonly userText: string;
+  /** Whether the submitted prompt carries images or other attachments (read-only). */
+  readonly hasAttachments: boolean;
+  /** Prompt text sent as the user's message; edit to rewrite/expand the user prompt itself. */
+  promptText: string;
+  /** Extra context blocks to prepend or append for this turn. Multiple plugins append in order. */
+  injections: PluginPromptInjection[];
+}
+
 export type PluginTurnOutcome =
   | { kind: "completed" }
   | { kind: "failed"; error: { message: string; code?: string } }
@@ -195,6 +234,7 @@ export interface PluginHookRequests {
     readonly workspaceId: string | null;
   };
   "agent.open.before": PluginSessionOpenRequest;
+  "agent.prompt.before": PluginAgentPromptBeforeRequest;
   "workspace.create.before": Omit<WorkspaceCreateRequest, "type" | "requestId">;
   "terminal.create.before": PluginTerminalCreateRequest;
   "command.run.before": PluginCommandRunRequest;
@@ -274,6 +314,7 @@ export const pluginHookRegistry = {
   "agent.create.before": { waits: true },
   "agent.create.after": { waits: false },
   "agent.open.before": { waits: true },
+  "agent.prompt.before": { waits: true },
   "agent.close.after": { waits: false },
   "agent.archive.after": { waits: false },
   "agent.turn.before": { waits: false },

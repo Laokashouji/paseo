@@ -13,6 +13,7 @@ import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import { applyRecordPatch } from "../record-patch.js";
+import { applyAgentPromptBeforeHook } from "./prompt-before-hook.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
@@ -5275,6 +5276,13 @@ export class AgentManager {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
+      effectivePrompt = await applyAgentPromptBeforeHook({
+        lifecycle: this.pluginLifecycle,
+        agent,
+        prompt: effectivePrompt,
+        delivery: "turn",
+        logger: this.logger,
+      });
       this.trackPendingSubmittedPrompt(options, effectivePrompt);
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
@@ -5709,24 +5717,36 @@ export class AgentManager {
       return { status: "unavailable" };
     }
     const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
-      const admission = await agent.session.steerActiveTurn!(prompt, {
-        ...toProviderSteerOptions(options),
-        expectedTurnId,
+      const effectivePrompt = await applyAgentPromptBeforeHook({
+        lifecycle: this.pluginLifecycle,
+        agent,
+        prompt,
+        delivery: "steer",
+        logger: this.logger,
       });
-      if (admission.status === "accepted") {
-        if (!isNotificationOnlyPrompt(prompt)) {
-          this.runs.markHasRealWork(agent.id);
-        }
-        await this.recordAcceptedSteer(
-          agent,
-          prompt,
-          options?.clientMessageId,
+      this.trackPendingSubmittedPrompt(options, effectivePrompt);
+      try {
+        const admission = await agent.session.steerActiveTurn!(effectivePrompt, {
+          ...toProviderSteerOptions(options),
           expectedTurnId,
-          admission.providerMessageId,
-          options?.uploadedImages,
-        );
+        });
+        if (admission.status === "accepted") {
+          if (!isNotificationOnlyPrompt(effectivePrompt)) {
+            this.runs.markHasRealWork(agent.id);
+          }
+          await this.recordAcceptedSteer(
+            agent,
+            effectivePrompt,
+            options?.clientMessageId,
+            expectedTurnId,
+            admission.providerMessageId,
+            options?.uploadedImages,
+          );
+        }
+        return admission;
+      } finally {
+        this.clearPendingSubmittedPrompt(options);
       }
-      return admission;
     });
     // An unavailable answer is only safe to fall back from while this admission
     // still owns the active turn. Never let an A admission replace a later B.
@@ -5754,24 +5774,36 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await agent.session.steerActiveTurn!(prompt, {
-            ...toProviderSteerOptions(options),
-            expectedTurnId,
+          const effectivePrompt = await applyAgentPromptBeforeHook({
+            lifecycle: this.pluginLifecycle,
+            agent,
+            prompt,
+            delivery: "steer",
+            logger: this.logger,
           });
-          if (admission.status === "accepted") {
-            if (!isNotificationOnlyPrompt(prompt)) {
-              this.runs.markHasRealWork(agent.id);
-            }
-            await this.recordAcceptedSteer(
-              agent,
-              prompt,
-              options?.clientMessageId,
+          this.trackPendingSubmittedPrompt(options, effectivePrompt);
+          try {
+            const admission = await agent.session.steerActiveTurn!(effectivePrompt, {
+              ...toProviderSteerOptions(options),
               expectedTurnId,
-              admission.providerMessageId,
-              options?.uploadedImages,
-            );
+            });
+            if (admission.status === "accepted") {
+              if (!isNotificationOnlyPrompt(effectivePrompt)) {
+                this.runs.markHasRealWork(agent.id);
+              }
+              await this.recordAcceptedSteer(
+                agent,
+                effectivePrompt,
+                options?.clientMessageId,
+                expectedTurnId,
+                admission.providerMessageId,
+                options?.uploadedImages,
+              );
+            }
+            return admission;
+          } finally {
+            this.clearPendingSubmittedPrompt(options);
           }
-          return admission;
         })
       : { status: "unavailable" as const };
     if (result.status === "accepted") {
