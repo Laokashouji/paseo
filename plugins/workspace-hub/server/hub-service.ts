@@ -1,0 +1,2049 @@
+import type { PluginHandlerContext, PluginSettings } from "@getpaseo/plugin/server";
+import { randomUUID } from "node:crypto";
+
+type PaseoApi = PluginHandlerContext["paseo"];
+import {
+  AGENT_META_ROLE_KEY,
+  AGENT_META_TASK_ID_KEY,
+  HUB_META_ENABLED_KEY,
+  HUB_META_ROOT_KEY,
+  TASK_STATUS_LABEL,
+  TASK_STATUS_ORDER,
+  type HubSnapshot,
+  type HubSummaryBadge,
+  type HubTaskItem,
+  type HubWorkspaceMember,
+  type LinkableWorkspace,
+  type LinkedAgentInfo,
+  type ProposedTaskItem,
+  type StoredHubState,
+  type StoredTask,
+  type StoredTaskProposal,
+  type TaskStatus,
+} from "../shared/schema.js";
+import {
+  DEFAULT_HUB_SETTINGS,
+  type WorkspaceHubSettings,
+  type WorkspaceHubSettingsSchema,
+} from "../shared/settings.js";
+import {
+  allocateTaskCode,
+  buildWorkspacePromptReminder,
+  findTaskByCodeOrId,
+  normalizePrefix,
+  shouldInjectReminderForState,
+} from "./context-builder.js";
+import {
+  commitAllChanges,
+  computeOverlappingFiles,
+  inspectBranchAgainstTarget,
+  inspectGitWorkspace,
+  mergeBranchIntoTarget,
+  resolveIntegrationReadiness,
+} from "./git.js";
+import {
+  createEmptyStoredHub,
+  getHubStatePath,
+  listAllStoredHubs,
+  mutateStoredHub,
+  readStoredHub,
+  writeTasksMarkdown,
+} from "./store.js";
+
+type WorkspaceEntry = Awaited<ReturnType<PaseoApi["workspaces"]["list"]>>["entries"][number];
+type AgentEntry = Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][number]["agent"];
+type GitWorkspaceInfo = Awaited<ReturnType<typeof inspectGitWorkspace>>;
+type BranchPreviewInfo = Awaited<ReturnType<typeof inspectBranchAgainstTarget>>;
+
+type ChangeListener = (rootWorkspaceId: string) => void;
+
+const GIT_CACHE_TTL_MS = 15_000;
+const MAX_STORED_PROPOSALS = 40;
+
+function isTransientSystemErrorText(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return (
+    /^\[System Error\]/i.test(t) ||
+    /\bACP process\b.*(exited|terminated|closed|crash|restart|died|EOF|disconnect)/i.test(t) ||
+    /^Provider process exited/i.test(t)
+  );
+}
+
+function wsTitle(ws: WorkspaceEntry): string {
+  return ws.title?.trim() || ws.projectDisplayName?.trim() || ws.id;
+}
+
+function isWsArchived(ws: WorkspaceEntry): boolean {
+  const archivedAt = (ws as { archivedAt?: string | null }).archivedAt;
+  return Boolean(archivedAt) || Boolean(ws.background);
+}
+
+function readStringMeta(meta: unknown, key: string): string | null {
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return null;
+  const val = (meta as Record<string, unknown>)[key];
+  return typeof val === "string" && val.trim() ? val.trim() : null;
+}
+
+function readBooleanMeta(meta: unknown, key: string): boolean | null {
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return null;
+  const val = (meta as Record<string, unknown>)[key];
+  return typeof val === "boolean" ? val : null;
+}
+
+function normalizeBranchSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^feat\/|^fix\/|^chore\//, "")
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 36);
+}
+
+function autoBranchName(title: string): string {
+  const slug = normalizeBranchSlug(title);
+  if (slug.length >= 3) return `feat/${slug}`;
+  return `feat/task-${Date.now().toString(36).slice(-5)}`;
+}
+
+function computeSummaryBadge(input: {
+  enabled: boolean;
+  revision: number;
+  tasks: ReadonlyArray<{ status: TaskStatus }>;
+  unassignedCount: number;
+  constraintCount: number;
+}): HubSummaryBadge {
+  let inProgressCount = 0;
+  let needsDecisionCount = 0;
+  let blockedCount = 0;
+  let todoCount = 0;
+  let doneCount = 0;
+  for (const t of input.tasks) {
+    if (t.status === "in_progress") inProgressCount += 1;
+    else if (t.status === "needs_decision") needsDecisionCount += 1;
+    else if (t.status === "blocked") blockedCount += 1;
+    else if (t.status === "todo") todoCount += 1;
+    else doneCount += 1;
+  }
+  const activeTotal = inProgressCount + needsDecisionCount + blockedCount + todoCount;
+
+  if (!input.enabled) {
+    return {
+      enabled: false,
+      revision: input.revision,
+      inProgressCount: 0,
+      needsDecisionCount: 0,
+      blockedCount: 0,
+      todoCount: 0,
+      doneCount: 0,
+      activeTotal: 0,
+      unassignedCount: 0,
+      constraintCount: 0,
+      compactLabel: "",
+      tone: "muted",
+    };
+  }
+
+  const parts: string[] = [];
+  if (inProgressCount > 0) parts.push(`${inProgressCount} 进行中`);
+  if (needsDecisionCount > 0) parts.push(`${needsDecisionCount} 待拍板`);
+  if (blockedCount > 0) parts.push(`${blockedCount} 阻塞`);
+  if (parts.length === 0) {
+    if (todoCount > 0) parts.push(`${todoCount} 待办`);
+    else if (doneCount > 0) parts.push(`${doneCount} 已完成`);
+    else parts.push("任务板已开启");
+  }
+
+  const tone = resolveBadgeTone({
+    blockedCount,
+    needsDecisionCount,
+    inProgressCount,
+    doneCount,
+    activeTotal,
+  });
+
+  return {
+    enabled: true,
+    revision: input.revision,
+    inProgressCount,
+    needsDecisionCount,
+    blockedCount,
+    todoCount,
+    doneCount,
+    activeTotal,
+    unassignedCount: input.unassignedCount,
+    constraintCount: input.constraintCount,
+    compactLabel: parts.join(" · "),
+    tone,
+  };
+}
+
+function resolveBadgeTone(counts: {
+  blockedCount: number;
+  needsDecisionCount: number;
+  inProgressCount: number;
+  doneCount: number;
+  activeTotal: number;
+}): HubSummaryBadge["tone"] {
+  if (counts.blockedCount > 0) return "danger";
+  if (counts.needsDecisionCount > 0) return "warning";
+  if (counts.inProgressCount > 0) return "accent";
+  if (counts.doneCount > 0 && counts.activeTotal === 0) return "success";
+  return "muted";
+}
+
+function resolveInitialTaskStatus(
+  explicit: TaskStatus | undefined,
+  blockedCount: number,
+  spawnAgent: boolean | undefined,
+): TaskStatus {
+  if (explicit) return explicit;
+  if (blockedCount > 0) return "blocked";
+  if (spawnAgent) return "in_progress";
+  return "todo";
+}
+
+function resolveNextParentId(
+  currentParentId: string | null,
+  inputParentId: string | null | undefined,
+  tasks: readonly StoredTask[],
+  selfId: string,
+): string | null {
+  if (inputParentId === undefined) return currentParentId;
+  if (inputParentId === null || !inputParentId.trim()) return null;
+  const parent = findTaskByCodeOrId(tasks, inputParentId);
+  if (!parent || parent.id === selfId) return null;
+  return parent.parentTaskId ?? parent.id;
+}
+
+function resolveNextBranch(
+  currentBranch: string | null,
+  inputBranch: string | null | undefined,
+): string | null {
+  if (inputBranch === undefined) return currentBranch;
+  const trimmed = inputBranch?.trim();
+  return trimmed ? trimmed : null;
+}
+
+function sortTasksHierarchically(rawTasks: readonly HubTaskItem[]): HubTaskItem[] {
+  const statusRank = new Map(TASK_STATUS_ORDER.map((s, idx) => [s, idx]));
+  const childrenByParent = new Map<string, HubTaskItem[]>();
+  const topLevel: HubTaskItem[] = [];
+  for (const item of rawTasks) {
+    if (item.parentTaskId) {
+      const arr = childrenByParent.get(item.parentTaskId) ?? [];
+      arr.push(item);
+      childrenByParent.set(item.parentTaskId, arr);
+    } else {
+      topLevel.push(item);
+    }
+  }
+  const sortList = (list: HubTaskItem[]) =>
+    list.sort(
+      (a, b) =>
+        (statusRank.get(a.status) ?? 9) - (statusRank.get(b.status) ?? 9) ||
+        a.code.localeCompare(b.code, undefined, { numeric: true }),
+    );
+  sortList(topLevel);
+  const ordered: HubTaskItem[] = [];
+  for (const parent of topLevel) {
+    ordered.push(parent);
+    const kids = childrenByParent.get(parent.id);
+    if (kids) {
+      sortList(kids);
+      ordered.push(...kids);
+    }
+  }
+  return ordered;
+}
+
+function hasSavedHubData(stored: StoredHubState | null): boolean {
+  if (!stored) return false;
+  return (
+    stored.tasks.length > 0 || stored.goal.trim().length > 0 || stored.pinnedConstraints.length > 0
+  );
+}
+
+function applySingleTaskPatch(
+  t: StoredTask,
+  allTasks: readonly StoredTask[],
+  input: {
+    title?: string;
+    description?: string;
+    status?: TaskStatus;
+    parentTaskId?: string | null;
+    blockedBy?: string[];
+    blockerNote?: string;
+    branch?: string | null;
+    deliverables?: string[];
+    addUpdateText?: string;
+    updateAuthor?: string;
+    updateSource?: "manual" | "agent";
+  },
+  now: string,
+): StoredTask {
+  const nextParentId = resolveNextParentId(t.parentTaskId, input.parentTaskId, allTasks, t.id);
+  const nextBlockedBy =
+    input.blockedBy === undefined
+      ? t.blockedBy
+      : Array.from(
+          new Set(
+            input.blockedBy
+              .map((ref) => findTaskByCodeOrId(allTasks, ref)?.id)
+              .filter((id): id is string => Boolean(id && id !== t.id)),
+          ),
+        );
+
+  const nextUpdates = [...t.updates];
+  if (input.addUpdateText?.trim()) {
+    nextUpdates.push({
+      id: randomUUID().slice(0, 8),
+      author: input.updateAuthor?.trim() || "我",
+      text: input.addUpdateText.trim(),
+      createdAt: now,
+      source: input.updateSource ?? "manual",
+    });
+  }
+
+  const trimmedTitle = input.title?.trim();
+  return {
+    ...t,
+    title: trimmedTitle || t.title,
+    description: input.description !== undefined ? input.description.trim() : t.description,
+    status: input.status ?? t.status,
+    parentTaskId: nextParentId,
+    blockedBy: nextBlockedBy,
+    blockerNote: input.blockerNote !== undefined ? input.blockerNote.trim() : t.blockerNote,
+    branch: resolveNextBranch(t.branch, input.branch),
+    deliverables: input.deliverables ?? t.deliverables,
+    updates: nextUpdates.slice(-20),
+    updatedAt: now,
+  };
+}
+
+function removeTaskReference(tasks: readonly StoredTask[], targetId: string): StoredTask[] {
+  const next: StoredTask[] = [];
+  for (const t of tasks) {
+    if (t.id === targetId) continue;
+    next.push({
+      ...t,
+      parentTaskId: t.parentTaskId === targetId ? null : t.parentTaskId,
+      blockedBy: t.blockedBy.filter((id) => id !== targetId),
+    });
+  }
+  return next;
+}
+
+function extractTaskWorkspaceMetrics(
+  task: StoredTask,
+  ownerAgent: LinkedAgentInfo | null,
+  wsById: Map<string, HubWorkspaceMember>,
+) {
+  const primaryWsId = task.workspaceId ?? ownerAgent?.workspaceId ?? null;
+  const ws = primaryWsId ? wsById.get(primaryWsId) : undefined;
+  const childWs = ws && !ws.isRoot ? ws : null;
+  const branch = task.branch?.trim() || (childWs ? childWs.branch : null);
+  return {
+    workspaceId: primaryWsId,
+    branch,
+    aheadOfIntegration: childWs ? childWs.aheadOfIntegration : 0,
+    conflictCount: childWs ? childWs.conflictFiles.length : 0,
+    dirtyCount: ws ? ws.dirtyFiles.length : 0,
+    readiness: ws ? ws.readiness : null,
+    readinessLabel: ws ? ws.readinessLabel : null,
+  };
+}
+
+function resolveCoordinatorAgent(
+  storedCoordinatorId: string | null,
+  hubAgents: readonly AgentEntry[],
+): AgentEntry | null {
+  if (storedCoordinatorId) {
+    const matched = hubAgents.find((a) => a.id === storedCoordinatorId);
+    if (matched) return matched;
+  }
+  return (
+    hubAgents.find((a) => readStringMeta(a.metadata, AGENT_META_ROLE_KEY) === "coordinator") ?? null
+  );
+}
+
+function buildProviderConfigFromAgent(agent: AgentEntry): {
+  provider: string;
+  thinkingOptionId?: string;
+  modeId?: string;
+} {
+  const providerSpec = agent.model ? `${agent.provider}/${agent.model}` : agent.provider;
+  return {
+    provider: providerSpec,
+    ...(agent.thinkingOptionId ? { thinkingOptionId: agent.thinkingOptionId } : {}),
+    ...(agent.currentModeId ? { modeId: agent.currentModeId } : {}),
+  };
+}
+
+function buildForkTaskPrompt(task: {
+  code: string;
+  title: string;
+  description: string;
+  blockerNote: string;
+}): string {
+  const note = task.description.trim() || task.blockerNote.trim();
+  const body = note
+    ? `基于当前对话上下文处理 [${task.code}] ${task.title}（${note}）。`
+    : `基于当前对话上下文处理 [${task.code}] ${task.title}。`;
+  return `${body}完成后请调用 hub_update_task 同步状态与结论。`;
+}
+
+function toLinkedAgentInfo(
+  agent: AgentEntry,
+  rootWsId: string,
+  coordinatorId: string | null,
+  wsById: Map<string, HubWorkspaceMember>,
+  lastInjectedByAgent: Record<string, number>,
+): LinkedAgentInfo {
+  const ws = agent.workspaceId ? wsById.get(agent.workspaceId) : undefined;
+  return {
+    id: agent.id,
+    title: agent.title?.trim() || agent.id.slice(0, 7),
+    workspaceId: agent.workspaceId ?? rootWsId,
+    status: agent.status,
+    provider: agent.provider,
+    model: agent.model ?? null,
+    branch: ws ? ws.branch : null,
+    updatedAt: agent.updatedAt,
+    isCoordinator: agent.id === coordinatorId,
+    lastInjectedRevision: lastInjectedByAgent[agent.id] ?? 0,
+  };
+}
+
+export class WorkspaceHubService {
+  private readonly listeners = new Set<ChangeListener>();
+  private readonly settingsHandle: PluginSettings<typeof WorkspaceHubSettingsSchema> | null;
+  // 热路径缓存 workspaceId -> rootWorkspaceId，避免每次发消息反复拉全量 workspace 列表
+  private readonly rootIdCache = new Map<
+    string,
+    { rootId: string; title: string; cachedAt: number }
+  >();
+  // 短缓存 Git 状态，避免切对话或弹胶囊时重复拉起大量 git 子进程
+  private readonly gitWorkspaceCache = new Map<
+    string,
+    { info: GitWorkspaceInfo; cachedAt: number }
+  >();
+  private readonly branchPreviewCache = new Map<
+    string,
+    { preview: BranchPreviewInfo; cachedAt: number }
+  >();
+  private readonly inFlightSnapshots = new Map<string, Promise<HubSnapshot>>();
+
+  constructor(settingsHandle?: PluginSettings<typeof WorkspaceHubSettingsSchema>) {
+    this.settingsHandle = settingsHandle ?? null;
+  }
+
+  private invalidateGitCache(): void {
+    this.gitWorkspaceCache.clear();
+    this.branchPreviewCache.clear();
+  }
+
+  private async getCachedGitWorkspace(cwd: string): Promise<GitWorkspaceInfo> {
+    const now = Date.now();
+    const cached = this.gitWorkspaceCache.get(cwd);
+    if (cached && now - cached.cachedAt < GIT_CACHE_TTL_MS) {
+      return cached.info;
+    }
+    const info = await inspectGitWorkspace(cwd);
+    this.gitWorkspaceCache.set(cwd, { info, cachedAt: Date.now() });
+    return info;
+  }
+
+  private async getCachedBranchPreview(
+    rootCwd: string,
+    branch: string | null,
+    targetBranch: string | null,
+  ): Promise<BranchPreviewInfo> {
+    const key = `${rootCwd}::${branch ?? ""}::${targetBranch ?? ""}`;
+    const now = Date.now();
+    const cached = this.branchPreviewCache.get(key);
+    if (cached && now - cached.cachedAt < GIT_CACHE_TTL_MS) {
+      return cached.preview;
+    }
+    const preview = await inspectBranchAgainstTarget(rootCwd, branch, targetBranch);
+    this.branchPreviewCache.set(key, { preview, cachedAt: Date.now() });
+    return preview;
+  }
+
+  private projectTaskItem(params: {
+    task: StoredTask;
+    agentById: Map<string, AgentEntry>;
+    assignedAgentIds: Set<string>;
+    taskById: Map<string, StoredTask>;
+    wsById: Map<string, HubWorkspaceMember>;
+    toLinkedAgent: (a: AgentEntry) => LinkedAgentInfo;
+  }): HubTaskItem {
+    const { task: t, agentById, assignedAgentIds, taskById, wsById, toLinkedAgent } = params;
+    const rawOwner = t.agentId ? (agentById.get(t.agentId) ?? null) : null;
+    const ownerAgent = rawOwner ? toLinkedAgent(rawOwner) : null;
+    if (rawOwner) assignedAgentIds.add(rawOwner.id);
+
+    const parent = t.parentTaskId ? taskById.get(t.parentTaskId) : undefined;
+    const metrics = extractTaskWorkspaceMetrics(t, ownerAgent, wsById);
+    const lastUpdate = t.updates.at(-1);
+
+    return {
+      id: t.id,
+      code: t.code,
+      parentTaskId: parent ? parent.id : null,
+      parentCode: parent ? parent.code : null,
+      title: t.title,
+      description: t.description,
+      status: t.status,
+      statusLabel: TASK_STATUS_LABEL[t.status],
+      blockedBy: t.blockedBy.filter((id) => taskById.has(id)),
+      blockedByCodes: t.blockedBy
+        .map((id) => taskById.get(id)?.code)
+        .filter((c): c is string => Boolean(c)),
+      blockerNote: t.blockerNote,
+      agent: ownerAgent,
+      ...metrics,
+      deliverables: t.deliverables,
+      latestUpdate: lastUpdate ? lastUpdate.text : "",
+      updates: t.updates,
+      hasRunningAgent: Boolean(
+        ownerAgent && (ownerAgent.status === "running" || ownerAgent.status === "initializing"),
+      ),
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
+    };
+  }
+
+  private async collectWorkspaceMembersSnapshot(params: {
+    rootWs: WorkspaceEntry;
+    members: Array<{ ws: WorkspaceEntry; membership: "root" | "child" | "attached" }>;
+    hubAgents: AgentEntry[];
+    stored: StoredHubState;
+  }): Promise<{ integrationBranch: string | null; workspaces: HubWorkspaceMember[] }> {
+    const { rootWs, members, hubAgents, stored } = params;
+    const gitByWsId = new Map<string, GitWorkspaceInfo>();
+    await Promise.all(
+      members.map(async (m) => {
+        gitByWsId.set(m.ws.id, await this.getCachedGitWorkspace(m.ws.workspaceDirectory));
+      }),
+    );
+    const rootGit = gitByWsId.get(rootWs.id) ?? {
+      isGitRepo: false,
+      branch: null,
+      lastCommit: null,
+      dirtyFiles: [],
+    };
+    const integrationBranch = stored.integrationBranch?.trim() || rootGit.branch || null;
+
+    const agentCountByWs = new Map<string, number>();
+    for (const a of hubAgents) {
+      if (!a.workspaceId) continue;
+      agentCountByWs.set(a.workspaceId, (agentCountByWs.get(a.workspaceId) ?? 0) + 1);
+    }
+
+    const workspaces: HubWorkspaceMember[] = await Promise.all(
+      members.map(async (m) => {
+        const g = gitByWsId.get(m.ws.id)!;
+        const preview =
+          m.membership !== "root" && g.isGitRepo
+            ? await this.getCachedBranchPreview(
+                rootWs.workspaceDirectory,
+                g.branch,
+                integrationBranch,
+              )
+            : { ahead: 0, behind: 0, conflictFiles: [] as string[] };
+        const { readiness, label } = resolveIntegrationReadiness({
+          isRoot: m.membership === "root",
+          isGitRepo: g.isGitRepo,
+          dirtyCount: g.dirtyFiles.length,
+          rootDirtyCount: rootGit.dirtyFiles.length,
+          ahead: preview.ahead,
+          conflictCount: preview.conflictFiles.length,
+        });
+        return {
+          id: m.ws.id,
+          title: wsTitle(m.ws),
+          cwd: m.ws.workspaceDirectory,
+          isRoot: m.membership === "root",
+          membership: m.membership,
+          branch: g.branch,
+          lastCommit: g.lastCommit,
+          dirtyFiles: g.dirtyFiles,
+          aheadOfIntegration: preview.ahead,
+          behindIntegration: preview.behind,
+          conflictFiles: preview.conflictFiles,
+          readiness,
+          readinessLabel: label,
+          activeAgentCount: agentCountByWs.get(m.ws.id) ?? 0,
+        };
+      }),
+    );
+
+    return { integrationBranch, workspaces };
+  }
+
+  onChange(listener: ChangeListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  notifyChanged(rootWorkspaceId: string): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(rootWorkspaceId);
+      } catch {
+        // 忽略单个订阅者异常
+      }
+    }
+  }
+
+  notifyAllChanged(): void {
+    this.notifyChanged("*");
+  }
+
+  invalidateRootCache(workspaceId?: string): void {
+    if (workspaceId) this.rootIdCache.delete(workspaceId);
+    else this.rootIdCache.clear();
+  }
+
+  async readSettings(): Promise<WorkspaceHubSettings> {
+    if (!this.settingsHandle) return DEFAULT_HUB_SETTINGS;
+    try {
+      const state = await this.settingsHandle.read();
+      if (state.status === "ready") return state.values;
+    } catch {
+      // 回落默认值
+    }
+    return DEFAULT_HUB_SETTINGS;
+  }
+
+  async resolveRootWorkspaceId(
+    paseo: PaseoApi,
+    workspaceId: string,
+    allWorkspaces?: WorkspaceEntry[],
+  ): Promise<string> {
+    const workspaces = allWorkspaces ?? (await paseo.workspaces.list()).entries;
+    const byId = new Map(workspaces.map((w) => [w.id, w]));
+
+    const visited = new Set<string>();
+    let current = byId.get(workspaceId);
+    while (current && !visited.has(current.id)) {
+      visited.add(current.id);
+      const metaRoot = readStringMeta(current.metadata, HUB_META_ROOT_KEY);
+      if (metaRoot && metaRoot !== current.id && byId.has(metaRoot)) {
+        current = byId.get(metaRoot);
+        continue;
+      }
+      if (current.parentWorkspaceId && byId.has(current.parentWorkspaceId)) {
+        current = byId.get(current.parentWorkspaceId);
+        continue;
+      }
+      break;
+    }
+
+    let resolved = current?.id ?? workspaceId;
+    const storedHubs = await listAllStoredHubs();
+    for (const hub of storedHubs) {
+      if (
+        hub.attachedWorkspaceIds.includes(workspaceId) &&
+        !hub.detachedWorkspaceIds.includes(workspaceId) &&
+        byId.has(hub.rootWorkspaceId)
+      ) {
+        resolved = hub.rootWorkspaceId;
+        break;
+      }
+    }
+
+    const rootEntry = byId.get(resolved);
+    this.rootIdCache.set(workspaceId, {
+      rootId: resolved,
+      title: rootEntry ? wsTitle(rootEntry) : resolved,
+      cachedAt: Date.now(),
+    });
+    return resolved;
+  }
+
+  private async resolveRootFast(
+    paseo: PaseoApi,
+    workspaceId: string,
+  ): Promise<{ rootId: string; title: string }> {
+    const cached = this.rootIdCache.get(workspaceId);
+    if (cached && Date.now() - cached.cachedAt < 60_000) {
+      return { rootId: cached.rootId, title: cached.title };
+    }
+    // 优先检查 workspaceId 自身是否直接对应一个本地存储的根 Hub（0 RPC）
+    const direct = await readStoredHub(workspaceId);
+    if (direct && direct.enabled) {
+      const title = direct.title?.trim() || workspaceId;
+      this.rootIdCache.set(workspaceId, { rootId: workspaceId, title, cachedAt: Date.now() });
+      return { rootId: workspaceId, title };
+    }
+    const rootId = await this.resolveRootWorkspaceId(paseo, workspaceId);
+    const updated = this.rootIdCache.get(workspaceId);
+    return { rootId, title: updated?.title ?? rootId };
+  }
+
+  private computeEnabled(
+    rootWs: WorkspaceEntry | undefined,
+    stored: StoredHubState | null,
+  ): boolean {
+    if (stored !== null) return stored.enabled === true;
+    return rootWs ? readBooleanMeta(rootWs.metadata, HUB_META_ENABLED_KEY) === true : false;
+  }
+
+  async isWorkspaceEnabled(paseo: PaseoApi, workspaceId: string | null): Promise<boolean> {
+    if (!workspaceId) return false;
+    try {
+      const { rootId } = await this.resolveRootFast(paseo, workspaceId);
+      const stored = await readStoredHub(rootId);
+      if (stored !== null) return stored.enabled === true;
+      const { entries } = await paseo.workspaces.list();
+      const rootWs = entries.find((w) => w.id === rootId);
+      return this.computeEnabled(rootWs, null);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 供 agent.prompt.before 钩子调用的热路径：
+   * 仅在已开启协同且当前账本 revision 大于该对话上次见过的 revision 时，返回精简增量提醒文本。
+   */
+  async buildIncrementalPromptReminder(
+    paseo: PaseoApi,
+    input: { workspaceId: string | null; agentId: string },
+  ): Promise<string | null> {
+    if (!input.workspaceId) return null;
+    const settings = await this.readSettings();
+    if (!settings.promptInjectionEnabled) return null;
+
+    const { rootId, title } = await this.resolveRootFast(paseo, input.workspaceId);
+    const stored = await readStoredHub(rootId);
+    if (!shouldInjectReminderForState(stored, input.agentId)) {
+      return null;
+    }
+
+    const reminder = buildWorkspacePromptReminder({
+      state: stored!,
+      agentId: input.agentId,
+      workspaceTitle: title,
+    });
+
+    // 仅在真正触发增量注入时落盘已同步版本号，确保连续发送消息时不会重复注入
+    const syncedRevision = stored!.revision;
+    try {
+      await mutateStoredHub(rootId, (cur) => ({
+        ...cur,
+        lastInjectedRevisionByAgent: {
+          ...cur.lastInjectedRevisionByAgent,
+          [input.agentId]: Math.max(
+            cur.lastInjectedRevisionByAgent[input.agentId] ?? 0,
+            syncedRevision,
+          ),
+        },
+      }));
+    } catch {
+      // 持久化失败不影响本次提醒返回
+    }
+
+    return reminder;
+  }
+
+  async setHubEnabled(
+    paseo: PaseoApi,
+    input: {
+      workspaceId: string;
+      enabled: boolean;
+      goal?: string;
+      prefix?: string;
+      integrationBranch?: string | null;
+    },
+  ): Promise<HubSnapshot> {
+    const { entries: allWorkspaces } = await paseo.workspaces.list();
+    const rootId = await this.resolveRootWorkspaceId(paseo, input.workspaceId, allWorkspaces);
+    const rootWs =
+      allWorkspaces.find((w) => w.id === rootId) ??
+      allWorkspaces.find((w) => w.id === input.workspaceId);
+    if (!rootWs) {
+      throw new Error(`找不到工作空间（${input.workspaceId}）。`);
+    }
+
+    await mutateStoredHub(
+      rootWs.id,
+      (cur) => ({
+        ...cur,
+        enabled: input.enabled,
+        title: cur.title || wsTitle(rootWs),
+        ...(input.prefix !== undefined ? { prefix: normalizePrefix(input.prefix) } : {}),
+        ...(input.goal !== undefined ? { goal: input.goal.trim() } : {}),
+        ...(input.integrationBranch !== undefined
+          ? { integrationBranch: input.integrationBranch?.trim() || null }
+          : {}),
+      }),
+      { bumpRevision: input.enabled },
+    );
+    this.invalidateRootCache();
+    this.invalidateGitCache();
+
+    try {
+      await paseo.workspaces.ref(rootWs.id).setMetadata({
+        [HUB_META_ENABLED_KEY]: input.enabled ? true : null,
+      });
+    } catch {
+      // 写 state.json 已足够生效
+    }
+
+    this.notifyChanged(rootWs.id);
+    return this.buildSnapshot(paseo, rootWs.id);
+  }
+
+  private resolveMemberWorkspaces(
+    rootWs: WorkspaceEntry,
+    allWorkspaces: WorkspaceEntry[],
+    stored: StoredHubState,
+  ): Array<{ ws: WorkspaceEntry; membership: "root" | "child" | "attached" }> {
+    const detached = new Set(stored.detachedWorkspaceIds);
+    const attached = new Set(stored.attachedWorkspaceIds);
+    const result: Array<{ ws: WorkspaceEntry; membership: "root" | "child" | "attached" }> = [
+      { ws: rootWs, membership: "root" },
+    ];
+    const seen = new Set<string>([rootWs.id]);
+
+    for (const w of allWorkspaces) {
+      if (seen.has(w.id) || isWsArchived(w) || detached.has(w.id)) continue;
+      const metaRoot = readStringMeta(w.metadata, HUB_META_ROOT_KEY);
+      if (w.parentWorkspaceId === rootWs.id || metaRoot === rootWs.id) {
+        result.push({ ws: w, membership: "child" });
+        seen.add(w.id);
+      } else if (attached.has(w.id)) {
+        result.push({ ws: w, membership: "attached" });
+        seen.add(w.id);
+      }
+    }
+    return result;
+  }
+
+  private buildDisabledSnapshot(
+    rootWs: WorkspaceEntry,
+    currentWorkspaceId: string,
+    stored: StoredHubState | null,
+    settings: WorkspaceHubSettings,
+  ): HubSnapshot {
+    const base = stored ?? createEmptyStoredHub(rootWs.id, wsTitle(rootWs));
+    const goal = base.goal.trim();
+    return {
+      enabled: false,
+      hasSavedState: hasSavedHubData(stored),
+      revision: stored ? stored.revision : 0,
+      rootWorkspaceId: rootWs.id,
+      currentWorkspaceId,
+      projectId: rootWs.projectId,
+      title: base.title?.trim() || wsTitle(rootWs),
+      prefix: base.prefix,
+      goal,
+      integrationBranch: base.integrationBranch,
+      pinnedConstraints: base.pinnedConstraints,
+      coordinatorAgentId: base.coordinatorAgentId,
+      coordinatorTitle: null,
+      coordinatorStatus: null,
+      tasks: [],
+      proposals: [],
+      activeAgents: [],
+      unassignedAgents: [],
+      workspaces: [],
+      overlaps: [],
+      summary: computeSummaryBadge({
+        enabled: false,
+        revision: stored ? stored.revision : 0,
+        tasks: [],
+        unassignedCount: 0,
+        constraintCount: 0,
+      }),
+      promptInjectionEnabled: settings.promptInjectionEnabled,
+      stateFilePath: getHubStatePath(rootWs.id),
+      updatedAt: base.updatedAt,
+    };
+  }
+
+  async buildSnapshot(
+    paseo: PaseoApi,
+    workspaceId: string,
+    options?: { readOnly?: boolean },
+  ): Promise<HubSnapshot> {
+    const readOnly = options?.readOnly === true;
+    const dedupKey = `${workspaceId}:${readOnly ? "ro" : "rw"}`;
+    const existing = this.inFlightSnapshots.get(dedupKey);
+    if (existing) return existing;
+
+    const promise = this.buildSnapshotUncached(paseo, workspaceId, readOnly).finally(() => {
+      if (this.inFlightSnapshots.get(dedupKey) === promise) {
+        this.inFlightSnapshots.delete(dedupKey);
+      }
+    });
+    this.inFlightSnapshots.set(dedupKey, promise);
+    return promise;
+  }
+
+  private async buildSnapshotUncached(
+    paseo: PaseoApi,
+    workspaceId: string,
+    readOnly: boolean,
+  ): Promise<HubSnapshot> {
+    const settings = await this.readSettings();
+    const { entries: allWorkspaces } = await paseo.workspaces.list();
+    const rootId = await this.resolveRootWorkspaceId(paseo, workspaceId, allWorkspaces);
+    const rootWs =
+      allWorkspaces.find((w) => w.id === rootId) ?? allWorkspaces.find((w) => w.id === workspaceId);
+    if (!rootWs) {
+      throw new Error(`找不到工作空间（${workspaceId}）。`);
+    }
+
+    const storedExisting = await readStoredHub(rootWs.id);
+    if (!this.computeEnabled(rootWs, storedExisting)) {
+      return this.buildDisabledSnapshot(rootWs, workspaceId, storedExisting, settings);
+    }
+
+    const stored = storedExisting ?? {
+      ...createEmptyStoredHub(rootWs.id, wsTitle(rootWs)),
+      enabled: true,
+    };
+    const members = this.resolveMemberWorkspaces(rootWs, allWorkspaces, stored);
+    const memberIds = new Set(members.map((m) => m.ws.id));
+
+    const { entries: agentRows } = await paseo.agents.list({ scope: "active" });
+    const hubAgents = agentRows
+      .map((r) => r.agent)
+      .filter((a) => a.workspaceId && memberIds.has(a.workspaceId) && !a.background);
+
+    const { integrationBranch, workspaces } = await this.collectWorkspaceMembersSnapshot({
+      rootWs,
+      members,
+      hubAgents,
+      stored,
+    });
+
+    const wsById = new Map(workspaces.map((w) => [w.id, w]));
+    const overlaps = computeOverlappingFiles(
+      workspaces.map((w) => ({
+        id: w.id,
+        title: w.title,
+        branch: w.branch,
+        dirtyFiles: w.dirtyFiles,
+      })),
+    );
+
+    const coordinatorAgent = resolveCoordinatorAgent(stored.coordinatorAgentId, hubAgents);
+    const coordinatorId = coordinatorAgent ? coordinatorAgent.id : null;
+
+    const toLinkedAgent = (a: AgentEntry): LinkedAgentInfo =>
+      toLinkedAgentInfo(a, rootWs.id, coordinatorId, wsById, stored.lastInjectedRevisionByAgent);
+
+    const agentById = new Map(hubAgents.map((a) => [a.id, a]));
+    const assignedAgentIds = new Set<string>();
+    const taskById = new Map(stored.tasks.map((t) => [t.id, t]));
+
+    const rawTasks = stored.tasks.map((t) =>
+      this.projectTaskItem({
+        task: t,
+        agentById,
+        assignedAgentIds,
+        taskById,
+        wsById,
+        toLinkedAgent,
+      }),
+    );
+
+    const orderedTasks = sortTasksHierarchically(rawTasks);
+
+    const activeAgents = [...hubAgents]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map(toLinkedAgent);
+
+    const unassignedAgents = activeAgents.filter(
+      (a) => a.id !== coordinatorId && !assignedAgentIds.has(a.id),
+    );
+
+    const hubTitle = stored.title?.trim() || wsTitle(rootWs);
+    const goal = stored.goal.trim();
+
+    const summary = computeSummaryBadge({
+      enabled: true,
+      revision: stored.revision,
+      tasks: orderedTasks,
+      unassignedCount: unassignedAgents.length,
+      constraintCount: stored.pinnedConstraints.length,
+    });
+
+    const snapshot: HubSnapshot = {
+      enabled: true,
+      hasSavedState: true,
+      revision: stored.revision,
+      rootWorkspaceId: rootWs.id,
+      currentWorkspaceId: workspaceId,
+      projectId: rootWs.projectId,
+      title: hubTitle,
+      prefix: stored.prefix,
+      goal,
+      integrationBranch,
+      pinnedConstraints: stored.pinnedConstraints,
+      coordinatorAgentId: coordinatorId,
+      coordinatorTitle: coordinatorAgent?.title?.trim() ?? null,
+      coordinatorStatus: coordinatorAgent?.status ?? null,
+      tasks: orderedTasks,
+      proposals: stored.proposals,
+      activeAgents,
+      unassignedAgents,
+      workspaces,
+      overlaps,
+      summary,
+      promptInjectionEnabled: settings.promptInjectionEnabled,
+      stateFilePath: getHubStatePath(rootWs.id),
+      updatedAt: stored.updatedAt,
+    };
+
+    if (!readOnly) {
+      void writeTasksMarkdown(snapshot).catch(() => {});
+    }
+
+    return snapshot;
+  }
+
+  /**
+   * 极轻摘要读取：直接读本地 state.json，不触发 Git 子进程和全量快照计算，保证侧栏与胶囊秒开。
+   */
+  async getBadge(paseo: PaseoApi, workspaceId: string): Promise<HubSummaryBadge | null> {
+    try {
+      const { rootId } = await this.resolveRootFast(paseo, workspaceId);
+      const stored = await readStoredHub(rootId);
+      if (!stored || !stored.enabled) return null;
+      return computeSummaryBadge({
+        enabled: true,
+        revision: stored.revision,
+        tasks: stored.tasks,
+        unassignedCount: 0,
+        constraintCount: stored.pinnedConstraints.length,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async updateBrief(
+    paseo: PaseoApi,
+    input: {
+      workspaceId: string;
+      title?: string;
+      prefix?: string;
+      goal?: string;
+      integrationBranch?: string | null;
+    },
+    callerAgentId?: string,
+  ): Promise<HubSnapshot> {
+    const { entries } = await paseo.workspaces.list();
+    const rootId = await this.resolveRootWorkspaceId(paseo, input.workspaceId, entries);
+    const rootWs = entries.find((w) => w.id === rootId);
+    await mutateStoredHub(rootId, (cur) => {
+      const nextRev = cur.revision + 1;
+      return {
+        ...cur,
+        revision: nextRev,
+        title:
+          input.title !== undefined
+            ? input.title.trim() || (rootWs ? wsTitle(rootWs) : cur.title)
+            : cur.title || (rootWs ? wsTitle(rootWs) : undefined),
+        ...(input.prefix !== undefined ? { prefix: normalizePrefix(input.prefix) } : {}),
+        ...(input.goal !== undefined ? { goal: input.goal.trim() } : {}),
+        ...(input.integrationBranch !== undefined
+          ? { integrationBranch: input.integrationBranch?.trim() || null }
+          : {}),
+        ...(callerAgentId
+          ? {
+              lastInjectedRevisionByAgent: {
+                ...cur.lastInjectedRevisionByAgent,
+                [callerAgentId]: nextRev,
+              },
+            }
+          : {}),
+      };
+    });
+    this.notifyChanged(rootId);
+    return this.buildSnapshot(paseo, rootId);
+  }
+
+  async addConstraint(
+    paseo: PaseoApi,
+    input: { workspaceId: string; text: string; author?: string },
+    callerAgentId?: string,
+  ): Promise<HubSnapshot> {
+    const rootId = await this.resolveRootWorkspaceId(paseo, input.workspaceId);
+    const text = input.text.trim();
+    if (!text) return this.buildSnapshot(paseo, rootId);
+    await mutateStoredHub(rootId, (cur) => {
+      if (cur.pinnedConstraints.some((c) => c.text === text)) return cur;
+      const nextRev = cur.revision + 1;
+      return {
+        ...cur,
+        revision: nextRev,
+        pinnedConstraints: [
+          ...cur.pinnedConstraints,
+          {
+            id: randomUUID().slice(0, 8),
+            text,
+            author: input.author?.trim() || "我",
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        ...(callerAgentId
+          ? {
+              lastInjectedRevisionByAgent: {
+                ...cur.lastInjectedRevisionByAgent,
+                [callerAgentId]: nextRev,
+              },
+            }
+          : {}),
+      };
+    });
+    this.notifyChanged(rootId);
+    return this.buildSnapshot(paseo, rootId);
+  }
+
+  async removeConstraint(
+    paseo: PaseoApi,
+    input: { workspaceId: string; constraintId: string },
+    callerAgentId?: string,
+  ): Promise<HubSnapshot> {
+    const rootId = await this.resolveRootWorkspaceId(paseo, input.workspaceId);
+    await mutateStoredHub(rootId, (cur) => {
+      const nextRev = cur.revision + 1;
+      return {
+        ...cur,
+        revision: nextRev,
+        pinnedConstraints: cur.pinnedConstraints.filter((c) => c.id !== input.constraintId),
+        ...(callerAgentId
+          ? {
+              lastInjectedRevisionByAgent: {
+                ...cur.lastInjectedRevisionByAgent,
+                [callerAgentId]: nextRev,
+              },
+            }
+          : {}),
+      };
+    });
+    this.notifyChanged(rootId);
+    return this.buildSnapshot(paseo, rootId);
+  }
+
+  private async pickPreferredProviderConfig(
+    paseo: PaseoApi,
+    workspaceId: string,
+  ): Promise<{ provider: string; thinkingOptionId?: string; modeId?: string }> {
+    const { entries } = await paseo.agents.list({ scope: "active" });
+    const sibling = entries
+      .map((e) => e.agent)
+      .find((a) => a.workspaceId === workspaceId && !a.background && a.provider);
+    if (sibling) {
+      return buildProviderConfigFromAgent(sibling);
+    }
+    const available = await paseo.providers.listAvailable();
+    const first = available.providers.find((p) => p.available);
+    if (!first) {
+      throw new Error("当前主机没有可用的 Agent Provider。");
+    }
+    return { provider: first.provider };
+  }
+
+  async createTask(
+    paseo: PaseoApi,
+    input: {
+      workspaceId: string;
+      title: string;
+      description?: string;
+      status?: TaskStatus;
+      parentTaskId?: string | null;
+      blockedBy?: string[];
+      blockerNote?: string;
+      agentId?: string;
+      spawnAgent?: boolean;
+      isolateWorktree?: boolean;
+      branch?: string;
+      prompt?: string;
+    },
+    callerAgentId?: string,
+  ): Promise<{
+    taskId: string;
+    code: string;
+    agentId: string | null;
+    workspaceId: string | null;
+    snapshot: HubSnapshot;
+  }> {
+    const snap = await this.buildSnapshot(paseo, input.workspaceId);
+    if (!snap.enabled) {
+      throw new Error("请先在当前工作空间开启任务协同。");
+    }
+    const rootWs = snap.workspaces.find((w) => w.isRoot)!;
+    const title = input.title.trim();
+    const now = new Date().toISOString();
+    const taskId = `tsk_${randomUUID().slice(0, 8)}`;
+
+    let allocatedCode = "";
+    let resolvedParentId: string | null = null;
+    await mutateStoredHub(rootWs.id, (cur) => {
+      if (input.parentTaskId) {
+        const parent = findTaskByCodeOrId(cur.tasks, input.parentTaskId);
+        // 保持 1 层父子结构，若父任务本身是子任务则挂到其顶层父任务下
+        resolvedParentId = parent ? (parent.parentTaskId ?? parent.id) : null;
+      }
+      const { code, nextTaskNumber } = allocateTaskCode(cur, resolvedParentId);
+      allocatedCode = code;
+
+      const resolvedBlockers = (input.blockedBy ?? [])
+        .map((ref) => findTaskByCodeOrId(cur.tasks, ref)?.id)
+        .filter((id): id is string => Boolean(id && id !== taskId));
+
+      const initialStatus = resolveInitialTaskStatus(
+        input.status,
+        resolvedBlockers.length,
+        input.spawnAgent,
+      );
+
+      const newTask: StoredTask = {
+        id: taskId,
+        code,
+        parentTaskId: resolvedParentId,
+        title,
+        description: input.description?.trim() ?? "",
+        status: initialStatus,
+        blockedBy: Array.from(new Set(resolvedBlockers)),
+        blockerNote: input.blockerNote?.trim() ?? "",
+        agentId: input.agentId ?? null,
+        workspaceId: null,
+        branch: input.branch?.trim() || null,
+        deliverables: [],
+        updates: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const nextRev = cur.revision + 1;
+      return {
+        ...cur,
+        revision: nextRev,
+        nextTaskNumber,
+        tasks: [...cur.tasks, newTask],
+        ...(callerAgentId
+          ? {
+              lastInjectedRevisionByAgent: {
+                ...cur.lastInjectedRevisionByAgent,
+                [callerAgentId]: nextRev,
+              },
+            }
+          : {}),
+      };
+    });
+
+    let spawnedAgentId: string | null = input.agentId ?? null;
+    let spawnedWsId: string | null = null;
+
+    if (input.spawnAgent) {
+      const spawned = await this.spawnTaskAgent(
+        paseo,
+        {
+          workspaceId: rootWs.id,
+          taskId,
+          isolateWorktree: input.isolateWorktree,
+          branch: input.branch,
+          prompt: input.prompt,
+        },
+        callerAgentId,
+      );
+      spawnedAgentId = spawned.agentId;
+      spawnedWsId = spawned.workspaceId;
+      return {
+        taskId,
+        code: allocatedCode,
+        agentId: spawnedAgentId,
+        workspaceId: spawnedWsId,
+        snapshot: spawned.snapshot,
+      };
+    }
+
+    this.notifyChanged(rootWs.id);
+    return {
+      taskId,
+      code: allocatedCode,
+      agentId: spawnedAgentId,
+      workspaceId: spawnedWsId,
+      snapshot: await this.buildSnapshot(paseo, rootWs.id),
+    };
+  }
+
+  async updateTask(
+    paseo: PaseoApi,
+    input: {
+      workspaceId: string;
+      taskId: string;
+      title?: string;
+      description?: string;
+      status?: TaskStatus;
+      parentTaskId?: string | null;
+      blockedBy?: string[];
+      blockerNote?: string;
+      branch?: string | null;
+      deliverables?: string[];
+      addUpdateText?: string;
+      updateAuthor?: string;
+      updateSource?: "manual" | "agent";
+    },
+    callerAgentId?: string,
+  ): Promise<HubSnapshot> {
+    const rootId = await this.resolveRootWorkspaceId(paseo, input.workspaceId);
+    const now = new Date().toISOString();
+
+    await mutateStoredHub(rootId, (cur) => {
+      const target = findTaskByCodeOrId(cur.tasks, input.taskId);
+      if (!target) {
+        throw new Error(`找不到任务（${input.taskId}）。`);
+      }
+
+      const nextTasks = cur.tasks.map((t) =>
+        t.id === target.id ? applySingleTaskPatch(t, cur.tasks, input, now) : t,
+      );
+
+      const nextRev = cur.revision + 1;
+      return {
+        ...cur,
+        revision: nextRev,
+        tasks: nextTasks,
+        ...(callerAgentId
+          ? {
+              lastInjectedRevisionByAgent: {
+                ...cur.lastInjectedRevisionByAgent,
+                [callerAgentId]: nextRev,
+              },
+            }
+          : {}),
+      };
+    });
+
+    this.notifyChanged(rootId);
+    return this.buildSnapshot(paseo, rootId);
+  }
+
+  async deleteTask(
+    paseo: PaseoApi,
+    input: { workspaceId: string; taskId: string },
+  ): Promise<HubSnapshot> {
+    const rootId = await this.resolveRootWorkspaceId(paseo, input.workspaceId);
+    await mutateStoredHub(rootId, (cur) => {
+      const target = findTaskByCodeOrId(cur.tasks, input.taskId);
+      if (!target) return cur;
+      return {
+        ...cur,
+        revision: cur.revision + 1,
+        tasks: removeTaskReference(cur.tasks, target.id),
+      };
+    });
+    this.notifyChanged(rootId);
+    return this.buildSnapshot(paseo, rootId);
+  }
+
+  async assignTaskAgent(
+    paseo: PaseoApi,
+    input: { workspaceId: string; taskId: string; agentId: string | null },
+  ): Promise<HubSnapshot> {
+    const { rootId } = await this.resolveRootFast(paseo, input.workspaceId);
+    let nextWsId: string | null = null;
+    if (input.agentId) {
+      const { entries } = await paseo.agents.list({ scope: "active" });
+      const targetAgent = entries.find((e) => e.agent.id === input.agentId)?.agent ?? null;
+      nextWsId = targetAgent?.workspaceId ?? null;
+    }
+
+    await mutateStoredHub(rootId, (cur) => {
+      const target = findTaskByCodeOrId(cur.tasks, input.taskId);
+      if (!target) {
+        throw new Error(`找不到任务（${input.taskId}）。`);
+      }
+      const now = new Date().toISOString();
+      return {
+        ...cur,
+        revision: cur.revision + 1,
+        tasks: cur.tasks.map((t) => {
+          if (t.id !== target.id) return t;
+          let workspaceId = t.workspaceId;
+          if (input.agentId) {
+            workspaceId = nextWsId === rootId ? null : (nextWsId ?? t.workspaceId);
+          }
+          return {
+            ...t,
+            agentId: input.agentId,
+            workspaceId,
+            updatedAt: now,
+          };
+        }),
+      };
+    });
+    this.notifyChanged(rootId);
+    return this.buildSnapshot(paseo, rootId);
+  }
+
+  async spawnTaskAgent(
+    paseo: PaseoApi,
+    input: {
+      workspaceId: string;
+      taskId: string;
+      isolateWorktree?: boolean;
+      branch?: string;
+      prompt?: string;
+    },
+    parentAgentId?: string,
+  ): Promise<{
+    agentId: string;
+    workspaceId: string;
+    branch: string | null;
+    snapshot: HubSnapshot;
+  }> {
+    const snap = await this.buildSnapshot(paseo, input.workspaceId);
+    if (!snap.enabled) {
+      throw new Error("请先在当前工作空间开启任务协同。");
+    }
+    const rootWs = snap.workspaces.find((w) => w.isRoot)!;
+    const task = snap.tasks.find(
+      (t) => t.id === input.taskId || t.code.toLowerCase() === input.taskId.toLowerCase(),
+    );
+    if (!task) {
+      throw new Error(`找不到任务（${input.taskId}）。`);
+    }
+
+    const isGit = rootWs.readiness !== "non_git";
+    const isolate = input.isolateWorktree !== undefined ? input.isolateWorktree && isGit : isGit;
+    let targetWorkspaceId = rootWs.id;
+    let branchName: string | null = task.branch || rootWs.branch;
+
+    if (isolate) {
+      branchName = input.branch?.trim() || task.branch || autoBranchName(task.title);
+      const slug = normalizeBranchSlug(branchName) || `task-${Date.now().toString(36)}`;
+      const createdWs = await paseo.workspaces.create({
+        title: `${task.code} ${task.title}`,
+        metadata: { [HUB_META_ROOT_KEY]: rootWs.id },
+        source: {
+          kind: "worktree",
+          cwd: rootWs.cwd,
+          projectId: snap.projectId,
+          action: "branch-off",
+          ...(snap.integrationBranch ? { baseBranch: snap.integrationBranch } : {}),
+          branchName,
+          worktreeSlug: slug,
+        },
+      });
+      targetWorkspaceId = createdWs.id;
+      await mutateStoredHub(rootWs.id, (cur) => ({
+        ...cur,
+        attachedWorkspaceIds: Array.from(new Set([...cur.attachedWorkspaceIds, createdWs.id])),
+      }));
+      this.invalidateRootCache();
+    }
+
+    const providerCfg = await this.pickPreferredProviderConfig(paseo, rootWs.id);
+    const parentRef = parentAgentId || snap.coordinatorAgentId || undefined;
+    const defaultPromptLines = [
+      `负责任务 [${task.code}] ${task.title}。`,
+      task.description ? `任务说明：${task.description}` : "",
+      task.blockedByCodes.length > 0 ? `前置依赖：${task.blockedByCodes.join(", ")}` : "",
+      task.blockerNote ? `注意事项：${task.blockerNote}` : "",
+      "完成后请调用 hub_update_task 同步任务状态与简短结论。",
+    ].filter(Boolean);
+
+    const promptText = input.prompt?.trim() || defaultPromptLines.join("\n");
+    const createdAgent = await paseo.workspaces.ref(targetWorkspaceId).agents.create({
+      title: `${task.code} ${task.title}`,
+      config: providerCfg,
+      ...(parentRef ? { parent: parentRef } : {}),
+      metadata: {
+        [HUB_META_ROOT_KEY]: rootWs.id,
+        [AGENT_META_TASK_ID_KEY]: task.id,
+      },
+      prompt: promptText,
+    });
+
+    await mutateStoredHub(rootWs.id, (cur) => ({
+      ...cur,
+      revision: cur.revision + 1,
+      tasks: cur.tasks.map((t) =>
+        t.id === task.id
+          ? {
+              ...t,
+              status: t.status === "todo" ? "in_progress" : t.status,
+              agentId: createdAgent.id,
+              workspaceId: isolate ? targetWorkspaceId : t.workspaceId,
+              branch: branchName ?? t.branch,
+              updatedAt: new Date().toISOString(),
+            }
+          : t,
+      ),
+    }));
+
+    this.notifyChanged(rootWs.id);
+    return {
+      agentId: createdAgent.id,
+      workspaceId: targetWorkspaceId,
+      branch: branchName,
+      snapshot: await this.buildSnapshot(paseo, rootWs.id),
+    };
+  }
+
+  async openOrCreateCoordinator(
+    paseo: PaseoApi,
+    input: { workspaceId: string; initialPrompt?: string },
+  ): Promise<{ agentId: string; created: boolean; snapshot: HubSnapshot }> {
+    const snap = await this.buildSnapshot(paseo, input.workspaceId);
+    if (!snap.enabled) {
+      throw new Error("请先在当前工作空间开启任务协同。");
+    }
+    if (snap.coordinatorAgentId) {
+      if (input.initialPrompt?.trim()) {
+        await paseo.agents.ref(snap.coordinatorAgentId).send(input.initialPrompt.trim());
+      }
+      return { agentId: snap.coordinatorAgentId, created: false, snapshot: snap };
+    }
+
+    const rootWs = snap.workspaces.find((w) => w.isRoot)!;
+    const providerCfg = await this.pickPreferredProviderConfig(paseo, rootWs.id);
+    const prompt =
+      input.initialPrompt?.trim() ||
+      `你是工作空间「${snap.title}」的主对话。请先调用 hub_get_tasks() 盘点当前任务与依赖约束，简明汇报现状，后续由你统筹拆解任务、维护置顶约束并派发子任务。`;
+
+    const createdAgent = await paseo.workspaces.ref(rootWs.id).agents.create({
+      title: `主对话 · ${snap.title}`,
+      config: providerCfg,
+      metadata: {
+        [AGENT_META_ROLE_KEY]: "coordinator",
+        [HUB_META_ROOT_KEY]: rootWs.id,
+      },
+      prompt,
+    });
+
+    await mutateStoredHub(rootWs.id, (cur) => ({
+      ...cur,
+      coordinatorAgentId: createdAgent.id,
+    }));
+
+    this.notifyChanged(rootWs.id);
+    return {
+      agentId: createdAgent.id,
+      created: true,
+      snapshot: await this.buildSnapshot(paseo, rootWs.id),
+    };
+  }
+
+  async setCoordinator(
+    paseo: PaseoApi,
+    input: { workspaceId: string; agentId: string },
+  ): Promise<HubSnapshot> {
+    const rootId = await this.resolveRootWorkspaceId(paseo, input.workspaceId);
+    await mutateStoredHub(rootId, (cur) => ({
+      ...cur,
+      coordinatorAgentId: input.agentId,
+    }));
+    this.notifyChanged(rootId);
+    return this.buildSnapshot(paseo, rootId);
+  }
+
+  async listLinkableWorkspaces(
+    paseo: PaseoApi,
+    rootWorkspaceId: string,
+  ): Promise<LinkableWorkspace[]> {
+    const { entries: allWorkspaces } = await paseo.workspaces.list();
+    const rootWs = allWorkspaces.find((w) => w.id === rootWorkspaceId);
+    if (!rootWs) return [];
+
+    const stored = (await readStoredHub(rootWs.id)) ?? createEmptyStoredHub(rootWs.id);
+    const memberIds = new Set(
+      this.resolveMemberWorkspaces(rootWs, allWorkspaces, stored).map((m) => m.ws.id),
+    );
+    const rootGit = await inspectGitWorkspace(rootWs.workspaceDirectory);
+    const integrationBranch = stored.integrationBranch?.trim() || rootGit.branch || null;
+
+    const candidates = allWorkspaces.filter(
+      (w) => !isWsArchived(w) && w.projectId === rootWs.projectId && !memberIds.has(w.id),
+    );
+
+    return Promise.all(
+      candidates.slice(0, 30).map(async (w) => {
+        const g = await inspectGitWorkspace(w.workspaceDirectory);
+        const p = g.isGitRepo
+          ? await inspectBranchAgainstTarget(rootWs.workspaceDirectory, g.branch, integrationBranch)
+          : { ahead: 0, behind: 0, conflictFiles: [] as string[] };
+        return {
+          id: w.id,
+          title: wsTitle(w),
+          cwd: w.workspaceDirectory,
+          branch: g.branch,
+          dirtyCount: g.dirtyFiles.length,
+          aheadOfIntegration: p.ahead,
+        };
+      }),
+    );
+  }
+
+  async attachWorkspace(
+    paseo: PaseoApi,
+    rootWorkspaceId: string,
+    targetWorkspaceId: string,
+  ): Promise<HubSnapshot> {
+    await mutateStoredHub(rootWorkspaceId, (cur) => ({
+      ...cur,
+      enabled: true,
+      revision: cur.revision + 1,
+      attachedWorkspaceIds: Array.from(new Set([...cur.attachedWorkspaceIds, targetWorkspaceId])),
+      detachedWorkspaceIds: cur.detachedWorkspaceIds.filter((id) => id !== targetWorkspaceId),
+    }));
+    this.invalidateRootCache();
+    this.invalidateGitCache();
+    try {
+      await paseo.workspaces
+        .ref(targetWorkspaceId)
+        .setMetadata({ [HUB_META_ROOT_KEY]: rootWorkspaceId });
+    } catch {
+      // 忽略 metadata 写入失败
+    }
+    this.notifyChanged(rootWorkspaceId);
+    return this.buildSnapshot(paseo, rootWorkspaceId);
+  }
+
+  async detachWorkspace(
+    paseo: PaseoApi,
+    rootWorkspaceId: string,
+    targetWorkspaceId: string,
+    force = false,
+  ): Promise<HubSnapshot> {
+    if (rootWorkspaceId === targetWorkspaceId) {
+      throw new Error("不能移出主工作区。");
+    }
+    if (!force) {
+      const snap = await this.buildSnapshot(paseo, rootWorkspaceId);
+      const target = snap.workspaces.find((w) => w.id === targetWorkspaceId);
+      if (target && target.dirtyFiles.length > 0) {
+        throw new Error(
+          `工作区「${target.title}」还有 ${target.dirtyFiles.length} 个未提交改动，请确认后再移出。`,
+        );
+      }
+    }
+    await mutateStoredHub(rootWorkspaceId, (cur) => ({
+      ...cur,
+      revision: cur.revision + 1,
+      attachedWorkspaceIds: cur.attachedWorkspaceIds.filter((id) => id !== targetWorkspaceId),
+      detachedWorkspaceIds: Array.from(new Set([...cur.detachedWorkspaceIds, targetWorkspaceId])),
+    }));
+    this.invalidateRootCache();
+    this.invalidateGitCache();
+    try {
+      await paseo.workspaces.ref(targetWorkspaceId).setMetadata({ [HUB_META_ROOT_KEY]: null });
+    } catch {
+      // 忽略
+    }
+    this.notifyChanged(rootWorkspaceId);
+    return this.buildSnapshot(paseo, rootWorkspaceId);
+  }
+
+  async commitWorkspace(
+    paseo: PaseoApi,
+    input: { rootWorkspaceId: string; targetWorkspaceId: string; message?: string },
+  ): Promise<{ ok: boolean; message: string; commitHash: string | null; snapshot: HubSnapshot }> {
+    const snap = await this.buildSnapshot(paseo, input.rootWorkspaceId);
+    const target = snap.workspaces.find((w) => w.id === input.targetWorkspaceId);
+    if (!target) {
+      return { ok: false, message: "找不到目标工作区。", commitHash: null, snapshot: snap };
+    }
+    const msg = input.message?.trim() || `chore(${target.branch || "hub"}): save progress`;
+    const result = await commitAllChanges(target.cwd, msg);
+    this.invalidateGitCache();
+    this.notifyChanged(snap.rootWorkspaceId);
+    return { ...result, snapshot: await this.buildSnapshot(paseo, snap.rootWorkspaceId) };
+  }
+
+  async integrateBranch(
+    paseo: PaseoApi,
+    input: { rootWorkspaceId: string; sourceWorkspaceId: string; archiveAfterMerge?: boolean },
+  ): Promise<{ ok: boolean; message: string; snapshot: HubSnapshot }> {
+    const snap = await this.buildSnapshot(paseo, input.rootWorkspaceId);
+    const rootWs = snap.workspaces.find((w) => w.isRoot);
+    const source = snap.workspaces.find((w) => w.id === input.sourceWorkspaceId);
+    if (!rootWs || !source) {
+      return { ok: false, message: "找不到主工作区或源子工作区。", snapshot: snap };
+    }
+    if (!snap.integrationBranch || !source.branch) {
+      return { ok: false, message: "缺少目标分支或源分支信息。", snapshot: snap };
+    }
+    const result = await mergeBranchIntoTarget({
+      targetCwd: rootWs.cwd,
+      targetBranch: snap.integrationBranch,
+      sourceCwd: source.cwd,
+      sourceBranch: source.branch,
+    });
+    if (result.ok && input.archiveAfterMerge) {
+      try {
+        await paseo.workspaces.archive(source.id);
+      } catch {
+        // 合并成功即可
+      }
+    }
+    if (result.ok) {
+      this.invalidateGitCache();
+      await mutateStoredHub(snap.rootWorkspaceId, (cur) => ({
+        ...cur,
+        revision: cur.revision + 1,
+      }));
+    }
+    this.notifyChanged(snap.rootWorkspaceId);
+    return { ...result, snapshot: await this.buildSnapshot(paseo, snap.rootWorkspaceId) };
+  }
+
+  async readConversationLatest(
+    paseo: PaseoApi,
+    workspaceId: string | null,
+    target: string,
+  ): Promise<{ title: string; status: string; latestReply: string }> {
+    let resolvedAgentId = target.trim();
+    if (workspaceId) {
+      try {
+        const snap = await this.buildSnapshot(paseo, workspaceId, { readOnly: true });
+        const byTask = snap.tasks.find(
+          (t) => t.code.toLowerCase() === resolvedAgentId.toLowerCase() || t.id === resolvedAgentId,
+        );
+        if (byTask?.agent) {
+          resolvedAgentId = byTask.agent.id;
+        }
+      } catch {
+        // 回退按 agentId 查询
+      }
+    }
+    const ref = paseo.agents.ref(resolvedAgentId);
+    const fetched = await ref.refresh();
+    const page = await ref.timeline.refetch({ direction: "tail", limit: 8 });
+    const chunks: string[] = [];
+    for (const entry of page.entries) {
+      const item = entry.item as { type?: string; text?: string };
+      if (
+        item.type === "assistant_message" &&
+        typeof item.text === "string" &&
+        item.text.trim() &&
+        !isTransientSystemErrorText(item.text)
+      ) {
+        chunks.push(item.text.trim());
+      }
+    }
+    return {
+      title: fetched?.agent.title?.trim() || resolvedAgentId.slice(0, 8),
+      status: fetched?.agent.status ?? "unknown",
+      latestReply: chunks.slice(-2).join("\n\n").slice(0, 3200) || "（暂无有效回复）",
+    };
+  }
+
+  async proposeTasks(
+    paseo: PaseoApi,
+    input: {
+      workspaceId: string;
+      agentId: string;
+      items: ReadonlyArray<{ title: string; note?: string }>;
+    },
+  ): Promise<StoredTaskProposal> {
+    const cleanedItems: ProposedTaskItem[] = input.items
+      .map((item, idx) => ({
+        id: `p_${idx + 1}_${randomUUID().slice(0, 6)}`,
+        title: item.title.trim(),
+        note: (item.note ?? "").trim(),
+      }))
+      .filter((item) => item.title.length > 0)
+      .slice(0, 12);
+
+    if (cleanedItems.length === 0) {
+      throw new Error("至少需要提供 1 条有效的候选待办事项。");
+    }
+
+    const { rootId } = await this.resolveRootFast(paseo, input.workspaceId);
+    const proposal: StoredTaskProposal = {
+      id: `prop_${randomUUID().slice(0, 8)}`,
+      workspaceId: rootId,
+      agentId: input.agentId,
+      items: cleanedItems,
+      acceptedItemIds: [],
+      createdTaskCodes: {},
+      createdAt: new Date().toISOString(),
+    };
+
+    await mutateStoredHub(rootId, (cur) => ({
+      ...cur,
+      proposals: [...cur.proposals, proposal].slice(-MAX_STORED_PROPOSALS),
+    }));
+    this.notifyChanged(rootId);
+    return proposal;
+  }
+
+  async acceptProposedTasks(
+    paseo: PaseoApi,
+    input: {
+      workspaceId: string;
+      proposalId: string;
+      itemIds: readonly string[];
+      agentId?: string;
+    },
+  ): Promise<{ createdCodes: string[]; snapshot: HubSnapshot }> {
+    const { rootId } = await this.resolveRootFast(paseo, input.workspaceId);
+    const wantedSet = new Set(input.itemIds);
+    const createdCodes: string[] = [];
+
+    await mutateStoredHub(rootId, (cur) => {
+      const propIndex = cur.proposals.findIndex((p) => p.id === input.proposalId);
+      if (propIndex === -1) {
+        throw new Error("找不到该候选待办卡片，可能已被清理。");
+      }
+      const proposal = cur.proposals[propIndex]!;
+      const alreadyAccepted = new Set(proposal.acceptedItemIds);
+      const nextTasks = [...cur.tasks];
+      let nextTaskNumber = cur.nextTaskNumber;
+      const nextAccepted = [...proposal.acceptedItemIds];
+      const nextCodes = { ...proposal.createdTaskCodes };
+      const now = new Date().toISOString();
+
+      const ownerAgentId = input.agentId ?? (proposal.agentId || null);
+
+      for (const item of proposal.items) {
+        if (!wantedSet.has(item.id) || alreadyAccepted.has(item.id)) continue;
+        const allocated = allocateTaskCode({ ...cur, tasks: nextTasks, nextTaskNumber }, null);
+        nextTaskNumber = allocated.nextTaskNumber;
+        nextTasks.push({
+          id: `tsk_${randomUUID().slice(0, 8)}`,
+          code: allocated.code,
+          parentTaskId: null,
+          title: item.title,
+          description: item.note,
+          status: "todo",
+          blockedBy: [],
+          blockerNote: "",
+          agentId: ownerAgentId,
+          workspaceId: null,
+          branch: null,
+          deliverables: [],
+          updates: [],
+          createdAt: now,
+          updatedAt: now,
+        });
+        alreadyAccepted.add(item.id);
+        nextAccepted.push(item.id);
+        nextCodes[item.id] = allocated.code;
+        createdCodes.push(allocated.code);
+      }
+
+      if (createdCodes.length === 0) return cur;
+
+      const nextProposals = [...cur.proposals];
+      nextProposals[propIndex] = {
+        ...proposal,
+        acceptedItemIds: nextAccepted,
+        createdTaskCodes: nextCodes,
+      };
+      return {
+        ...cur,
+        revision: cur.revision + 1,
+        tasks: nextTasks,
+        proposals: nextProposals,
+        nextTaskNumber,
+      };
+    });
+
+    this.notifyChanged(rootId);
+    return {
+      createdCodes,
+      snapshot: await this.buildSnapshot(paseo, rootId),
+    };
+  }
+
+  async advanceTask(
+    paseo: PaseoApi,
+    input: {
+      workspaceId: string;
+      taskId: string;
+      agentId: string;
+    },
+  ): Promise<{ promptText: string; snapshot: HubSnapshot }> {
+    const { rootId } = await this.resolveRootFast(paseo, input.workspaceId);
+    let targetCode = "";
+    let targetTitle = "";
+    let targetNote = "";
+
+    await mutateStoredHub(rootId, (cur) => {
+      const idx = cur.tasks.findIndex((t) => t.id === input.taskId);
+      if (idx === -1) {
+        throw new Error("找不到要推进的任务。");
+      }
+      const prev = cur.tasks[idx]!;
+      targetCode = prev.code;
+      targetTitle = prev.title;
+      targetNote = prev.description.trim() || prev.blockerNote.trim();
+
+      const nextTasks = [...cur.tasks];
+      nextTasks[idx] = {
+        ...prev,
+        status: "in_progress",
+        agentId: input.agentId,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextRev = cur.revision + 1;
+      return {
+        ...cur,
+        revision: nextRev,
+        tasks: nextTasks,
+        lastInjectedRevisionByAgent: {
+          ...cur.lastInjectedRevisionByAgent,
+          [input.agentId]: nextRev,
+        },
+      };
+    });
+
+    this.notifyChanged(rootId);
+    const promptText = targetNote
+      ? `开始推进 [${targetCode}] ${targetTitle}（${targetNote}）`
+      : `开始推进 [${targetCode}] ${targetTitle}`;
+    return {
+      promptText,
+      snapshot: await this.buildSnapshot(paseo, rootId),
+    };
+  }
+
+  private async createContextForkAgent(params: {
+    paseo: PaseoApi;
+    rootId: string;
+    targetWorkspaceId: string;
+    sourceAgentId: string;
+    sourceAgent: AgentEntry | null;
+    task: StoredTask;
+    promptText: string;
+  }): Promise<string> {
+    const { paseo, rootId, targetWorkspaceId, sourceAgentId, sourceAgent, task, promptText } =
+      params;
+    const sourceRef = paseo.agents.ref(sourceAgentId);
+    let forkAttachment:
+      | Awaited<ReturnType<typeof sourceRef.buildForkContext>>["attachment"]
+      | null = null;
+    try {
+      const ctx = await sourceRef.buildForkContext();
+      if (ctx.attachment) forkAttachment = ctx.attachment;
+    } catch {
+      // 回退为无聊天历史附件的新对话，避免阻塞任务推进
+    }
+
+    const providerCfg = sourceAgent?.provider
+      ? buildProviderConfigFromAgent(sourceAgent)
+      : await this.pickPreferredProviderConfig(paseo, targetWorkspaceId);
+
+    const created = await paseo.workspaces.ref(targetWorkspaceId).agents.create({
+      title: `${task.code} ${task.title}`,
+      config: providerCfg,
+      parent: sourceAgentId,
+      metadata: {
+        [HUB_META_ROOT_KEY]: rootId,
+        [AGENT_META_TASK_ID_KEY]: task.id,
+      },
+      ...(forkAttachment ? { attachments: [forkAttachment] } : {}),
+      prompt: promptText,
+    });
+    return created.id;
+  }
+
+  async forkTaskToNewAgent(
+    paseo: PaseoApi,
+    input: { workspaceId: string; taskId: string; sourceAgentId: string },
+  ): Promise<{
+    agentId: string;
+    workspaceId: string;
+    forkMode: "native" | "context";
+    promptText: string;
+    snapshot: HubSnapshot;
+  }> {
+    const { rootId } = await this.resolveRootFast(paseo, input.workspaceId);
+    const stored = await readStoredHub(rootId);
+    const task = stored ? findTaskByCodeOrId(stored.tasks, input.taskId) : null;
+    if (!stored || !stored.enabled || !task) {
+      throw new Error("找不到要 Fork 处理的任务。");
+    }
+
+    const { entries } = await paseo.agents.list({ scope: "active" });
+    const sourceAgent = entries.find((e) => e.agent.id === input.sourceAgentId)?.agent ?? null;
+    const targetWorkspaceId = sourceAgent?.workspaceId ?? rootId;
+    const promptText = buildForkTaskPrompt(task);
+    const sourceRef = paseo.agents.ref(input.sourceAgentId);
+
+    let forkedHandle: Awaited<ReturnType<typeof sourceRef.fork>> | null = null;
+    try {
+      forkedHandle = await sourceRef.fork({
+        workspaceId: targetWorkspaceId,
+        title: `${task.code} ${task.title}`,
+      });
+    } catch {
+      forkedHandle = null;
+    }
+
+    const forkMode: "native" | "context" = forkedHandle ? "native" : "context";
+    const newAgentId = forkedHandle
+      ? forkedHandle.id
+      : await this.createContextForkAgent({
+          paseo,
+          rootId,
+          targetWorkspaceId,
+          sourceAgentId: input.sourceAgentId,
+          sourceAgent,
+          task,
+          promptText,
+        });
+
+    await mutateStoredHub(rootId, (cur) => {
+      const nextRev = cur.revision + 1;
+      const now = new Date().toISOString();
+      return {
+        ...cur,
+        revision: nextRev,
+        tasks: cur.tasks.map((t) =>
+          t.id === task.id
+            ? {
+                ...t,
+                status: t.status === "done" ? "done" : "in_progress",
+                agentId: newAgentId,
+                workspaceId: targetWorkspaceId === rootId ? t.workspaceId : targetWorkspaceId,
+                updatedAt: now,
+              }
+            : t,
+        ),
+        lastInjectedRevisionByAgent: {
+          ...cur.lastInjectedRevisionByAgent,
+          [newAgentId]: nextRev,
+        },
+      };
+    });
+
+    if (forkedHandle) {
+      await forkedHandle.send(promptText);
+    }
+
+    this.notifyChanged(rootId);
+    return {
+      agentId: newAgentId,
+      workspaceId: targetWorkspaceId,
+      forkMode,
+      promptText,
+      snapshot: await this.buildSnapshot(paseo, rootId),
+    };
+  }
+
+  async handleAgentTurnAfter(
+    paseo: PaseoApi,
+    agent: { id: string; workspaceId: string | null; background: boolean },
+  ): Promise<void> {
+    if (agent.background || !agent.workspaceId) return;
+    if (!(await this.isWorkspaceEnabled(paseo, agent.workspaceId))) return;
+
+    const { rootId } = await this.resolveRootFast(paseo, agent.workspaceId);
+    this.notifyChanged(rootId);
+  }
+}

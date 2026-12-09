@@ -1,0 +1,1683 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import {
+  useComposers,
+  useRpc,
+  useWorkspaceLayout,
+  type PluginWorkspacePanelProps,
+} from "@getpaseo/plugin/client";
+import { Icon, Loading, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  addConstraintRpc,
+  advanceTaskRpc,
+  createTaskRpc,
+  openOrCreateCoordinatorRpc,
+  removeConstraintRpc,
+  setHubEnabledRpc,
+} from "../shared/rpc.js";
+import {
+  TASK_STATUS_ORDER,
+  type HubSnapshot,
+  type HubTaskItem,
+  type LinkedAgentInfo,
+  type PinnedConstraint,
+} from "../shared/schema.js";
+import { publishHubSnapshot, useHubSnapshot } from "./hub-store.js";
+import { TaskDetailPane } from "./task-detail.js";
+import { CreateTaskModal, WorkspaceSettingsModal } from "./task-modals.js";
+import {
+  codeColumnMinWidth,
+  openAgentInMainPane,
+  selectFocusedAgentId,
+  setLatestNavigation,
+  statusColor,
+  statusIconName,
+  truncateText,
+  withAlpha,
+} from "./theme.js";
+
+type PanelFilterTab = "active" | "todo" | "attention" | "done";
+
+function createThemedStyles(theme: PluginTheme, codeMinWidth: number) {
+  const border = theme.colors.border;
+  const borderSoft = withAlpha(border, 0.48);
+  const fg = theme.colors.foreground;
+  const muted = theme.colors.foregroundMuted;
+  const accent = theme.colors.accent;
+  const warning = theme.colors.statusWarning;
+  const danger = theme.colors.statusDanger;
+  const inProgressBlue = statusColor(theme, "in_progress");
+
+  return StyleSheet.create({
+    root: { flex: 1, backgroundColor: theme.colors.surface0 },
+    disabledCard: {
+      borderWidth: 1,
+      borderRadius: 10,
+      padding: 16,
+      gap: 12,
+      backgroundColor: theme.colors.surface1,
+      borderColor: border,
+    },
+    disabledIconBox: {
+      width: 32,
+      height: 32,
+      borderRadius: 8,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: withAlpha(accent, 0.14),
+    },
+    disabledTitle: { fontSize: 14.5, fontWeight: "600", color: fg },
+    disabledSub: { fontSize: 12, color: muted },
+    disabledDesc: { fontSize: 12.5, lineHeight: 18, color: muted },
+    savedNotice: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      backgroundColor: withAlpha(accent, 0.1),
+    },
+    savedNoticeText: { flex: 1, fontSize: 12, lineHeight: 17, color: fg },
+    fieldLabel: { fontSize: 11.5, fontWeight: "500", color: muted },
+    input: {
+      borderWidth: 1,
+      borderRadius: 6,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      fontSize: 13,
+      color: fg,
+      borderColor: border,
+      backgroundColor: theme.colors.surface0,
+    },
+    primaryBtn: {
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 7,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: accent,
+    },
+    primaryBtnDisabled: {
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 7,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: accent,
+      opacity: 0.5,
+    },
+    primaryBtnText: { fontSize: 13, fontWeight: "500", color: theme.colors.accentForeground },
+    headerTitle: { flex: 1, fontSize: 15, fontWeight: "600", color: fg },
+    ghostIconBtn: {
+      width: 28,
+      height: 28,
+      borderRadius: 6,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    branchText: { fontSize: 11.5, fontFamily: "monospace", color: muted },
+    summaryText: { fontSize: 12, color: muted },
+    summaryWarning: { fontSize: 12, color: warning },
+    summaryDanger: { fontSize: 12, color: danger },
+    summaryDot: { fontSize: 12, color: muted },
+    goalText: { fontSize: 12.5, lineHeight: 18, color: muted },
+    inlineLinkText: { fontSize: 11.5, color: muted },
+    card: {
+      borderWidth: 1,
+      borderRadius: 10,
+      overflow: "hidden",
+      borderColor: border,
+      backgroundColor: theme.colors.surface1,
+    },
+    coordCard: {
+      borderWidth: 1,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 9,
+      borderColor: border,
+      backgroundColor: theme.colors.surface1,
+    },
+    coordCardActive: {
+      borderWidth: 1,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 9,
+      borderColor: withAlpha(inProgressBlue, 0.5),
+      backgroundColor: withAlpha(inProgressBlue, 0.08),
+    },
+    coordTitle: { fontSize: 13, fontWeight: "500", color: fg },
+    coordSummary: { fontSize: 11.5, lineHeight: 16, color: muted },
+    cardHeader: {
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+    },
+    cardHeaderTitleMuted: { fontSize: 12.5, fontWeight: "600", color: muted },
+    countPillNeutral: {
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: 10,
+      backgroundColor: theme.colors.surface2,
+    },
+    countPillNeutralText: { fontSize: 11, fontFamily: "monospace", color: muted },
+    filterChipIdle: {
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 6,
+    },
+    filterChipActive: {
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 6,
+      backgroundColor: theme.colors.surface2,
+    },
+    filterTextIdle: { fontSize: 11.5, color: muted },
+    filterTextActive: { fontSize: 11.5, fontWeight: "500", color: fg },
+    taskRowRoot: {
+      paddingLeft: 12,
+      paddingRight: 10,
+      paddingVertical: 9,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 8,
+    },
+    taskRowRootActive: {
+      paddingLeft: 9,
+      paddingRight: 10,
+      paddingVertical: 9,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      borderLeftWidth: 3,
+      borderLeftColor: inProgressBlue,
+      backgroundColor: withAlpha(inProgressBlue, 0.08),
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 8,
+    },
+    taskRowSub: {
+      paddingLeft: 28,
+      paddingRight: 10,
+      paddingVertical: 8,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 7,
+    },
+    taskRowSubActive: {
+      paddingLeft: 25,
+      paddingRight: 10,
+      paddingVertical: 8,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      borderLeftWidth: 3,
+      borderLeftColor: inProgressBlue,
+      backgroundColor: withAlpha(inProgressBlue, 0.08),
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 7,
+    },
+    rowCode: {
+      minWidth: codeMinWidth,
+      fontSize: 11.5,
+      fontFamily: "monospace",
+      color: muted,
+      marginTop: 1,
+    },
+    rowTitle: { flex: 1, fontSize: 13, lineHeight: 18, color: fg },
+    rowTitleActive: { flex: 1, fontSize: 13, lineHeight: 18, fontWeight: "500", color: fg },
+    rowTitleDone: { flex: 1, fontSize: 13, lineHeight: 18, color: muted },
+    rowNoteWarning: { fontSize: 11.5, lineHeight: 16, color: warning },
+    rowNoteDanger: { fontSize: 11.5, lineHeight: 16, color: danger },
+    rowNoteMuted: { fontSize: 11.5, lineHeight: 16, color: muted },
+    activeTag: { fontSize: 11, fontWeight: "500", color: inProgressBlue },
+    dangerTag: { fontSize: 11, color: danger },
+    branchMetaText: { fontSize: 11, fontFamily: "monospace", color: muted },
+    liveDotBlue: { width: 6, height: 6, borderRadius: 3, backgroundColor: inProgressBlue },
+    liveDotMuted: { width: 6, height: 6, borderRadius: 3, backgroundColor: muted },
+    advanceBtn: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 5,
+      backgroundColor: withAlpha(inProgressBlue, 0.16),
+    },
+    advanceBtnText: { fontSize: 11.5, fontWeight: "500", color: inProgressBlue },
+    emptyCardBody: {
+      paddingHorizontal: 14,
+      paddingVertical: 20,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      alignItems: "center",
+      gap: 10,
+    },
+    emptyDesc: { fontSize: 12.5, lineHeight: 18, textAlign: "center", color: muted },
+    constraintChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      borderRadius: 6,
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      backgroundColor: theme.colors.surface1,
+      borderWidth: 1,
+      borderColor: borderSoft,
+    },
+    constraintText: { fontSize: 11.5, color: fg },
+    constraintInput: {
+      flex: 1,
+      borderWidth: 1,
+      borderRadius: 6,
+      paddingHorizontal: 9,
+      paddingVertical: 6,
+      fontSize: 12.5,
+      color: fg,
+      borderColor: border,
+      backgroundColor: theme.colors.surface1,
+    },
+    miniPrimary: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 6,
+      backgroundColor: accent,
+    },
+    miniPrimaryText: { fontSize: 12, fontWeight: "500", color: theme.colors.accentForeground },
+    miniGhost: {
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      borderRadius: 6,
+    },
+    miniGhostText: { fontSize: 12, color: muted },
+    overlapCard: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 8,
+      borderWidth: 1,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderColor: withAlpha(warning, 0.38),
+      backgroundColor: withAlpha(warning, 0.07),
+    },
+    overlapText: { flex: 1, fontSize: 12, lineHeight: 17, color: fg },
+    unassignedRow: {
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+    },
+    agentCaption: { fontSize: 11, color: muted },
+    promoteBtn: {
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 6,
+      backgroundColor: theme.colors.surface2,
+    },
+    promoteBtnText: { fontSize: 11.5, fontWeight: "500", color: fg },
+  });
+}
+
+type PanelThemed = ReturnType<typeof createThemedStyles>;
+
+function orderTasksWithSubtasks(
+  tasks: readonly HubTaskItem[],
+): Array<{ task: HubTaskItem; isIndentedSubtask: boolean }> {
+  const byId = new Set(tasks.map((t) => t.id));
+  const childrenByParent = new Map<string, HubTaskItem[]>();
+  const roots: HubTaskItem[] = [];
+
+  for (const task of tasks) {
+    if (task.parentTaskId && byId.has(task.parentTaskId)) {
+      const list = childrenByParent.get(task.parentTaskId) ?? [];
+      list.push(task);
+      childrenByParent.set(task.parentTaskId, list);
+    } else {
+      roots.push(task);
+    }
+  }
+
+  const ordered: Array<{ task: HubTaskItem; isIndentedSubtask: boolean }> = [];
+  for (const root of roots) {
+    ordered.push({ task: root, isIndentedSubtask: false });
+    const subs = childrenByParent.get(root.id);
+    if (subs) {
+      for (const sub of subs) {
+        ordered.push({ task: sub, isIndentedSubtask: true });
+      }
+    }
+  }
+  return ordered;
+}
+
+function filterPanelTasks(
+  tasks: readonly HubTaskItem[],
+  tab: PanelFilterTab,
+): Array<{ task: HubTaskItem; isIndentedSubtask: boolean }> {
+  const sorted = [...tasks].sort(
+    (a, b) => TASK_STATUS_ORDER.indexOf(a.status) - TASK_STATUS_ORDER.indexOf(b.status),
+  );
+  let filtered: HubTaskItem[];
+  if (tab === "todo") {
+    filtered = sorted.filter((t) => t.status === "todo");
+  } else if (tab === "attention") {
+    filtered = sorted.filter((t) => t.status === "needs_decision" || t.status === "blocked");
+  } else if (tab === "done") {
+    filtered = sorted.filter((t) => t.status === "done");
+  } else {
+    filtered = sorted.filter((t) => t.status !== "done");
+  }
+  return orderTasksWithSubtasks(filtered);
+}
+
+function DisabledHubView({
+  snapshot,
+  theme,
+  themed,
+}: {
+  snapshot: HubSnapshot;
+  theme: PluginTheme;
+  themed: PanelThemed;
+}): ReactElement {
+  const toast = useToast();
+  const setHubEnabled = useRpc(setHubEnabledRpc);
+  const [goal, setGoal] = useState(snapshot.goal);
+  const [prefix, setPrefix] = useState(snapshot.prefix || "T");
+  const [busy, setBusy] = useState(false);
+
+  const handleEnable = useCallback(() => {
+    const run = async () => {
+      setBusy(true);
+      try {
+        const next = await setHubEnabled({
+          workspaceId: snapshot.rootWorkspaceId,
+          enabled: true,
+          goal: goal.trim() || undefined,
+          prefix: prefix.trim() || undefined,
+        });
+        publishHubSnapshot(next);
+        toast.show("已开启任务协同", { variant: "success" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+    void run();
+  }, [goal, prefix, setHubEnabled, snapshot.rootWorkspaceId, toast]);
+
+  let enableLabel = "开启任务协同";
+  if (busy) enableLabel = "正在开启…";
+  else if (snapshot.hasSavedState) enableLabel = "恢复任务协同";
+
+  return (
+    <ScrollView style={themed.root} contentContainerStyle={styles.scrollContent}>
+      <View style={styles.columnWrap}>
+        <View style={themed.disabledCard}>
+          <View style={styles.disabledHeader}>
+            <View style={themed.disabledIconBox}>
+              <Icon name="ListTodo" size={16} color={theme.colors.accent} />
+            </View>
+            <View style={styles.flexCol2}>
+              <Text style={themed.disabledTitle}>开启任务协同</Text>
+              <Text style={themed.disabledSub}>{snapshot.title}</Text>
+            </View>
+          </View>
+
+          <Text style={themed.disabledDesc}>
+            在当前工作空间维护任务待办与共享约束。开启后，发送消息前仅在状态有变更时静默同步精简摘要，支持在对话内勾选候选待办并逐条推进。
+          </Text>
+
+          {snapshot.hasSavedState ? (
+            <View style={themed.savedNotice}>
+              <Icon name="History" size={14} color={theme.colors.accent} />
+              <Text style={themed.savedNoticeText}>
+                检测到该工作空间已有历史任务与约束，开启后自动恢复。
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.disabledFieldsCol}>
+              <View style={styles.fieldCol}>
+                <Text style={themed.fieldLabel}>主线目标（可选）</Text>
+                <TextInput
+                  value={goal}
+                  onChangeText={setGoal}
+                  placeholder="例如：完成端到端回归与双端差异对齐"
+                  placeholderTextColor={theme.colors.foregroundMuted}
+                  style={themed.input}
+                />
+              </View>
+              <View style={styles.prefixRow}>
+                <Text style={themed.fieldLabel}>编号前缀</Text>
+                <TextInput
+                  value={prefix}
+                  onChangeText={setPrefix}
+                  placeholder="T"
+                  autoCapitalize="characters"
+                  placeholderTextColor={theme.colors.foregroundMuted}
+                  style={themed.input}
+                />
+              </View>
+            </View>
+          )}
+
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={handleEnable}
+            style={busy ? themed.primaryBtnDisabled : themed.primaryBtn}
+          >
+            <Text style={themed.primaryBtnText}>{enableLabel}</Text>
+          </Pressable>
+        </View>
+      </View>
+    </ScrollView>
+  );
+}
+
+function ConstraintChipItem({
+  item,
+  theme,
+  themed,
+  onRemove,
+}: {
+  item: PinnedConstraint;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onRemove: (constraintId: string) => void;
+}): ReactElement {
+  const handleRemove = useCallback(() => onRemove(item.id), [item.id, onRemove]);
+  return (
+    <View style={themed.constraintChip}>
+      <Icon name="Pin" size={11} color={theme.colors.foregroundMuted} />
+      <Text style={themed.constraintText}>{item.text}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="移除约束"
+        onPress={handleRemove}
+        hitSlop={6}
+      >
+        <Icon name="X" size={11} color={theme.colors.foregroundMuted} />
+      </Pressable>
+    </View>
+  );
+}
+
+function SummaryLine({
+  snapshot,
+  themed,
+  onToggleConstraint,
+}: {
+  snapshot: HubSnapshot;
+  themed: PanelThemed;
+  onToggleConstraint: () => void;
+}): ReactElement {
+  const { inProgressCount, needsDecisionCount, blockedCount, todoCount, doneCount } =
+    snapshot.summary;
+  const parts: ReactElement[] = [];
+
+  if (inProgressCount > 0) {
+    parts.push(
+      <Text key="ip" style={themed.summaryText}>
+        {inProgressCount} 进行中
+      </Text>,
+    );
+  }
+  if (todoCount > 0) {
+    parts.push(
+      <Text key="td" style={themed.summaryText}>
+        {todoCount} 待办
+      </Text>,
+    );
+  }
+  if (needsDecisionCount > 0) {
+    parts.push(
+      <Text key="nd" style={themed.summaryWarning}>
+        {needsDecisionCount} 待拍板
+      </Text>,
+    );
+  }
+  if (blockedCount > 0) {
+    parts.push(
+      <Text key="bl" style={themed.summaryDanger}>
+        {blockedCount} 阻塞
+      </Text>,
+    );
+  }
+  if (doneCount > 0) {
+    parts.push(
+      <Text key="dn" style={themed.summaryText}>
+        {doneCount} 已完成
+      </Text>,
+    );
+  }
+
+  return (
+    <View style={styles.summaryRow}>
+      <View style={styles.summaryParts}>
+        {parts.length === 0 ? (
+          <Text style={themed.summaryText}>暂无任务</Text>
+        ) : (
+          parts.map((part, idx) => (
+            <View key={part.key} style={styles.summaryPartItem}>
+              {idx > 0 ? <Text style={themed.summaryDot}>·</Text> : null}
+              {part}
+            </View>
+          ))
+        )}
+      </View>
+      <Pressable accessibilityRole="button" onPress={onToggleConstraint} hitSlop={6}>
+        <Text style={themed.inlineLinkText}>+ 约束</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function ExplorerHeader({
+  snapshot,
+  theme,
+  themed,
+  onOpenNewTask,
+  onOpenSettings,
+  onToggleConstraint,
+}: {
+  snapshot: HubSnapshot;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onOpenNewTask: () => void;
+  onOpenSettings: () => void;
+  onToggleConstraint: () => void;
+}): ReactElement {
+  const muted = theme.colors.foregroundMuted;
+  return (
+    <View style={styles.headerBlock}>
+      <View style={styles.headerTopRow}>
+        <Text numberOfLines={1} style={themed.headerTitle}>
+          {snapshot.title}
+        </Text>
+        <View style={styles.headerActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="新建任务"
+            onPress={onOpenNewTask}
+            hitSlop={4}
+            style={themed.ghostIconBtn}
+          >
+            <Icon name="Plus" size={16} color={theme.colors.foreground} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="工作空间配置"
+            onPress={onOpenSettings}
+            hitSlop={4}
+            style={themed.ghostIconBtn}
+          >
+            <Icon name="Settings" size={14} color={muted} />
+          </Pressable>
+        </View>
+      </View>
+
+      {snapshot.integrationBranch ? (
+        <View style={styles.branchRow}>
+          <Icon name="GitBranch" size={11} color={muted} />
+          <Text numberOfLines={1} style={themed.branchText}>
+            {truncateText(snapshot.integrationBranch, 36)}
+          </Text>
+        </View>
+      ) : null}
+
+      <SummaryLine snapshot={snapshot} themed={themed} onToggleConstraint={onToggleConstraint} />
+
+      {snapshot.goal ? (
+        <Pressable accessibilityRole="button" onPress={onOpenSettings}>
+          <Text numberOfLines={2} style={themed.goalText}>
+            {snapshot.goal}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function CoordinatorRow({
+  snapshot,
+  isFocused,
+  busyAction,
+  theme,
+  themed,
+  onOpenCoordinator,
+}: {
+  snapshot: HubSnapshot;
+  isFocused: boolean;
+  busyAction: boolean;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onOpenCoordinator: () => void;
+}): ReactElement {
+  const activeColor = statusColor(theme, "in_progress");
+  const subtitle = snapshot.coordinatorAgentId
+    ? "点击进入主对话，统筹全局上下文与任务拆解"
+    : "尚未开启主对话，点击立即创建";
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={busyAction}
+      onPress={onOpenCoordinator}
+      style={isFocused ? themed.coordCardActive : themed.coordCard}
+    >
+      <Icon
+        name="Compass"
+        size={15}
+        color={isFocused ? activeColor : theme.colors.foregroundMuted}
+      />
+      <View style={styles.flexCol2}>
+        <View style={styles.coordTitleRow}>
+          <Text style={themed.coordTitle}>主对话</Text>
+          {isFocused ? <Text style={themed.activeTag}>当前对话</Text> : null}
+        </View>
+        <Text numberOfLines={2} style={themed.coordSummary}>
+          {subtitle}
+        </Text>
+      </View>
+      {!isFocused ? (
+        <Icon name="ArrowUpRight" size={14} color={theme.colors.foregroundMuted} />
+      ) : null}
+    </Pressable>
+  );
+}
+
+function PanelFilterChip({
+  value,
+  label,
+  active,
+  themed,
+  onSelect,
+}: {
+  value: PanelFilterTab;
+  label: string;
+  active: boolean;
+  themed: PanelThemed;
+  onSelect: (tab: PanelFilterTab) => void;
+}): ReactElement {
+  const handlePress = useCallback(() => onSelect(value), [onSelect, value]);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={handlePress}
+      style={active ? themed.filterChipActive : themed.filterChipIdle}
+    >
+      <Text style={active ? themed.filterTextActive : themed.filterTextIdle}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function TaskRowNote({
+  task,
+  themed,
+}: {
+  task: HubTaskItem;
+  themed: PanelThemed;
+}): ReactElement | null {
+  if (task.blockerNote) {
+    return (
+      <Text
+        numberOfLines={2}
+        style={task.status === "blocked" ? themed.rowNoteDanger : themed.rowNoteWarning}
+      >
+        {task.blockerNote}
+      </Text>
+    );
+  }
+  if (task.latestUpdate && task.status === "in_progress") {
+    return (
+      <Text numberOfLines={1} style={themed.rowNoteMuted}>
+        {task.latestUpdate}
+      </Text>
+    );
+  }
+  return null;
+}
+
+function TaskRowMeta({
+  task,
+  isFocused,
+  themed,
+}: {
+  task: HubTaskItem;
+  isFocused: boolean;
+  themed: PanelThemed;
+}): ReactElement | null {
+  const showBranch = Boolean(task.branch && task.branch !== task.title);
+  if (!isFocused && task.blockedByCodes.length === 0 && task.conflictCount === 0 && !showBranch) {
+    return null;
+  }
+  return (
+    <View style={styles.rowMetaLine}>
+      {isFocused ? <Text style={themed.activeTag}>当前对话</Text> : null}
+      {task.blockedByCodes.length > 0 ? (
+        <Text style={themed.dangerTag}>等 {task.blockedByCodes.join(",")}</Text>
+      ) : null}
+      {task.conflictCount > 0 ? (
+        <Text style={themed.dangerTag}>冲突 {task.conflictCount}</Text>
+      ) : null}
+      {showBranch && task.branch ? (
+        <Text numberOfLines={1} style={themed.branchMetaText}>
+          {truncateText(task.branch, 22)}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function TaskRow({
+  task,
+  isIndentedSubtask,
+  isFocused,
+  canAdvance,
+  busyAction,
+  theme,
+  themed,
+  onActivateTask,
+  onAdvanceTask,
+  onOpenDetail,
+}: {
+  task: HubTaskItem;
+  isIndentedSubtask: boolean;
+  isFocused: boolean;
+  canAdvance: boolean;
+  busyAction: boolean;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onActivateTask: (task: HubTaskItem, isFocused: boolean) => void;
+  onAdvanceTask: (task: HubTaskItem) => void;
+  onOpenDetail: (taskId: string) => void;
+}): ReactElement {
+  const handleActivate = useCallback(
+    () => onActivateTask(task, isFocused),
+    [isFocused, onActivateTask, task],
+  );
+  const handleAdvance = useCallback(() => onAdvanceTask(task), [onAdvanceTask, task]);
+  const handleDetail = useCallback(() => onOpenDetail(task.id), [onOpenDetail, task.id]);
+
+  let rowStyle = themed.taskRowRoot;
+  if (isIndentedSubtask) {
+    rowStyle = isFocused ? themed.taskRowSubActive : themed.taskRowSub;
+  } else if (isFocused) {
+    rowStyle = themed.taskRowRootActive;
+  }
+
+  let titleStyle = themed.rowTitle;
+  if (task.status === "done") titleStyle = themed.rowTitleDone;
+  else if (isFocused) titleStyle = themed.rowTitleActive;
+
+  return (
+    <View style={rowStyle}>
+      {isIndentedSubtask ? (
+        <View style={styles.subIndentIcon}>
+          <Icon name="CornerDownRight" size={12} color={theme.colors.foregroundMuted} />
+        </View>
+      ) : null}
+
+      <View style={styles.statusBtn}>
+        <Icon
+          name={statusIconName(task.status)}
+          size={15}
+          color={statusColor(theme, task.status)}
+        />
+      </View>
+
+      <Pressable accessibilityRole="button" onPress={handleActivate} style={styles.rowBody}>
+        <View style={styles.rowTitleLine}>
+          <Text style={themed.rowCode}>{task.code}</Text>
+          <Text numberOfLines={2} style={titleStyle}>
+            {task.title}
+          </Text>
+        </View>
+
+        <TaskRowNote task={task} themed={themed} />
+        <TaskRowMeta task={task} isFocused={isFocused} themed={themed} />
+      </Pressable>
+
+      <View style={styles.rowTrailing}>
+        {task.status === "todo" && canAdvance ? (
+          <Pressable
+            accessibilityRole="button"
+            disabled={busyAction}
+            onPress={handleAdvance}
+            hitSlop={4}
+            style={themed.advanceBtn}
+          >
+            <Text style={themed.advanceBtnText}>推进</Text>
+          </Pressable>
+        ) : null}
+        {task.status !== "todo" && task.hasRunningAgent ? (
+          <View style={themed.liveDotBlue} />
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`查看 ${task.code} 详情`}
+          onPress={handleDetail}
+          hitSlop={8}
+          style={styles.detailChevronBtn}
+        >
+          <Icon name="ChevronRight" size={14} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function ConstraintsSection({
+  constraints,
+  addingConstraint,
+  constraintDraft,
+  theme,
+  themed,
+  onChangeDraft,
+  onSubmit,
+  onCancel,
+  onRemove,
+}: {
+  constraints: readonly PinnedConstraint[];
+  addingConstraint: boolean;
+  constraintDraft: string;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onChangeDraft: (text: string) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+  onRemove: (id: string) => void;
+}): ReactElement | null {
+  if (constraints.length === 0 && !addingConstraint) return null;
+  return (
+    <View style={styles.constraintsBlock}>
+      {constraints.length > 0 ? (
+        <View style={styles.constraintsRow}>
+          {constraints.map((item) => (
+            <ConstraintChipItem
+              key={item.id}
+              item={item}
+              theme={theme}
+              themed={themed}
+              onRemove={onRemove}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {addingConstraint ? (
+        <View style={styles.constraintInputRow}>
+          <TextInput
+            value={constraintDraft}
+            onChangeText={onChangeDraft}
+            onSubmitEditing={onSubmit}
+            placeholder="添加同步给所有对话的约束…"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            autoFocus
+            style={themed.constraintInput}
+          />
+          <Pressable accessibilityRole="button" onPress={onSubmit} style={themed.miniPrimary}>
+            <Text style={themed.miniPrimaryText}>固定</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={onCancel} style={themed.miniGhost}>
+            <Text style={themed.miniGhostText}>取消</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function UnassignedAgentRow({
+  agent,
+  isFocused,
+  busy,
+  themed,
+  onPromote,
+  onOpenAgent,
+}: {
+  agent: LinkedAgentInfo;
+  isFocused: boolean;
+  busy: boolean;
+  themed: PanelThemed;
+  onPromote: (agentId: string, title: string, status: string) => void;
+  onOpenAgent: (agentId: string, workspaceId: string) => void;
+}): ReactElement {
+  const running = agent.status === "running" || agent.status === "initializing";
+  const handleOpen = useCallback(
+    () => onOpenAgent(agent.id, agent.workspaceId),
+    [agent.id, agent.workspaceId, onOpenAgent],
+  );
+  const handlePromote = useCallback(
+    () => onPromote(agent.id, agent.title, agent.status),
+    [agent.id, agent.status, agent.title, onPromote],
+  );
+
+  return (
+    <View style={themed.unassignedRow}>
+      <View style={running ? themed.liveDotBlue : themed.liveDotMuted} />
+      <Pressable accessibilityRole="button" onPress={handleOpen} style={styles.flexCol2}>
+        <Text numberOfLines={1} style={isFocused ? themed.rowTitleActive : themed.rowTitle}>
+          {agent.title}
+        </Text>
+        <Text numberOfLines={1} style={themed.agentCaption}>
+          {agent.provider}
+          {agent.branch ? ` · ${agent.branch}` : ""}
+          {isFocused ? " · 当前" : ""}
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={handlePromote}
+        style={themed.promoteBtn}
+      >
+        <Text style={themed.promoteBtnText}>转为任务</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function UnassignedAgentsCard({
+  agents,
+  expanded,
+  focusedAgentId,
+  busyAction,
+  theme,
+  themed,
+  onToggle,
+  onPromote,
+  onOpenAgent,
+}: {
+  agents: readonly LinkedAgentInfo[];
+  expanded: boolean;
+  focusedAgentId: string | null;
+  busyAction: boolean;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onToggle: () => void;
+  onPromote: (agentId: string, title: string, status: string) => void;
+  onOpenAgent: (agentId: string, workspaceId: string) => void;
+}): ReactElement | null {
+  if (agents.length === 0) return null;
+  return (
+    <View style={themed.card}>
+      <Pressable accessibilityRole="button" onPress={onToggle} style={themed.cardHeader}>
+        <View style={styles.cardHeaderLeft}>
+          <Icon name="MessagesSquare" size={14} color={theme.colors.foregroundMuted} />
+          <Text style={themed.cardHeaderTitleMuted}>未关联对话</Text>
+          <View style={themed.countPillNeutral}>
+            <Text style={themed.countPillNeutralText}>{agents.length}</Text>
+          </View>
+        </View>
+        <Icon
+          name={expanded ? "ChevronDown" : "ChevronRight"}
+          size={13}
+          color={theme.colors.foregroundMuted}
+        />
+      </Pressable>
+
+      {expanded
+        ? agents.map((agent) => (
+            <UnassignedAgentRow
+              key={agent.id}
+              agent={agent}
+              isFocused={agent.id === focusedAgentId}
+              busy={busyAction}
+              themed={themed}
+              onPromote={onPromote}
+              onOpenAgent={onOpenAgent}
+            />
+          ))
+        : null}
+    </View>
+  );
+}
+
+function TasksListCard({
+  snapshot,
+  filterTab,
+  filteredTasks,
+  focusedAgentId,
+  busyAction,
+  theme,
+  themed,
+  onSelectFilter,
+  onOpenNewTask,
+  onActivateTask,
+  onAdvanceTask,
+  onOpenDetail,
+}: {
+  snapshot: HubSnapshot;
+  filterTab: PanelFilterTab;
+  filteredTasks: ReadonlyArray<{ task: HubTaskItem; isIndentedSubtask: boolean }>;
+  focusedAgentId: string | null;
+  busyAction: boolean;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onSelectFilter: (tab: PanelFilterTab) => void;
+  onOpenNewTask: () => void;
+  onActivateTask: (task: HubTaskItem, isFocused: boolean) => void;
+  onAdvanceTask: (task: HubTaskItem) => void;
+  onOpenDetail: (taskId: string) => void;
+}): ReactElement {
+  const { activeTotal, todoCount, needsDecisionCount, blockedCount, doneCount } = snapshot.summary;
+  const attentionCount = needsDecisionCount + blockedCount;
+
+  return (
+    <View style={themed.card}>
+      <View style={styles.filterHeader}>
+        <PanelFilterChip
+          value="active"
+          label={activeTotal > 0 ? `活跃 ${activeTotal}` : "活跃"}
+          active={filterTab === "active"}
+          themed={themed}
+          onSelect={onSelectFilter}
+        />
+        <PanelFilterChip
+          value="todo"
+          label={todoCount > 0 ? `待办 ${todoCount}` : "待办"}
+          active={filterTab === "todo"}
+          themed={themed}
+          onSelect={onSelectFilter}
+        />
+        <PanelFilterChip
+          value="attention"
+          label={attentionCount > 0 ? `待拍板 ${attentionCount}` : "待拍板"}
+          active={filterTab === "attention"}
+          themed={themed}
+          onSelect={onSelectFilter}
+        />
+        <PanelFilterChip
+          value="done"
+          label={doneCount > 0 ? `已完成 ${doneCount}` : "已完成"}
+          active={filterTab === "done"}
+          themed={themed}
+          onSelect={onSelectFilter}
+        />
+      </View>
+
+      {filteredTasks.length === 0 ? (
+        <View style={themed.emptyCardBody}>
+          <Text style={themed.emptyDesc}>
+            {snapshot.tasks.length === 0
+              ? "还没有任务。新建待办，或在对话里让 AI 列出候选待办后勾选加入。"
+              : "当前筛选下暂无任务"}
+          </Text>
+          {snapshot.tasks.length === 0 ? (
+            <Pressable accessibilityRole="button" onPress={onOpenNewTask} style={themed.primaryBtn}>
+              <Text style={themed.primaryBtnText}>+ 新建待办</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : (
+        filteredTasks.map(({ task, isIndentedSubtask }) => {
+          const isFocused = Boolean(focusedAgentId && task.agent?.id === focusedAgentId);
+          const canAdvance = Boolean(focusedAgentId && (!task.agent || isFocused));
+          return (
+            <TaskRow
+              key={task.id}
+              task={task}
+              isIndentedSubtask={isIndentedSubtask}
+              isFocused={isFocused}
+              canAdvance={canAdvance}
+              busyAction={busyAction}
+              theme={theme}
+              themed={themed}
+              onActivateTask={onActivateTask}
+              onAdvanceTask={onAdvanceTask}
+              onOpenDetail={onOpenDetail}
+            />
+          );
+        })
+      )}
+    </View>
+  );
+}
+
+const FOCUSED_COMPOSER_SELECTOR = { focused: true } as const;
+
+export function TaskPanel({
+  workspaceId,
+  theme,
+  navigation,
+}: PluginWorkspacePanelProps): ReactElement {
+  const toast = useToast();
+  const workspaceLayout = useWorkspaceLayout(workspaceId);
+  const focusedAgentId = useWorkspaceLayout(workspaceId, selectFocusedAgentId);
+  const focusedComposers = useComposers(FOCUSED_COMPOSER_SELECTOR);
+  const snapshot = useHubSnapshot(workspaceId);
+
+  const createTask = useRpc(createTaskRpc);
+  const advanceTask = useRpc(advanceTaskRpc);
+  const addConstraint = useRpc(addConstraintRpc);
+  const removeConstraint = useRpc(removeConstraintRpc);
+  const openCoordinator = useRpc(openOrCreateCoordinatorRpc);
+
+  const [filterTab, setFilterTab] = useState<PanelFilterTab>("active");
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [unassignedExpanded, setUnassignedExpanded] = useState(false);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createParentId, setCreateParentId] = useState<string | null>(null);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [addingConstraint, setAddingConstraint] = useState(false);
+  const [constraintDraft, setConstraintDraft] = useState("");
+  const [busyAction, setBusyAction] = useState(false);
+
+  const themed = useMemo(
+    () => createThemedStyles(theme, codeColumnMinWidth(snapshot?.prefix ?? "T")),
+    [snapshot?.prefix, theme],
+  );
+
+  useEffect(() => {
+    setLatestNavigation(navigation);
+  }, [navigation]);
+
+  const selectedTask = useMemo(
+    () =>
+      selectedTaskId && snapshot
+        ? (snapshot.tasks.find((task) => task.id === selectedTaskId) ?? null)
+        : null,
+    [selectedTaskId, snapshot],
+  );
+
+  const filteredTasks = useMemo(
+    () => (snapshot ? filterPanelTasks(snapshot.tasks, filterTab) : []),
+    [filterTab, snapshot],
+  );
+
+  const handleOpenAgent = useCallback(
+    (agentId: string, targetWorkspaceId: string) => {
+      const opened = openAgentInMainPane(
+        workspaceLayout,
+        workspaceId,
+        agentId,
+        targetWorkspaceId,
+        navigation,
+      );
+      if (!opened) {
+        toast.show("请从侧边栏切换到对应对话", { variant: "info" });
+      }
+    },
+    [navigation, toast, workspaceId, workspaceLayout],
+  );
+
+  const handleActivateTask = useCallback(
+    (task: HubTaskItem, isFocused: boolean) => {
+      if (task.agent && !isFocused) {
+        handleOpenAgent(task.agent.id, task.agent.workspaceId);
+        return;
+      }
+      setSelectedTaskId(task.id);
+    },
+    [handleOpenAgent],
+  );
+
+  const handleAdvanceTask = useCallback(
+    (task: HubTaskItem) => {
+      if (!snapshot || !focusedAgentId || busyAction) return;
+      const run = async () => {
+        setBusyAction(true);
+        try {
+          const res = await advanceTask({
+            workspaceId: snapshot.rootWorkspaceId,
+            taskId: task.id,
+            agentId: focusedAgentId,
+          });
+          publishHubSnapshot(res.snapshot);
+          const composer = focusedComposers[0];
+          if (composer) {
+            composer.setPrompt(res.promptText);
+            void composer.focus().catch(() => {});
+          }
+          toast.show(`已填入 ${task.code}，确认后回车即可开始推进`, { variant: "info" });
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusyAction(false);
+        }
+      };
+      void run();
+    },
+    [advanceTask, busyAction, focusedAgentId, focusedComposers, snapshot, toast],
+  );
+
+  const handleOpenAgentFromDetail = useCallback(
+    (agentId: string, targetWorkspaceId: string) => {
+      setSelectedTaskId(null);
+      handleOpenAgent(agentId, targetWorkspaceId);
+    },
+    [handleOpenAgent],
+  );
+
+  const handleAdvanceFromDetail = useCallback(
+    (task: HubTaskItem) => {
+      setSelectedTaskId(null);
+      handleAdvanceTask(task);
+    },
+    [handleAdvanceTask],
+  );
+
+  const handleOpenCoordinator = useCallback(() => {
+    if (!snapshot || busyAction) return;
+    if (snapshot.coordinatorAgentId) {
+      handleOpenAgent(snapshot.coordinatorAgentId, snapshot.rootWorkspaceId);
+      return;
+    }
+    const run = async () => {
+      setBusyAction(true);
+      try {
+        const res = await openCoordinator({ workspaceId: snapshot.rootWorkspaceId });
+        publishHubSnapshot(res.snapshot);
+        handleOpenAgent(res.agentId, snapshot.rootWorkspaceId);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyAction(false);
+      }
+    };
+    void run();
+  }, [busyAction, handleOpenAgent, openCoordinator, snapshot, toast]);
+
+  const handleAddConstraint = useCallback(() => {
+    if (!snapshot) return;
+    const trimmed = constraintDraft.trim();
+    setConstraintDraft("");
+    setAddingConstraint(false);
+    if (!trimmed) return;
+    const run = async () => {
+      try {
+        const next = await addConstraint({
+          workspaceId: snapshot.rootWorkspaceId,
+          text: trimmed,
+        });
+        publishHubSnapshot(next);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    };
+    void run();
+  }, [addConstraint, constraintDraft, snapshot, toast]);
+
+  const handleRemoveConstraint = useCallback(
+    (constraintId: string) => {
+      if (!snapshot) return;
+      const run = async () => {
+        try {
+          const next = await removeConstraint({
+            workspaceId: snapshot.rootWorkspaceId,
+            constraintId,
+          });
+          publishHubSnapshot(next);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
+      };
+      void run();
+    },
+    [removeConstraint, snapshot, toast],
+  );
+
+  const handlePromoteAgent = useCallback(
+    (agentId: string, title: string, status: string) => {
+      if (!snapshot || busyAction) return;
+      const run = async () => {
+        setBusyAction(true);
+        try {
+          const res = await createTask({
+            workspaceId: snapshot.rootWorkspaceId,
+            title,
+            status: status === "running" ? "in_progress" : "todo",
+            agentId,
+          });
+          publishHubSnapshot(res.snapshot);
+          toast.show(`已创建任务 ${res.code}`, { variant: "success" });
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusyAction(false);
+        }
+      };
+      void run();
+    },
+    [busyAction, createTask, snapshot, toast],
+  );
+
+  const handleToggleConstraint = useCallback(() => setAddingConstraint((v) => !v), []);
+  const handleCancelConstraint = useCallback(() => {
+    setAddingConstraint(false);
+    setConstraintDraft("");
+  }, []);
+  const handleOpenSettings = useCallback(() => setSettingsModalOpen(true), []);
+  const handleOpenNewTask = useCallback(() => {
+    setCreateParentId(null);
+    setCreateModalOpen(true);
+  }, []);
+  const handleCloseDetail = useCallback(() => setSelectedTaskId(null), []);
+  const handleDetailModalOpenChange = useCallback((open: boolean) => {
+    if (!open) setSelectedTaskId(null);
+  }, []);
+  const handleOpenCreateSubtask = useCallback((parentTaskId: string) => {
+    setSelectedTaskId(null);
+    setCreateParentId(parentTaskId);
+    setCreateModalOpen(true);
+  }, []);
+  const handleTaskCreated = useCallback(
+    (result: {
+      snapshot: HubSnapshot;
+      taskId: string;
+      agentId: string | null;
+      workspaceId: string | null;
+    }) => {
+      publishHubSnapshot(result.snapshot);
+      if (result.agentId && result.workspaceId) {
+        handleOpenAgent(result.agentId, result.workspaceId);
+      }
+    },
+    [handleOpenAgent],
+  );
+  const handleToggleUnassigned = useCallback(() => setUnassignedExpanded((v) => !v), []);
+
+  const detailModalIcon = useMemo(
+    () =>
+      selectedTask ? (
+        <Icon
+          name={statusIconName(selectedTask.status)}
+          size={15}
+          color={statusColor(theme, selectedTask.status)}
+        />
+      ) : null,
+    [selectedTask, theme],
+  );
+
+  if (!snapshot) {
+    return <Loading />;
+  }
+
+  if (!snapshot.enabled) {
+    return <DisabledHubView snapshot={snapshot} theme={theme} themed={themed} />;
+  }
+
+  const isCoordinatorFocused = Boolean(
+    focusedAgentId && snapshot.coordinatorAgentId === focusedAgentId,
+  );
+
+  return (
+    <View style={themed.root}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        <View style={styles.columnWrap}>
+          <ExplorerHeader
+            snapshot={snapshot}
+            theme={theme}
+            themed={themed}
+            onOpenNewTask={handleOpenNewTask}
+            onOpenSettings={handleOpenSettings}
+            onToggleConstraint={handleToggleConstraint}
+          />
+
+          <ConstraintsSection
+            constraints={snapshot.pinnedConstraints}
+            addingConstraint={addingConstraint}
+            constraintDraft={constraintDraft}
+            theme={theme}
+            themed={themed}
+            onChangeDraft={setConstraintDraft}
+            onSubmit={handleAddConstraint}
+            onCancel={handleCancelConstraint}
+            onRemove={handleRemoveConstraint}
+          />
+
+          <CoordinatorRow
+            snapshot={snapshot}
+            isFocused={isCoordinatorFocused}
+            busyAction={busyAction}
+            theme={theme}
+            themed={themed}
+            onOpenCoordinator={handleOpenCoordinator}
+          />
+
+          {snapshot.overlaps.length > 0 ? (
+            <View style={themed.overlapCard}>
+              <Icon name="AlertTriangle" size={14} color={theme.colors.statusWarning} />
+              <Text numberOfLines={3} style={themed.overlapText}>
+                多个工作区同时修改了 {snapshot.overlaps.length} 个文件：
+                {snapshot.overlaps
+                  .slice(0, 3)
+                  .map((o) => o.file)
+                  .join("、")}
+                {snapshot.overlaps.length > 3 ? " 等" : ""}
+              </Text>
+            </View>
+          ) : null}
+
+          <TasksListCard
+            snapshot={snapshot}
+            filterTab={filterTab}
+            filteredTasks={filteredTasks}
+            focusedAgentId={focusedAgentId}
+            busyAction={busyAction}
+            theme={theme}
+            themed={themed}
+            onSelectFilter={setFilterTab}
+            onOpenNewTask={handleOpenNewTask}
+            onActivateTask={handleActivateTask}
+            onAdvanceTask={handleAdvanceTask}
+            onOpenDetail={setSelectedTaskId}
+          />
+
+          <UnassignedAgentsCard
+            agents={snapshot.unassignedAgents}
+            expanded={unassignedExpanded}
+            focusedAgentId={focusedAgentId}
+            busyAction={busyAction}
+            theme={theme}
+            themed={themed}
+            onToggle={handleToggleUnassigned}
+            onPromote={handlePromoteAgent}
+            onOpenAgent={handleOpenAgent}
+          />
+        </View>
+      </ScrollView>
+
+      <Modal
+        open={Boolean(selectedTask)}
+        onOpenChange={handleDetailModalOpenChange}
+        title={selectedTask ? `${selectedTask.code} · ${selectedTask.title}` : "任务详情"}
+        icon={detailModalIcon}
+      >
+        <Modal.Content scrollable={false} style={styles.modalBody}>
+          {selectedTask ? (
+            <TaskDetailPane
+              snapshot={snapshot}
+              task={selectedTask}
+              theme={theme}
+              currentAgentId={focusedAgentId}
+              hideHeader
+              onUpdated={publishHubSnapshot}
+              onSelectTask={setSelectedTaskId}
+              onClose={handleCloseDetail}
+              onOpenAgent={handleOpenAgentFromDetail}
+              onCreateSubtask={handleOpenCreateSubtask}
+              onAdvanceInCurrent={handleAdvanceFromDetail}
+            />
+          ) : null}
+        </Modal.Content>
+      </Modal>
+
+      <CreateTaskModal
+        open={createModalOpen}
+        onOpenChange={setCreateModalOpen}
+        snapshot={snapshot}
+        defaultParentTaskId={createParentId}
+        theme={theme}
+        onCreated={handleTaskCreated}
+      />
+
+      <WorkspaceSettingsModal
+        open={settingsModalOpen}
+        onOpenChange={setSettingsModalOpen}
+        snapshot={snapshot}
+        theme={theme}
+        onUpdated={publishHubSnapshot}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 28,
+  },
+  columnWrap: {
+    width: "100%",
+    maxWidth: 720,
+    alignSelf: "center",
+    gap: 10,
+  },
+  disabledHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  disabledFieldsCol: {
+    gap: 10,
+  },
+  fieldCol: {
+    gap: 5,
+  },
+  prefixRow: {
+    width: 110,
+    gap: 5,
+  },
+  flexCol2: {
+    flex: 1,
+    gap: 2,
+  },
+  headerBlock: {
+    gap: 5,
+    paddingHorizontal: 2,
+  },
+  headerTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+  branchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  summaryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  summaryParts: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 5,
+    flex: 1,
+  },
+  summaryPartItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  constraintsBlock: {
+    gap: 6,
+  },
+  constraintsRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  constraintInputRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  coordTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  cardHeaderLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+  },
+  filterHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  subIndentIcon: {
+    marginTop: 3,
+  },
+  statusBtn: {
+    marginTop: 2,
+  },
+  rowBody: {
+    flex: 1,
+    gap: 3,
+  },
+  rowTitleLine: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 6,
+  },
+  rowMetaLine: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 1,
+  },
+  rowTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 2,
+  },
+  detailChevronBtn: {
+    width: 22,
+    height: 22,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  modalBody: {
+    flex: 1,
+    minHeight: 420,
+  },
+});

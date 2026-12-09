@@ -22,6 +22,7 @@ export const builtinPlugins = [
   "openrouter-host-usage-source",
   "session-archive",
   "tailscale-funnel",
+  "workspace-hub",
   "worktree-include",
   "zai-usage-source",
 ] as const;
@@ -54,6 +55,11 @@ export class BuiltinPluginLoader {
     private readonly list: readonly string[] = builtinPlugins,
   ) {
     this.ids = new Set(list);
+  }
+
+  get(id: string): BuiltinPlugin | null {
+    if (!this.ids.has(id)) return null;
+    return { id, directory: path.join(this.root, id) };
   }
 
   async load(start: (plugin: BuiltinPlugin) => Promise<void>): Promise<void> {

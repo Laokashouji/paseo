@@ -159,7 +159,19 @@ def:
         - "packages/app/src/screens/settings/appearance/appearance-section.tsx"
         - "packages/app/src/i18n/resources/desktop-zoom-locales.ts"
 
-    - title: "12. 协议 AOT 分片、主链路接入点与多语种文案"
+    - title: "12. 通用每轮提示词注入 Hook 与任务协同内置插件（workspace-hub）"
+      description: |
+        在插件服务端新增通用的 `agent.prompt.before` 等待式 Hook（支持每轮/插话前置或后置注入隐藏/可见文本、3 秒短超时、fail-open 不阻断发消息），并基于该扩展点内置 Linear 风格极简任务板与跨对话增量同步插件 `plugins/workspace-hub/`。
+      globs:
+        - "plugins/workspace-hub/**"
+        - "packages/server/src/server/agent/prompt-before-hook*"
+        - "packages/server/src/server/plugins/lifecycle/**"
+        - "packages/server/src/server/plugins/index.ts"
+        - "packages/server/src/server/plugins/runtime.ts"
+        - "packages/server/src/server/plugins/builtin/workspace-hub-packaging.test.ts"
+        - "public-docs/plugins/hooks.md"
+
+    - title: "13. 协议 AOT 分片、主链路接入点与多语种文案"
       description: |
         将协议出站 AOT 校验器按体积分片以彻底避免 Metro 打包 OOM，并在 Protocol / Client / Server / App 核心主链路与 9 语种词典中挂载上述各模块扩展点。
       globs:
@@ -208,7 +220,7 @@ def:
         - "packages/app/test-stubs/**"
         - "packages/app/vitest.config.ts"
 
-    - title: "13. Fork 自更新、双源更新日志、发版与上游同步工程化"
+    - title: "14. Fork 自更新、双源更新日志、发版与上游同步工程化"
       description: |
         包含 Fork 专属版本体系（`X.Y.50x`）、Linux Daemon 自更新、应用内双源更新日志混排、macOS 公证与 iOS TestFlight 发版流水线、上游 minor 自动巡检合并及本 Fork Diff 展示页基础设施。
       globs:

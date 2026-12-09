@@ -1,0 +1,8 @@
+{
+  "id": "workspace-hub",
+  "name": "Workspace Hub",
+  "description": "Linear 风格的本地 Workspace 任务协同板与增量上下文感知",
+  "requirements": {
+    "paseo": ">=0.20.1"
+  }
+}
