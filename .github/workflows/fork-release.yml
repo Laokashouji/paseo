@@ -54,6 +54,14 @@ on:
         required: false
         default: ""
         type: string
+      macos_runner:
+        description: "macOS arm64 GitHub Actions runner label"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-latest
 
 concurrency:
   group: fork-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && inputs.ios_only && 'ios' || 'all' }}
@@ -68,6 +76,7 @@ env:
   INCLUDE_IOS: ${{ github.event_name == 'workflow_dispatch' && inputs.include_ios || 'auto' }}
   IOS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_only }}
   IOS_BUILD_NUMBER_OVERRIDE: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_build_number || '' }}
+  MACOS_ARM64_RUNNER: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-15' }}
   RUN_SMOKE: ${{ github.event_name != 'workflow_dispatch' || inputs.run_smoke }}
   ROLLOUT_HOURS: ${{ github.event_name == 'workflow_dispatch' && inputs.rollout_hours || '0' }}
   DESKTOP_PACKAGE_PATH: "packages/desktop"
@@ -84,6 +93,7 @@ jobs:
       release_channel: ${{ steps.meta.outputs.release_channel }}
       resolved_sha: ${{ steps.meta.outputs.resolved_sha }}
       matrix: ${{ steps.matrix.outputs.matrix }}
+      macos_arm64_runner: ${{ steps.matrix.outputs.macos_arm64_runner }}
       should_build_desktop: ${{ steps.targets.outputs.should_build_desktop }}
       should_build_ios: ${{ steps.targets.outputs.should_build_ios }}
     steps:
@@ -223,10 +233,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          arm64_runner="${MACOS_ARM64_RUNNER:-macos-15}"
+          echo "macos_arm64_runner=${arm64_runner}" >> "$GITHUB_OUTPUT"
           if [[ "$INCLUDE_INTEL" == "true" ]]; then
-            echo 'matrix=[{"runner":"macos-latest","electron_arch":"arm64","node_heap_mb":4096},{"runner":"macos-26-intel","electron_arch":"x64","node_heap_mb":8192}]' >> "$GITHUB_OUTPUT"
+            echo "matrix=[{\"runner\":\"${arm64_runner}\",\"electron_arch\":\"arm64\",\"node_heap_mb\":4096},{\"runner\":\"macos-26-intel\",\"electron_arch\":\"x64\",\"node_heap_mb\":8192}]" >> "$GITHUB_OUTPUT"
           else
-            echo 'matrix=[{"runner":"macos-latest","electron_arch":"arm64","node_heap_mb":4096}]' >> "$GITHUB_OUTPUT"
+            echo "matrix=[{\"runner\":\"${arm64_runner}\",\"electron_arch\":\"arm64\",\"node_heap_mb\":4096}]" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create or update draft GitHub release
@@ -297,6 +309,17 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ needs.prepare.outputs.resolved_sha }}
+
+      - name: Select Xcode 26 if installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode_26="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' | sort -V | tail -n 1 || true)"
+          if [[ -n "$xcode_26" ]]; then
+            echo "Selecting Xcode 26: ${xcode_26}"
+            sudo xcode-select -s "${xcode_26}/Contents/Developer"
+          fi
+          xcodebuild -version
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -762,12 +785,12 @@ jobs:
             --repo "${{ github.repository }}"
 
   build-ios:
-    needs: [prepare]
-    if: needs.prepare.outputs.should_build_ios == 'true'
+    needs: [prepare, publish-release]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.prepare.outputs.should_build_ios == 'true' && (needs.prepare.outputs.should_build_desktop != 'true' || needs.publish-release.result == 'success' || needs.publish-release.result == 'skipped') }}
     permissions:
       contents: read
       packages: read
-    runs-on: macos-latest
+    runs-on: ${{ needs.prepare.outputs.macos_arm64_runner }}
     timeout-minutes: 60
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
@@ -778,6 +801,17 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ needs.prepare.outputs.resolved_sha }}
+
+      - name: Select Xcode 26 if installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode_26="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' | sort -V | tail -n 1 || true)"
+          if [[ -n "$xcode_26" ]]; then
+            echo "Selecting Xcode 26: ${xcode_26}"
+            sudo xcode-select -s "${xcode_26}/Contents/Developer"
+          fi
+          xcodebuild -version
 
       - name: Setup Node
         uses: actions/setup-node@v4
