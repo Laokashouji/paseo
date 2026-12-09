@@ -2,6 +2,15 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.20.505 - 2026-12-09
+
+- **工作空间任务协同与跨对话增量同步**：内置工作空间任务协同插件，在输入框胶囊内筛选、推进、查看详情与配置任务；对话内可将多项待办作为交互清单供勾选入列，支持默认在原对话推进、一键 Fork 新对话处理或转交给其他活跃对话，并在任务变动时向同工作空间对话静默增量同步上下文。
+- **内置插件热重载与通用每轮注入扩展**：插件服务端新增 `agent.prompt.before` 每轮提示词注入 Hook，同时支持通过 `paseo plugin reload` 直接热重载内置插件，无需重启 daemon。
+
+### 改进
+
+- 默认信任内置任务协同插件，不再弹出运行确认窗口
+
 ## 0.20.504 - 2026-12-08
 
 - **Antigravity Swarm 看板与 Artifact 审阅面板**：在 Antigravity 对话中查看 Swarm 实时消息板、成员状态与日志，并在对话流或侧栏面板中直接审阅并批准 Artifact。

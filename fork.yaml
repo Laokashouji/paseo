@@ -159,9 +159,9 @@ def:
         - "packages/app/src/screens/settings/appearance/appearance-section.tsx"
         - "packages/app/src/i18n/resources/desktop-zoom-locales.ts"
 
-    - title: "12. 通用每轮提示词注入 Hook 与任务协同内置插件（workspace-hub）"
+    - title: "12. 通用每轮提示词注入 Hook、内置插件热重载与任务协同插件（workspace-hub）"
       description: |
-        在插件服务端新增通用的 `agent.prompt.before` 等待式 Hook（支持每轮/插话前置或后置注入隐藏/可见文本、3 秒短超时、fail-open 不阻断发消息），并基于该扩展点内置 Linear 风格极简任务板与跨对话增量同步插件 `plugins/workspace-hub/`。
+        在插件服务端新增通用的 `agent.prompt.before` 等待式 Hook（支持每轮/插话前置或后置注入隐藏/可见文本、3 秒短超时、fail-open 不阻断发消息）与内置插件 `reloadPlugin` 热重载能力，并内置跨对话增量同步与待办协同插件 `plugins/workspace-hub/`（默认信任）。
       globs:
         - "plugins/workspace-hub/**"
         - "packages/server/src/server/agent/prompt-before-hook*"
