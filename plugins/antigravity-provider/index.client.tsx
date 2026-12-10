@@ -48,30 +48,6 @@ export default function contribute(client: PluginClientContext) {
       defaultLine: 2,
       Component: ArtifactsStatusItem,
     }),
-    client.addSlashCommand({
-      name: "swarm-board",
-      description: "打开 Antigravity Swarm 实时消息板与花名册",
-      argumentHint: "",
-      context: "agent",
-      onSubmit({ agent, workspaceLayout }) {
-        workspaceLayout.open({
-          panelId: SWARM_PANEL_ID,
-          params: { agentId: agent.id },
-        });
-      },
-    }),
-    client.addSlashCommand({
-      name: "artifacts",
-      description: "打开 Antigravity Artifacts 审阅与批准面板",
-      argumentHint: "",
-      context: "agent",
-      onSubmit({ agent, workspaceLayout }) {
-        workspaceLayout.open({
-          panelId: ARTIFACTS_PANEL_ID,
-          params: { agentId: agent.id },
-        });
-      },
-    }),
     client.addTimelineTransformer({
       id: "antigravity-artifact-card",
       query: { itemType: "tool_call" },

@@ -145,7 +145,7 @@ describe("session-archive builtin client bundle", () => {
 });
 
 describe("antigravity-provider builtin client bundle", () => {
-  it("is trusted by default and registers Swarm/Artifacts panels, status items, slash commands, and timeline card", async () => {
+  it("is trusted by default and registers Swarm/Artifacts panels, status items, and timeline card without extra slash commands", async () => {
     expect(DEFAULT_TRUSTED_PLUGIN_IDS.has("antigravity-provider")).toBe(true);
 
     const pluginDir = path.join(repoRoot, "plugins", "antigravity-provider");
@@ -168,10 +168,7 @@ describe("antigravity-provider builtin client bundle", () => {
       "antigravity-swarm",
       "antigravity-artifacts",
     ]);
-    expect(evaluated.clientSlashCommands.map((command) => command.name)).toEqual([
-      "swarm-board",
-      "artifacts",
-    ]);
+    expect(evaluated.clientSlashCommands).toEqual([]);
     expect(evaluated.timelineTransformers.map((item) => item.id)).toEqual([
       "antigravity-artifact-card",
     ]);
@@ -180,6 +177,5 @@ describe("antigravity-provider builtin client bundle", () => {
     await evaluated.cleanup();
     expect(evaluated.workspacePanels).toEqual([]);
     expect(evaluated.composerStatusItems).toEqual([]);
-    expect(evaluated.clientSlashCommands).toEqual([]);
   });
 });
