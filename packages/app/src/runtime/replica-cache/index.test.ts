@@ -1634,6 +1634,41 @@ it("retains a workspace's heartbeat count across reload and invalidates rows wri
   });
 });
 
+it("retains a workspace's attention count across reload and invalidates rows written without it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const masked = normalizeWorkspaceDescriptor({
+    ...workspacePayload(),
+    status: "running",
+    attentionCount: 2,
+  });
+  baseline.workspaces.set(masked.id, masked);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.workspaces.get(masked.id)?.attentionCount).toBe(2);
+
+  const key = `${SERVER_ID}:workspace:${masked.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  delete legacyPayload.attentionCount;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.workspaces.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    agents: checkpoint.agents,
+    projects: checkpoint.projects,
+  });
+});
+
 it("restores agent metadata for plugins when the directory cache reopens", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);

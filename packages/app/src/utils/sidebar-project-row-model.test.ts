@@ -34,6 +34,7 @@ function workspace(overrides: Partial<SidebarWorkspaceEntry> = {}): SidebarWorks
     statusEnteredAt: null,
     waitingOn: 0,
     heartbeatCount: 0,
+    attentionCount: 0,
     createdAt: null,
     lastUserMessageAt: null,
     ...overrides,

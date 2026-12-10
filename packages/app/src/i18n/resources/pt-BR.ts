@@ -1359,6 +1359,7 @@ export const ptBR: TranslationResources = {
     statusGroupAccessibility: "Grupo {{label}}",
     heartbeatCount_one: "{{count}} batimento",
     heartbeatCount_other: "{{count}} batimentos",
+    readyToReviewCount: "{{count}} pronto(s) para revisar",
     statusBucket: {
       needsInput: "Precisa de resposta",
       failed: "Com falha",

@@ -29,6 +29,8 @@ export interface BootstrapUpdateSnapshot {
   waitingOn?: number;
   /** The workspace's active heartbeats; absent means none. */
   heartbeatCount?: number;
+  /** Finished unread conversations/terminals in this workspace; absent means none. */
+  attentionCount?: number;
 }
 
 export interface BootstrapUpdateCheckInput {
@@ -54,6 +56,10 @@ export function shouldEmitPendingBootstrapUpdate(input: BootstrapUpdateCheckInpu
   }
 
   if ((snapshot.heartbeatCount ?? 0) !== (update.heartbeatCount ?? 0)) {
+    return true;
+  }
+
+  if ((snapshot.attentionCount ?? 0) !== (update.attentionCount ?? 0)) {
     return true;
   }
 

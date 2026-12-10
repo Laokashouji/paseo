@@ -1344,6 +1344,7 @@ export const en = {
     statusGroupAccessibility: "{{label}} group",
     heartbeatCount_one: "{{count}} heartbeat",
     heartbeatCount_other: "{{count}} heartbeats",
+    readyToReviewCount: "{{count}} ready to review",
     statusBucket: {
       needsInput: "Needs input",
       failed: "Failed",

@@ -6860,6 +6860,7 @@ test("listWorkspaceDescriptorsSnapshot keeps git workspaces on the baseline desc
       lastUserMessageAt: null,
       waitingOn: 0,
       heartbeatCount: 0,
+      attentionCount: 0,
     },
   ]);
 });

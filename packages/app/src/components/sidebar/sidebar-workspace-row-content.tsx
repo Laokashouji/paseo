@@ -29,6 +29,7 @@ import {
 } from "@/components/sidebar/workspace-trailing";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import { WorkspaceAttentionCount } from "@/components/sidebar/workspace-attention-count";
 import { WorkspaceHeartbeatCount } from "@/components/sidebar/workspace-heartbeat-count";
 import { WorkspaceWaitingCount } from "@/components/sidebar/workspace-waiting-count";
 import { densityIconBox } from "@/styles/density";
@@ -135,6 +136,7 @@ export type SidebarWorkspaceRowSubject = Pick<
   | "labels"
   | "waitingOn"
   | "heartbeatCount"
+  | "attentionCount"
   | "prHint"
 >;
 
@@ -247,6 +249,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
             )}
             <WorkspaceTitleTrailing
               workspaceKey={workspace.workspaceKey}
+              statusBucket={workspace.statusBucket}
+              attentionCount={workspace.attentionCount}
               waitingOn={workspace.waitingOn}
               heartbeatCount={workspace.heartbeatCount}
             >
@@ -311,23 +315,36 @@ function useRowTextStyles({
 }
 
 /**
- * The right end of the title line: the waiting count, the heartbeat count, then the slot for the
- * time or diff.
+ * The right end of the title line: masked finished-conversation count, waiting count, heartbeat
+ * count, then the slot for the time or diff.
  */
 function WorkspaceTitleTrailing({
   workspaceKey,
+  statusBucket,
+  attentionCount,
   waitingOn,
   heartbeatCount,
   children,
 }: {
   workspaceKey: string;
+  statusBucket: SidebarWorkspaceEntry["statusBucket"];
+  attentionCount: number;
   waitingOn: number;
   heartbeatCount: number;
   children?: ReactNode;
 }) {
   const { waitingCount: showWaitingCount, heartbeats: showHeartbeats } = useSidebarRowItems();
+  const showMaskedAttentionCount = statusBucket !== "attention" && attentionCount > 0;
   return (
     <View style={styles.workspaceTitleTrailing}>
+      {showMaskedAttentionCount ? (
+        <View style={styles.titleLineBadge}>
+          <WorkspaceAttentionCount
+            count={attentionCount}
+            testID={`sidebar-workspace-attention-count-${workspaceKey}`}
+          />
+        </View>
+      ) : null}
       {showWaitingCount && waitingOn > 0 ? (
         <View style={styles.titleLineBadge}>
           <WorkspaceWaitingCount

@@ -275,6 +275,10 @@ class WorkspaceStatus {
     return (await this.workspaceDescriptor()).heartbeatCount;
   }
 
+  async attentionCount(): Promise<number | undefined> {
+    return (await this.workspaceDescriptor()).attentionCount;
+  }
+
   async workspaceDescriptor(): Promise<WorkspaceDescriptorPayload> {
     const entries = await this.directory.listFetchEntries({
       type: "fetch_workspaces_request",
@@ -438,6 +442,52 @@ describe("WorkspaceDirectory", () => {
       archivedAt: "2026-03-01T12:00:00.000Z",
     });
     await expect(workspace.heartbeatCount()).resolves.toBe(0);
+  });
+
+  test("attentionCount counts finished unread root agents even while another agent is running", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({
+      id: "parent-agent",
+      status: "running",
+    });
+    workspace.hasRootAgent({
+      id: "finished-1",
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+    });
+    workspace.hasRootAgent({
+      id: "finished-2",
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+    });
+    // Same-workspace delegated child and unread error do not count as finished attention.
+    workspace.hasDelegatedAgent({
+      id: "helper",
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+    });
+    workspace.hasRootAgent({
+      id: "errored",
+      status: "error",
+      requiresAttention: true,
+      attentionReason: "error",
+    });
+    await expect(workspace.workspaceStatus()).resolves.toBe("failed");
+    await expect(workspace.attentionCount()).resolves.toBe(2);
+  });
+
+  test("attentionCount counts finished terminals alongside running agents", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({
+      id: "runner",
+      status: "running",
+    });
+    workspace.hasFinishedTerminal(1_000);
+    await expect(workspace.workspaceStatus()).resolves.toBe("running");
+    await expect(workspace.attentionCount()).resolves.toBe(1);
   });
 
   test("a workspace with nothing to wait on has waitingOn 0", async () => {

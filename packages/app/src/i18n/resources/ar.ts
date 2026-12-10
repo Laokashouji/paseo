@@ -1337,6 +1337,7 @@ export const ar: TranslationResources = {
     heartbeatCount_few: "النبضات الدورية: {{count}}",
     heartbeatCount_many: "النبضات الدورية: {{count}}",
     heartbeatCount_other: "النبضات الدورية: {{count}}",
+    readyToReviewCount: "جاهز للمراجعة: {{count}}",
     statusBucket: {
       needsInput: "تحتاج إدخالاً",
       failed: "فشل",

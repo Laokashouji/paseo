@@ -5128,6 +5128,12 @@ export const WorkspaceDescriptorPayloadSchema = z
      * `waitingOn`. Absent from older daemons.
      */
     heartbeatCount: z.number().int().nonnegative().optional(),
+    /**
+     * Count of non-background root agents and terminals in this workspace currently in the
+     * `attention` (finished, unread) state. Surfaces finished conversations while a higher-priority
+     * state such as `running` masks `status`. Absent from older daemons.
+     */
+    attentionCount: z.number().int().nonnegative().optional(),
     // Best-effort workspace status entry timestamp. Old daemons omit the
     // field; old clients treat missing and null equivalently. The transform
     // coerces a missing field to `null` so downstream code never has to

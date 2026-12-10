@@ -575,6 +575,7 @@ export class WorkspaceDirectory {
         (total, agent) => total + (agent.backgroundWork?.heartbeatCount ?? 0),
         0,
       );
+      descriptor.attentionCount = aggregation.statusHolders.get(workspaceId)?.attentionCount ?? 0;
     }
 
     return descriptorsByWorkspaceId;
@@ -584,7 +585,7 @@ export class WorkspaceDirectory {
     records: PersistedWorkspaceRecord[];
     activeWorkspaceIds: ReadonlySet<string>;
   }): Promise<{
-    statusHolders: Map<string, { status: WorkspaceStateBucket }>;
+    statusHolders: Map<string, { status: WorkspaceStateBucket; attentionCount: number }>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
     contributingAgentsByWorkspaceId: Map<string, AgentSnapshotPayload[]>;
   }> {
@@ -602,8 +603,11 @@ export class WorkspaceDirectory {
         !agent.background &&
         this.deps.isProviderVisibleToClient(agent.provider),
     );
-    const statusHolders = new Map<string, { status: WorkspaceStateBucket }>(
-      input.records.map((workspace) => [workspace.workspaceId, { status: "done" }]),
+    const statusHolders = new Map<string, { status: WorkspaceStateBucket; attentionCount: number }>(
+      input.records.map((workspace) => [
+        workspace.workspaceId,
+        { status: "done", attentionCount: 0 },
+      ]),
     );
     this.applyAgentBucketContributions({
       activeAgents,
@@ -709,7 +713,7 @@ export class WorkspaceDirectory {
   // running (a turn) or waiting (background work) to the nearest ancestor in that workspace.
   private applyAgentBucketContributions(params: {
     activeAgents: AgentSnapshotPayload[];
-    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>;
+    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket; attentionCount: number }>;
   }): void {
     const { activeAgents, descriptorsByWorkspaceId } = params;
     const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
@@ -742,6 +746,9 @@ export class WorkspaceDirectory {
       if (!existing) {
         continue;
       }
+      if (bucket === "attention") {
+        existing.attentionCount += 1;
+      }
       if (
         getWorkspaceStateBucketPriority(bucket) < getWorkspaceStateBucketPriority(existing.status)
       ) {
@@ -760,7 +767,7 @@ export class WorkspaceDirectory {
       workspaceId?: string;
       activity: TerminalActivity | null;
     }>,
-    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>,
+    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket; attentionCount: number }>,
   ): Map<string, WorkspaceBucketTimestampEntry[]> {
     const activityEntriesByWorkspaceId = new Map<string, WorkspaceBucketTimestampEntry[]>();
     for (const { workspaceId, activity } of terminalContributions) {
@@ -772,6 +779,9 @@ export class WorkspaceDirectory {
       const existing = descriptorsByWorkspaceId.get(workspaceId);
       if (!existing) {
         continue;
+      }
+      if (bucket === "attention") {
+        existing.attentionCount += 1;
       }
       if (
         getWorkspaceStateBucketPriority(bucket) < getWorkspaceStateBucketPriority(existing.status)

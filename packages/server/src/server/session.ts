@@ -7231,6 +7231,7 @@ export class Session {
                 activityAtMs: snapshot.activityAtMs,
                 waitingOn: snapshot.waitingOn,
                 heartbeatCount: snapshot.heartbeatCount,
+                attentionCount: snapshot.attentionCount,
               }
             : null,
           update: {
@@ -7239,6 +7240,7 @@ export class Session {
             activityAtMs: Number.isNaN(updateActivityAtMs) ? null : updateActivityAtMs,
             waitingOn: payload.workspace.waitingOn,
             heartbeatCount: payload.workspace.heartbeatCount,
+            attentionCount: payload.workspace.attentionCount,
           },
         });
         if (!shouldEmit) {
@@ -8283,6 +8285,7 @@ export class Session {
         activityAtMs: Number.isNaN(parsedActivity) ? null : parsedActivity,
         waitingOn: entry.waitingOn,
         heartbeatCount: entry.heartbeatCount,
+        attentionCount: entry.attentionCount,
       });
     }
     return { snapshotByWorkspaceId };

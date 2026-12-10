@@ -81,6 +81,7 @@ function toRowSubject(
     labels: NO_LABELS,
     waitingOn: 0,
     heartbeatCount: 0,
+    attentionCount: 0,
     prHint: null,
   };
 }

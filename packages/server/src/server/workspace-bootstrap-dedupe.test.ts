@@ -11,6 +11,26 @@ const SNAPSHOT_DONE_10_30: BootstrapUpdateSnapshot = {
 };
 
 describe("shouldEmitPendingBootstrapUpdate", () => {
+  test("emits when only the attention count changed (a conversation finished while another stays running)", () => {
+    const running = {
+      status: "running",
+      statusEnteredAt: "2026-05-12T10:30:00.000Z",
+      activityAtMs: Date.parse("2026-05-12T10:00:00.000Z"),
+    };
+    expect(
+      shouldEmitPendingBootstrapUpdate({
+        snapshot: { ...running, attentionCount: 0 },
+        update: { ...running, attentionCount: 1 },
+      }),
+    ).toBe(true);
+    expect(
+      shouldEmitPendingBootstrapUpdate({
+        snapshot: { ...running, attentionCount: 1 },
+        update: { ...running, attentionCount: 1 },
+      }),
+    ).toBe(false);
+  });
+
   test("emits when only the heartbeat count changed (a heartbeat paused during the fetch)", () => {
     expect(
       shouldEmitPendingBootstrapUpdate({

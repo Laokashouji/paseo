@@ -375,6 +375,9 @@ const StoredWorkspaceSchema = z.strictObject({
   // Required for the same reason as waitingOn: a row cached without it would restore with no
   // heartbeats under a current cursor.
   heartbeatCount: z.number().int().nonnegative().nullable(),
+  // Required for the same reason as waitingOn: a row cached without it would lose masked
+  // finished-conversation counts under a current cursor.
+  attentionCount: z.number().int().nonnegative().nullable(),
   activityAt: z.null(),
   archivingAt: z.string().nullable(),
   diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
@@ -861,6 +864,7 @@ function restoreWorkspace(stored: StoredWorkspace): WorkspaceDescriptor {
     createdAt: stored.createdAt ?? undefined,
     waitingOn: stored.waitingOn ?? undefined,
     heartbeatCount: stored.heartbeatCount ?? undefined,
+    attentionCount: stored.attentionCount ?? undefined,
   });
 }
 
@@ -889,6 +893,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
     waitingOn: workspace.waitingOn ?? null,
     heartbeatCount: workspace.heartbeatCount ?? null,
+    attentionCount: workspace.attentionCount ?? null,
     activityAt: null,
     archivingAt: workspace.archivingAt,
     diffStat: workspace.diffStat,

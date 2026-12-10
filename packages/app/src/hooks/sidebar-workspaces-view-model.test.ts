@@ -174,6 +174,7 @@ function workspace(input: {
   statusEnteredAt?: Date | null;
   waitingOn?: number;
   heartbeatCount?: number;
+  attentionCount?: number;
 }): WorkspaceDescriptor {
   return {
     createdAt: null,
@@ -190,6 +191,7 @@ function workspace(input: {
     statusEnteredAt: input.statusEnteredAt ?? null,
     ...(input.waitingOn !== undefined ? { waitingOn: input.waitingOn } : {}),
     ...(input.heartbeatCount !== undefined ? { heartbeatCount: input.heartbeatCount } : {}),
+    ...(input.attentionCount !== undefined ? { attentionCount: input.attentionCount } : {}),
     archivingAt: null,
     diffStat: null,
     scripts: [],
@@ -709,6 +711,49 @@ describe("shared sidebar workspace model", () => {
     expect(after.get("srv:one")).not.toBe(before.get("srv:one"));
     expect(after.get("srv:one")).toMatchObject({ statusBucket: "done", heartbeatCount: 2 });
     expect(after.get("srv:two")).toBe(before.get("srv:two"));
+  });
+
+  it("propagates attentionCount and defaults to 0 from older daemons", () => {
+    const model = buildSidebarWorkspacePlacementModel({
+      projects: [project({ projectKey: "project", workspaceKeys: ["srv:running", "srv:old"] })],
+    });
+    const entries = buildSidebarWorkspaceEntries({
+      placements: model.workspaces,
+      sessions: [
+        {
+          serverId: "srv",
+          workspaceAgentActivity: new Map(),
+          workspaces: new Map([
+            [
+              "running",
+              workspace({
+                id: "running",
+                name: "running",
+                projectId: "project",
+                projectDisplayName: "project",
+                status: "running",
+                attentionCount: 2,
+              }),
+            ],
+            [
+              "old",
+              workspace({
+                id: "old",
+                name: "old",
+                projectId: "project",
+                projectDisplayName: "project",
+              }),
+            ],
+          ]),
+        },
+      ],
+    });
+
+    expect(entries.get("srv:running")).toMatchObject({
+      statusBucket: "running",
+      attentionCount: 2,
+    });
+    expect(entries.get("srv:old")).toMatchObject({ attentionCount: 0 });
   });
 
   it("keeps the collection when a running agent's update leaves its workspace running", () => {

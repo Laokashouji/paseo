@@ -1369,6 +1369,7 @@ export const es: TranslationResources = {
     statusGroupAccessibility: "Grupo {{label}}",
     heartbeatCount_one: "{{count}} latido",
     heartbeatCount_other: "{{count}} latidos",
+    readyToReviewCount: "{{count}} listo(s) para revisar",
     statusBucket: {
       needsInput: "Necesita datos",
       failed: "Con error",
