@@ -31,7 +31,7 @@ def:
 
     - title: "2. /branch 原生无损分叉与 /btw 旁路提问"
       description: |
-        覆盖 Claude / Codex / OpenCode / Pi / OMP 的原生会话分叉、分支轨道切换 UI，以及不污染主会话上下文的 `/btw` 旁路提问与引用胶囊。
+        覆盖 Claude / Codex / OpenCode / Pi / OMP / Antigravity 的原生会话分叉（含冷重启或闲置关闭后未唤醒历史对话的能力保留）、分支轨道切换 UI，以及不污染主会话上下文的 `/btw` 旁路提问与引用胶囊。
       globs:
         - "packages/app/src/branches/**"
         - "packages/app/e2e/browser/provider-switching.spec.ts"
@@ -189,12 +189,17 @@ def:
         - "packages/server/src/server/agent/agent-storage.ts"
         - "packages/server/src/server/agent/agent-storage.test.ts"
         - "packages/server/src/server/agent/create-agent/create.ts"
+        - "packages/server/src/server/agent/finish-subscriptions/internal/observation.ts"
+        - "packages/server/src/server/agent/provider-catalog-cache.ts"
         - "packages/server/src/server/agent/provider-registry.ts"
+        - "packages/server/src/server/agent/provider-snapshot-manager.ts"
+        - "packages/server/src/server/agent/respectful-acp-probing.test.ts"
         - "packages/server/src/server/agent/tools/paseo-tools.ts"
         - "packages/server/src/server/authorization/operation-permissions.ts"
         - "packages/server/src/server/bootstrap.ts"
         - "packages/server/src/server/config*"
         - "packages/server/src/server/daemon-config-store*"
+        - "packages/server/src/server/hub/daemon-executions.ts"
         - "packages/server/src/server/persisted-config.ts"
         - "packages/server/src/server/session.ts"
         - "packages/server/src/server/websocket-server.ts"

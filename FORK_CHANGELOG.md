@@ -2,6 +2,12 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.20.508 - 2026-12-10
+
+### 修复
+
+- 修复服务重启或闲置关闭后，未唤醒历史对话丢失原生分叉与旁路提问能力标记导致误降级为摘要草稿的问题（覆盖内置 Provider 与 Antigravity 等按需探测的插件 Provider）。
+
 ## 0.20.507 - 2026-12-10
 
 - **宽表格自适应展开与列宽保护**：桌面端与 Web 端对话和 Markdown 预览中的多列宽表格会自动向两侧空白区域展开，并按内容保护表头、短标签列与文件链接的可读宽度，避免某列被挤压成窄竖条；超出可用宽度时自然横向滚动。
