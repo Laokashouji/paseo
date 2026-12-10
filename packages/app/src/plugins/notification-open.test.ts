@@ -102,6 +102,7 @@ function makeInstalledPlugin(input: {
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    chatFooterItems: [],
     notificationOpenHandlers: input.handlers ?? [],
   };
 }

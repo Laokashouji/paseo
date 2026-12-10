@@ -44,6 +44,8 @@ export type {
   PluginScreenContribution,
   PluginScreenTitle,
   PluginSidebarContribution,
+  PluginChatFooterItemProps,
+  PluginChatFooterItemContribution,
   PluginTimelineTransformerContribution,
   PluginTimelineItemProps,
   PluginTimelineRendererContribution,

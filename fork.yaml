@@ -140,6 +140,7 @@ def:
         - "packages/app/src/screens/settings/chat/statusline-section.tsx"
         - "packages/app/src/i18n/resources/composer-statusline-locales.ts"
         - "packages/server/src/server/workspace-git-service.ts"
+        - "packages/server/src/server/workspace-directory.ts"
         - "packages/server/src/utils/checkout-git.ts"
         - "packages/server/src/utils/checkout-git.test.ts"
 
@@ -166,6 +167,7 @@ def:
         - "plugins/workspace-hub/**"
         - "packages/server/src/server/agent/prompt-before-hook*"
         - "packages/server/src/server/plugins/lifecycle/**"
+        - "packages/server/src/server/plugins/lifecycle.e2e.test.ts"
         - "packages/server/src/server/plugins/index.ts"
         - "packages/server/src/server/plugins/runtime.ts"
         - "packages/server/src/server/plugins/builtin/workspace-hub-packaging.test.ts"

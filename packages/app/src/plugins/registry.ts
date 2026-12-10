@@ -244,6 +244,7 @@ export class PluginRegistry {
         clientSlashCommands: [],
         attachmentSources: [],
         themes: [],
+        chatFooterItems: [],
         timelineTransformers: [],
         timelineRenderers: [],
         notificationOpenHandlers: [],

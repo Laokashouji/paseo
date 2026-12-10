@@ -79,7 +79,7 @@ function makeLegacyPluginItem(id: string, title: string, icon: string): SidebarN
 function makeTwelveNavItems(): SidebarNavItem<"header">[] {
   return [
     { kind: "builtin", key: "new-workspace", id: "new-workspace", visible: true },
-    { kind: "builtin", key: "history", id: "history", visible: true },
+    makeLegacyPluginItem("notes", "笔记", "FileText"),
     { kind: "builtin", key: "search", id: "search", visible: true },
     { kind: "builtin", key: "schedules", id: "schedules", visible: true },
     makeLegacyPluginItem("feishu", "飞书", "MessageSquare"),
@@ -276,7 +276,8 @@ describe("SidebarNavRows overflow menu and resize handle", () => {
       expect(queryTestId("plugin-sidebar-demo-feishu")).not.toBeNull();
       expect(queryTestId("plugin-sidebar-demo-mew")).toBeNull();
       const trigger = requireTestId("sidebar-nav-overflow-trigger");
-      expect(trigger.textContent).toContain("更多");
+      expect(trigger.nextElementSibling?.textContent).toBe("更多");
+      expect(trigger.getAttribute("aria-label")).toBe("更多导航项（7 项）");
       expect(trigger.parentElement?.textContent).toContain("7");
     });
 
