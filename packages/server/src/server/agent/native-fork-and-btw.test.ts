@@ -412,4 +412,93 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
       "Provider 'codex' does not support native /btw side questions",
     );
   });
+
+  it("preserves supportsNativeFork and supportsSideQuestion on closed stored agent state updates", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "paseo-stored-caps-"));
+    tempDirs.push(dir);
+    const registry = new AgentStorage(path.join(dir, "agents"), createTestLogger());
+    await registry.initialize();
+
+    const caps: AgentCapabilityFlags = {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: true,
+      supportsNativeFork: true,
+      supportsSideQuestion: true,
+    };
+
+    const client: AgentClient = {
+      provider: "claude",
+      capabilities: caps,
+      async createSession(config) {
+        return createFakeSession({ id: "claude-stored-1", config, capabilities: caps });
+      },
+      async resumeSession(handle, overrides) {
+        return createFakeSession({
+          id: handle.sessionId,
+          config: { provider: "claude", cwd: overrides?.cwd ?? dir },
+          capabilities: caps,
+        });
+      },
+      async fetchCatalog() {
+        return { models: [], modes: [] };
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: { claude: client },
+      registry,
+    });
+
+    const created = await manager.createAgent({ provider: "claude", cwd: dir }, undefined, {
+      workspaceId: "ws-1",
+    });
+    await manager.closeAgent(created.id);
+
+    const saved = await registry.get(created.id);
+    expect(saved?.lastCapabilities).toEqual({
+      supportsNativeFork: true,
+      supportsSideQuestion: true,
+    });
+    expect(manager.resolveStoredProviderCapabilities("claude", undefined)).toMatchObject({
+      supportsNativeFork: true,
+      supportsSideQuestion: true,
+    });
+
+    const dispatched: Array<{ lifecycle: string; capabilities: AgentCapabilityFlags }> = [];
+    const unsubscribe = manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") {
+          dispatched.push({
+            lifecycle: event.agent.lifecycle,
+            capabilities: event.agent.capabilities,
+          });
+        }
+      },
+      { agentId: created.id, replayState: false },
+    );
+    try {
+      await manager.markAgentUnread(created.id);
+      expect(dispatched.at(-1)).toMatchObject({
+        lifecycle: "closed",
+        capabilities: {
+          supportsNativeFork: true,
+          supportsSideQuestion: true,
+        },
+      });
+
+      await manager.archiveAgent(created.id);
+      expect(dispatched.at(-1)?.capabilities.supportsNativeFork).toBe(true);
+      expect(dispatched.at(-1)?.capabilities.supportsSideQuestion).toBeUndefined();
+    } finally {
+      unsubscribe();
+    }
+  });
 });

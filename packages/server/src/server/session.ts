@@ -2667,6 +2667,7 @@ export class Session {
       (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
       this.agentManager.getAgentBackgroundWorkSummary(record.id),
       this.agentManager.getAgentWaitingOn(record.id),
+      (provider, own) => this.agentManager.resolveStoredProviderCapabilities?.(provider, own),
     );
   }
 

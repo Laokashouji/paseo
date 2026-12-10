@@ -502,6 +502,7 @@ function bindClientDirectMethods(inner: AgentClient) {
     requireLaunchWrap: inner.requireLaunchWrap?.bind(inner),
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     getCatalogBinaryFingerprint: inner.getCatalogBinaryFingerprint?.bind(inner),
+    hydrateCachedCapabilities: inner.hydrateCachedCapabilities?.bind(inner),
     checkAvailability: inner.checkAvailability?.bind(inner),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
   };
@@ -599,6 +600,9 @@ function wrapClientProvider(
     effectiveOptions: (own) => withDefaults(own) ?? {},
     resolveCapabilities: inner.resolveCapabilities
       ? (own) => inner.resolveCapabilities!(withDefaults(own))
+      : undefined,
+    resolveStoredCapabilities: inner.resolveStoredCapabilities
+      ? (own) => inner.resolveStoredCapabilities!(withDefaults(own))
       : undefined,
     listControls: listControls
       ? async (config) =>

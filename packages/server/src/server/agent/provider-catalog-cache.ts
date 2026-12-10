@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import {
   AGENT_MODE_PERMISSION_TIERS,
+  type AgentCapabilityFlags,
   type AgentMode,
   type AgentModelDefinition,
 } from "./agent-sdk-types.js";
@@ -52,10 +53,18 @@ const AgentModeSchema = z
   })
   .passthrough();
 
+const PersistedCapabilitiesSchema = z
+  .object({
+    supportsNativeFork: z.boolean().optional(),
+    supportsSideQuestion: z.boolean().optional(),
+  })
+  .strip();
+
 const PersistedEntrySchema = z
   .object({
     fetchedAt: z.string(),
     binaryFingerprint: z.string().optional(),
+    capabilities: PersistedCapabilitiesSchema.optional(),
     catalog: z
       .object({
         models: z.array(AgentModelDefinitionSchema),
@@ -76,6 +85,7 @@ const PersistedProviderCatalogCacheSchema = z
 export interface PersistedProviderCatalogEntry {
   fetchedAt: string;
   binaryFingerprint?: string;
+  capabilities?: Pick<AgentCapabilityFlags, "supportsNativeFork" | "supportsSideQuestion">;
   catalog: {
     models: AgentModelDefinition[];
     modes: AgentMode[];

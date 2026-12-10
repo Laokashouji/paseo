@@ -80,7 +80,7 @@ import {
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
-import { toStoredAgentRecord } from "./agent-projections.js";
+import { resolveStoredAgentCapabilities, toStoredAgentRecord } from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -196,17 +196,6 @@ const FORCE_INTERRUPT_MIN_ELAPSED_MS = 2_000;
 const FORCE_INTERRUPT_RESCUE_TIMEOUT_MS = 10_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
-const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
-  supportsStreaming: false,
-  supportsSessionPersistence: true,
-  supportsDynamicModes: false,
-  supportsMcpServers: false,
-  supportsReasoningStream: false,
-  supportsToolInvocations: true,
-  supportsRewindConversation: false,
-  supportsRewindFiles: false,
-  supportsRewindBoth: false,
-};
 
 export type AgentSummaryTimelineReadResult =
   | { status: "ready"; items: AgentTimelineItem[] }
@@ -4174,7 +4163,14 @@ export class AgentManager {
         ...(record.autoTitle ? { autoTitle: record.autoTitle } : {}),
         ...(record.idleRecap ? { idleRecap: record.idleRecap } : {}),
         session: null,
-        capabilities: STORED_AGENT_CAPABILITIES,
+        capabilities: resolveStoredAgentCapabilities({
+          record,
+          validProviders: this.getRegisteredProviderIds(),
+          providerCapabilities: this.resolveStoredProviderCapabilities(
+            record.provider,
+            record.config?.providerOptions ?? undefined,
+          ),
+        }),
         config: buildStoredAgentConfig(record),
         runtimeInfo: record.runtimeInfo,
         lifecycle: "closed",
@@ -4466,6 +4462,19 @@ export class AgentManager {
     const client = this.clients.get(provider);
     const converted = this.convertStoredOptions(provider, own);
     return client ? this.launchOptionsFor({ client, own: converted }) : (converted ?? {});
+  }
+
+  resolveStoredProviderCapabilities(
+    provider: AgentProvider,
+    own: ProviderOptions | undefined,
+  ): AgentCapabilityFlags | undefined {
+    const client = this.clients.get(provider);
+    if (!client) return undefined;
+    const effectiveOptions = this.effectiveOptionsFor(provider, own);
+    if (client.resolveStoredCapabilities) {
+      return client.resolveStoredCapabilities(effectiveOptions);
+    }
+    return client.resolveCapabilities?.(effectiveOptions) ?? client.capabilities;
   }
 
   private convertStoredOptions(

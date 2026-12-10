@@ -719,3 +719,161 @@ it("omits unknown background work and preserves known summary in list items", ()
     backgroundWork: { count: 2 },
   });
 });
+
+describe("stored agent wake-on-demand capabilities", () => {
+  it("persists lastCapabilities only when native fork or side question is supported", () => {
+    const basicRecord = toStoredAgentRecord(createManagedAgent());
+    expect(basicRecord).not.toHaveProperty("lastCapabilities");
+
+    const forkableRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "antigravity",
+        config: { provider: "antigravity" },
+        capabilities: {
+          ...createManagedAgent().capabilities,
+          supportsNativeFork: true,
+        },
+      }),
+    );
+    expect(forkableRecord.lastCapabilities).toEqual({ supportsNativeFork: true });
+
+    const claudeRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "claude",
+        config: { provider: "claude" },
+        capabilities: {
+          ...createManagedAgent().capabilities,
+          supportsNativeFork: true,
+          supportsSideQuestion: true,
+        },
+      }),
+    );
+    expect(claudeRecord.lastCapabilities).toEqual({
+      supportsNativeFork: true,
+      supportsSideQuestion: true,
+    });
+  });
+
+  it("exposes supportsNativeFork and supportsSideQuestion from provider capabilities even on legacy records", () => {
+    const legacyRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "claude",
+        config: { provider: "claude" },
+        persistence: { provider: "claude", sessionId: "claude-session-1" },
+      }),
+    );
+    expect(legacyRecord.lastCapabilities).toBeUndefined();
+
+    const payload = buildStoredAgentPayload(
+      legacyRecord,
+      ["claude"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      () => ({
+        ...createManagedAgent().capabilities,
+        supportsNativeFork: true,
+        supportsSideQuestion: true,
+      }),
+    );
+
+    expect(payload.capabilities.supportsNativeFork).toBe(true);
+    expect(payload.capabilities.supportsSideQuestion).toBe(true);
+  });
+
+  it("falls back to persisted lastCapabilities when a lazy provider has not connected yet, and lets live capabilities override stale records", () => {
+    const storedRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "antigravity",
+        config: { provider: "antigravity" },
+        persistence: { provider: "antigravity", sessionId: "agy-session-1" },
+        capabilities: {
+          ...createManagedAgent().capabilities,
+          supportsNativeFork: true,
+        },
+      }),
+    );
+
+    // Unconnected lazy provider returns undefined -> fall back to persisted lastCapabilities.
+    const coldPayload = buildStoredAgentPayload(
+      storedRecord,
+      ["antigravity"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      () => undefined,
+    );
+    expect(coldPayload.capabilities.supportsNativeFork).toBe(true);
+    expect(coldPayload.capabilities.supportsSideQuestion).toBeUndefined();
+
+    // Connected provider reporting supportsNativeFork: false overrides stale record.
+    const downgradedPayload = buildStoredAgentPayload(
+      storedRecord,
+      ["antigravity"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      () => ({
+        ...createManagedAgent().capabilities,
+        supportsNativeFork: false,
+      }),
+    );
+    expect(downgradedPayload.capabilities.supportsNativeFork).toBeUndefined();
+  });
+
+  it("gates stored wake-on-demand capabilities on provider availability, persistence handle, and archive state", () => {
+    const baseRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "claude",
+        config: { provider: "claude" },
+        persistence: { provider: "claude", sessionId: "claude-session-2" },
+        capabilities: {
+          ...createManagedAgent().capabilities,
+          supportsNativeFork: true,
+          supportsSideQuestion: true,
+        },
+      }),
+    );
+    const fullCaps = () => ({
+      ...createManagedAgent().capabilities,
+      supportsNativeFork: true,
+      supportsSideQuestion: true,
+    });
+
+    // Missing persistence -> neither capability exposed.
+    const noPersistence = buildStoredAgentPayload(
+      { ...baseRecord, persistence: null },
+      ["claude"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      fullCaps,
+    );
+    expect(noPersistence.capabilities.supportsNativeFork).toBeUndefined();
+    expect(noPersistence.capabilities.supportsSideQuestion).toBeUndefined();
+
+    // Unavailable provider -> neither capability exposed.
+    const unavailable = buildStoredAgentPayload(
+      baseRecord,
+      ["codex"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      fullCaps,
+    );
+    expect(unavailable.capabilities.supportsNativeFork).toBeUndefined();
+    expect(unavailable.capabilities.supportsSideQuestion).toBeUndefined();
+
+    // Archived record -> native fork stays available, side question is suppressed.
+    const archived = buildStoredAgentPayload(
+      { ...baseRecord, archivedAt: "2026-12-10T00:00:00.000Z" },
+      ["claude"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      fullCaps,
+    );
+    expect(archived.capabilities.supportsNativeFork).toBe(true);
+    expect(archived.capabilities.supportsSideQuestion).toBeUndefined();
+  });
+});

@@ -23,6 +23,7 @@ import {
   type AgentProvider,
   type AgentSessionConfig,
   type FetchCatalogOptions,
+  type ProviderCatalog as AgentProviderCatalog,
   type ProviderSnapshotEntry,
   type ProviderUsageEnvironment,
 } from "./agent-sdk-types.js";
@@ -1607,6 +1608,9 @@ export class ProviderSnapshotManager {
       }
       if (outcome.kind === "hydrated") {
         const { persisted } = outcome;
+        if (persisted.capabilities) {
+          client.hydrateCachedCapabilities?.(persisted.capabilities);
+        }
         const hydratedCatalog = applyCatalogConfig(persisted.catalog);
         setEntry(
           {
@@ -1651,22 +1655,14 @@ export class ProviderSnapshotManager {
         },
         { incomplete: configuredCatalog.incomplete === true },
       );
-      if (
-        this.catalogCache &&
-        discovered &&
-        rawCatalog.incomplete !== true &&
-        refreshMode === "on_demand"
-      ) {
-        this.catalogCache.set(provider, persistedCacheKey, {
+      if (discovered && rawCatalog.incomplete !== true && refreshMode === "on_demand") {
+        this.persistOnDemandCatalog({
+          provider,
+          persistedCacheKey,
           fetchedAt,
-          ...(binaryFingerprint ? { binaryFingerprint } : {}),
-          catalog: {
-            models: normalizeAgentModelCatalog(rawCatalog.models),
-            modes: rawCatalog.modes,
-            ...(rawCatalog.defaultModeId !== undefined
-              ? { defaultModeId: rawCatalog.defaultModeId }
-              : {}),
-          },
+          binaryFingerprint,
+          client,
+          rawCatalog,
         });
       }
     } catch (error) {
@@ -1681,6 +1677,40 @@ export class ProviderSnapshotManager {
         );
       }
     }
+  }
+
+  private persistOnDemandCatalog(input: {
+    provider: AgentProvider;
+    persistedCacheKey: string;
+    fetchedAt: string;
+    binaryFingerprint: string | undefined;
+    client: AgentClient;
+    rawCatalog: AgentProviderCatalog;
+  }): void {
+    if (!this.catalogCache) return;
+    const { provider, persistedCacheKey, fetchedAt, binaryFingerprint, client, rawCatalog } = input;
+    const resolvedCapabilities = client.resolveStoredCapabilities
+      ? client.resolveStoredCapabilities(undefined)
+      : client.capabilities;
+    this.catalogCache.set(provider, persistedCacheKey, {
+      fetchedAt,
+      ...(binaryFingerprint ? { binaryFingerprint } : {}),
+      ...(resolvedCapabilities
+        ? {
+            capabilities: {
+              supportsNativeFork: resolvedCapabilities.supportsNativeFork === true,
+              supportsSideQuestion: resolvedCapabilities.supportsSideQuestion === true,
+            },
+          }
+        : {}),
+      catalog: {
+        models: normalizeAgentModelCatalog(rawCatalog.models),
+        modes: rawCatalog.modes,
+        ...(rawCatalog.defaultModeId !== undefined
+          ? { defaultModeId: rawCatalog.defaultModeId }
+          : {}),
+      },
+    });
   }
 
   private publishTargets(cwds: Iterable<string>): void {

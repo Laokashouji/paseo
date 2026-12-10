@@ -7,6 +7,7 @@ import type {
 } from "../messages.js";
 import type {
   SerializableAgentConfig,
+  StoredAgentCapabilities,
   StoredAgentIdleRecap,
   StoredAgentRecord,
 } from "./agent-storage.js";
@@ -101,6 +102,20 @@ export function resolveEffectiveThinkingOptionId(options: {
   return normalizeThinkingOptionId(options.configuredThinkingOptionId);
 }
 
+function projectLastCapabilities(
+  capabilities: AgentCapabilityFlags | undefined,
+): Pick<StoredAgentRecord, "lastCapabilities"> {
+  if (!capabilities) return {};
+  const supportsNativeFork = capabilities.supportsNativeFork === true;
+  const supportsSideQuestion = capabilities.supportsSideQuestion === true;
+  if (!supportsNativeFork && !supportsSideQuestion) return {};
+  const projected: StoredAgentCapabilities = {
+    ...(supportsNativeFork ? { supportsNativeFork: true } : {}),
+    ...(supportsSideQuestion ? { supportsSideQuestion: true } : {}),
+  };
+  return { lastCapabilities: projected };
+}
+
 export function toStoredAgentRecord(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -129,6 +144,7 @@ export function toStoredAgentRecord(
     runtimeInfo,
     controls: normalizeControls(agent.controls),
     persistence,
+    ...projectLastCapabilities(agent.capabilities),
     ...projectLastUsage(agent.lastUsage),
     ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
@@ -320,25 +336,96 @@ function visibleStoredActivity(
   };
 }
 
+/** Provider capabilities known for a closed/stored agent without waking a subprocess. */
+export type ProviderCapabilitiesResolver = (
+  provider: AgentProvider,
+  own: ProviderOptions | undefined,
+) => AgentCapabilityFlags | undefined;
+
+export const STORED_AGENT_BASE_CAPABILITIES: AgentCapabilityFlags = {
+  supportsStreaming: false,
+  supportsSessionPersistence: true,
+  supportsDynamicModes: false,
+  supportsMcpServers: false,
+  supportsReasoningStream: false,
+  supportsToolInvocations: true,
+  supportsRewindConversation: false,
+  supportsRewindFiles: false,
+  supportsRewindBoth: false,
+};
+
+/**
+ * Computes capabilities for an unawakened stored agent.
+ * Only exposes wake-on-demand capabilities (`supportsNativeFork`, `supportsSideQuestion`) when
+ * the provider is available and a persisted session handle exists to resume from. Live or cached
+ * provider capabilities take precedence; `record.lastCapabilities` covers lazy plugin providers
+ * before their first connection.
+ */
+export function resolveStoredAgentCapabilities(input: {
+  record: StoredAgentRecord;
+  validProviders: Iterable<AgentProvider>;
+  providerCapabilities?: AgentCapabilityFlags;
+}): AgentCapabilityFlags {
+  const { record, validProviders, providerCapabilities } = input;
+  const persistence = buildStoredPersistenceHandle(record, validProviders);
+  if (!persistence) {
+    return { ...STORED_AGENT_BASE_CAPABILITIES };
+  }
+  const supportsNativeFork =
+    providerCapabilities !== undefined
+      ? providerCapabilities.supportsNativeFork === true
+      : record.lastCapabilities?.supportsNativeFork === true;
+  const supportsSideQuestion =
+    !record.archivedAt &&
+    (providerCapabilities !== undefined
+      ? providerCapabilities.supportsSideQuestion === true
+      : record.lastCapabilities?.supportsSideQuestion === true);
+
+  return {
+    ...STORED_AGENT_BASE_CAPABILITIES,
+    ...(supportsNativeFork ? { supportsNativeFork: true } : {}),
+    ...(supportsSideQuestion ? { supportsSideQuestion: true } : {}),
+  };
+}
+
+function projectStoredCapabilitiesForPayload(
+  record: StoredAgentRecord,
+  validProviders: Iterable<AgentProvider>,
+  capabilitiesFor?: ProviderCapabilitiesResolver,
+): AgentCapabilityFlags {
+  return resolveStoredAgentCapabilities({
+    record,
+    validProviders,
+    providerCapabilities: capabilitiesFor?.(
+      record.provider,
+      record.config?.providerOptions ?? undefined,
+    ),
+  });
+}
+
+function projectStoredModelFields(
+  record: StoredAgentRecord,
+  runtimeInfo: AgentRuntimeInfo | undefined,
+): Pick<AgentSnapshotPayload, "model" | "thinkingOptionId" | "effectiveThinkingOptionId"> {
+  const thinkingOptionId = record.config?.thinkingOptionId ?? null;
+  return {
+    model: record.config?.model ?? null,
+    thinkingOptionId,
+    effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
+      runtimeInfo,
+      configuredThinkingOptionId: thinkingOptionId,
+    }),
+  };
+}
+
 export function buildStoredAgentPayload(
   record: StoredAgentRecord,
   validProviders: Iterable<AgentProvider>,
   effectiveOptionsFor: EffectiveOptionsResolver,
   backgroundWork?: AgentSnapshotPayload["backgroundWork"],
   waitingOn?: number,
+  capabilitiesFor?: ProviderCapabilitiesResolver,
 ): AgentSnapshotPayload {
-  const defaultCapabilities = {
-    supportsStreaming: false,
-    supportsSessionPersistence: true,
-    supportsDynamicModes: false,
-    supportsMcpServers: false,
-    supportsReasoningStream: false,
-    supportsToolInvocations: true,
-    supportsRewindConversation: false,
-    supportsRewindFiles: false,
-    supportsRewindBoth: false,
-  } as const;
-
   const createdAt = new Date(record.createdAt);
   const updatedAt = new Date(resolveStoredAgentUpdatedAt(record));
   const lastUserMessageAt = record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null;
@@ -349,6 +436,7 @@ export function buildStoredAgentPayload(
   const persistence = projectPersistenceHandleForWire(
     buildStoredPersistenceHandle(record, validProviders),
   );
+  const capabilities = projectStoredCapabilitiesForPayload(record, validProviders, capabilitiesFor);
 
   const idleRecap = projectIdleRecapPayload(record.idleRecap);
 
@@ -357,19 +445,14 @@ export function buildStoredAgentPayload(
     provider: record.provider,
     cwd: record.cwd,
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
-    model: record.config?.model ?? null,
-    thinkingOptionId: record.config?.thinkingOptionId ?? null,
-    effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
-      runtimeInfo,
-      configuredThinkingOptionId: record.config?.thinkingOptionId ?? null,
-    }),
+    ...projectStoredModelFields(record, runtimeInfo),
     ...(runtimeInfo ? { runtimeInfo } : {}),
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
     status: record.lastStatus,
     ...visibleStoredActivity(record, { backgroundWork, waitingOn }),
-    capabilities: defaultCapabilities,
+    capabilities,
     currentModeId: record.lastModeId ?? null,
     availableModes: [],
     ...optionControls,

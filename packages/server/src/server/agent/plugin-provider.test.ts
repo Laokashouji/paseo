@@ -4834,3 +4834,72 @@ test("bridges plugin session.fork to AgentManager.forkAgent at latest turn and r
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("plugin provider resolveStoredCapabilities distinguishes unconnected, hydrated, and live negotiated state", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-plugin-stored-caps-"));
+  const logger = createTestLogger();
+  let connectCount = 0;
+  let listener: ((event: ProviderEvent) => void) | null = null;
+
+  const registration: ProviderRegistration = {
+    id: "lazy-fork-plugin",
+    label: "Lazy Fork Plugin",
+    catalogRefresh: "on_demand",
+    async status() {
+      return { available: true };
+    },
+    async connect() {
+      connectCount += 1;
+      return {
+        version: 1,
+        capabilities: ["prompt.message", "session.persistence"],
+        async send(message) {
+          if (message.type === "catalog") {
+            listener?.({
+              type: "catalog",
+              requestId: message.requestId,
+              catalog: { models: [{ id: "m1", label: "M1" }], modes: [] },
+            });
+          }
+        },
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = null;
+          };
+        },
+        async close() {},
+      };
+    },
+  };
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+
+  try {
+    const client = plugins.clients()["lazy-fork-plugin"];
+    expect(client).toBeDefined();
+
+    // Before connecting or hydrating -> unknown (undefined) so caller falls back to record.lastCapabilities.
+    expect(client.resolveStoredCapabilities?.(undefined)).toBeUndefined();
+    expect(connectCount).toBe(0);
+
+    // After hydrating from on-disk catalog cache -> returns cached capabilities with 0 spawns.
+    client.hydrateCachedCapabilities?.({ supportsNativeFork: true, supportsSideQuestion: false });
+    expect(client.resolveStoredCapabilities?.(undefined)).toMatchObject({
+      supportsNativeFork: true,
+      supportsSideQuestion: false,
+    });
+    expect(connectCount).toBe(0);
+
+    // Once live connection negotiates without session.fork -> authoritative live capabilities win.
+    await client.fetchCatalog({ cwd: dir });
+    expect(connectCount).toBe(1);
+    expect(client.resolveStoredCapabilities?.(undefined)).toMatchObject({
+      supportsNativeFork: false,
+    });
+  } finally {
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

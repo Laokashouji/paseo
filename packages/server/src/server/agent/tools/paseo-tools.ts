@@ -4096,5 +4096,6 @@ function projectStoredAgentSnapshot(
     (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
     deps.agentManager.getAgentBackgroundWorkSummary(record.id),
     deps.agentManager.getAgentWaitingOn(record.id),
+    (provider, own) => deps.agentManager.resolveStoredProviderCapabilities?.(provider, own),
   );
 }

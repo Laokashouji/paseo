@@ -1135,6 +1135,18 @@ export interface AgentClient {
    * Providers whose session capabilities depend on `providerOptions` implement this; others use `capabilities`.
    */
   resolveCapabilities?(providerOptions: ProviderOptions | undefined): AgentCapabilityFlags;
+  /**
+   * Capabilities known for a closed/stored agent without waking a provider subprocess.
+   * Lazy providers (e.g. plugin ACP providers) return `undefined` until connected or hydrated
+   * so callers can fall back to the record's last persisted capabilities.
+   */
+  resolveStoredCapabilities?(
+    providerOptions: ProviderOptions | undefined,
+  ): AgentCapabilityFlags | undefined;
+  /** Hydrates cached wake-able capabilities from the on-disk catalog cache without connecting. */
+  hydrateCachedCapabilities?(
+    capabilities: Pick<AgentCapabilityFlags, "supportsNativeFork" | "supportsSideQuestion">,
+  ): void;
   listImportableSessions?(
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]>;

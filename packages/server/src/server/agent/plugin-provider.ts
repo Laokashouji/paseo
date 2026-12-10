@@ -195,6 +195,7 @@ function toProviderLaunch(launch: ProviderInstallationLaunch): ProviderLaunch {
 
 class ProviderRuntime {
   private connection: ProviderConnection | null = null;
+  private lastNegotiatedCapabilities: readonly string[] | null = null;
   connectedLaunch: ProviderLaunch | undefined;
   private connecting: Promise<ProviderConnection> | null = null;
   private closed = false;
@@ -390,8 +391,12 @@ class ProviderRuntime {
     return callback({ ...options, launch: launch && toProviderLaunch(launch) });
   }
 
+  get hasNegotiatedCapabilities(): boolean {
+    return this.connection !== null || this.lastNegotiatedCapabilities !== null;
+  }
+
   get negotiatedCapabilities(): readonly string[] {
-    return this.connection?.capabilities ?? [];
+    return this.connection?.capabilities ?? this.lastNegotiatedCapabilities ?? [];
   }
 
   /** The live connection's capabilities, connecting first when no connection exists yet. */
@@ -617,6 +622,7 @@ class ProviderRuntime {
     }
     this.unsubscribe = unsubscribe;
     this.connection = connection;
+    this.lastNegotiatedCapabilities = [...connection.capabilities];
     return connection;
   }
 
@@ -1239,6 +1245,10 @@ class PluginAgentClient implements AgentClient {
   private readonly runtime: ProviderRuntime;
   private readonly rootsBySession = new Map<string, PluginAgentSession>();
   private readonly pendingChildren: PendingChild[] = [];
+  private hydratedCapabilities: Pick<
+    AgentCapabilityFlags,
+    "supportsNativeFork" | "supportsSideQuestion"
+  > | null = null;
 
   readonly catalogRefresh?: ProviderCatalogRefreshMode;
   readonly getCatalogCacheKey?: AgentClient["getCatalogCacheKey"];
@@ -1275,6 +1285,22 @@ class PluginAgentClient implements AgentClient {
 
   get capabilities(): AgentCapabilityFlags {
     return agentCapabilities(this.runtime.negotiatedCapabilities);
+  }
+
+  hydrateCachedCapabilities(
+    capabilities: Pick<AgentCapabilityFlags, "supportsNativeFork" | "supportsSideQuestion">,
+  ): void {
+    this.hydratedCapabilities = { ...capabilities };
+  }
+
+  resolveStoredCapabilities(): AgentCapabilityFlags | undefined {
+    if (this.runtime.hasNegotiatedCapabilities) {
+      return agentCapabilities(this.runtime.negotiatedCapabilities);
+    }
+    if (this.hydratedCapabilities) {
+      return { ...agentCapabilities([]), ...this.hydratedCapabilities };
+    }
+    return undefined;
   }
 
   async requireLaunchWrap(): Promise<void> {

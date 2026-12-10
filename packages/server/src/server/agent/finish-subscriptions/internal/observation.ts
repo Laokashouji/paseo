@@ -36,8 +36,14 @@ export function createFinishObservation(input: {
           return {
             status: stored?.lastStatus === "error" ? "error" : "idle",
             final: stored
-              ? buildStoredAgentPayload(stored, [stored.provider], (provider, own) =>
-                  agentManager.effectiveOptionsFor(provider, own),
+              ? buildStoredAgentPayload(
+                  stored,
+                  [stored.provider],
+                  (provider, own) => agentManager.effectiveOptionsFor(provider, own),
+                  undefined,
+                  undefined,
+                  (provider, own) =>
+                    agentManager.resolveStoredProviderCapabilities?.(provider, own),
                 )
               : null,
             lastMessage: await agentManager.getLastAssistantMessage(agentId),
@@ -116,8 +122,14 @@ export function createFinishObservation(input: {
         if (!current && !input.messages().hasPending(agentId))
           publish(
             stored
-              ? buildStoredAgentPayload(stored, [stored.provider], (provider, own) =>
-                  agentManager.effectiveOptionsFor(provider, own),
+              ? buildStoredAgentPayload(
+                  stored,
+                  [stored.provider],
+                  (provider, own) => agentManager.effectiveOptionsFor(provider, own),
+                  undefined,
+                  undefined,
+                  (provider, own) =>
+                    agentManager.resolveStoredProviderCapabilities?.(provider, own),
                 )
               : null,
           );

@@ -68,6 +68,14 @@ export const StoredAgentAutoTitleSchema = z.object({
 });
 export type StoredAgentAutoTitle = z.infer<typeof StoredAgentAutoTitleSchema>;
 
+export const StoredAgentCapabilitiesSchema = z
+  .object({
+    supportsNativeFork: z.boolean().optional(),
+    supportsSideQuestion: z.boolean().optional(),
+  })
+  .strip();
+export type StoredAgentCapabilities = z.infer<typeof StoredAgentCapabilitiesSchema>;
+
 export const StoredAgentIdleRecapSchema = z.object({
   summary: z.string(),
   nextSteps: z.array(z.string()).default([]),
@@ -109,6 +117,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Read-only; becomes controls.
   features: z.array(AgentFeatureSchema).optional(),
   persistence: PERSISTENCE_HANDLE_SCHEMA,
+  lastCapabilities: StoredAgentCapabilitiesSchema.optional(),
   lastUsage: AgentUsageSchema.optional(),
   previousSessions: z.array(PERSISTENCE_HANDLE_OBJECT_SCHEMA).optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),

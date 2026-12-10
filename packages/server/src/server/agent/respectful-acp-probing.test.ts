@@ -31,6 +31,7 @@ async function createFakeAcpExecutable(options: {
   models: Array<{ value: string; name: string }>;
   version?: string;
   startupDelayMs?: number;
+  supportsFork?: boolean;
 }): Promise<string> {
   const filePath = path.join(options.dir, options.name);
   const script = `#!/usr/bin/env node
@@ -80,7 +81,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     JSON.stringify({ kind: "rpc", method: msg.method, params: msg.params }) + "\\n",
   );
   if (msg.method === "initialize") {
-    send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    send({
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: ${JSON.stringify(
+          options.supportsFork ? { loadSession: true, sessionCapabilities: { fork: {} } } : {},
+        )},
+      },
+    });
   } else if (msg.method === "session/new") {
     send({ id: msg.id, result: { sessionId: "sess-1", configOptions } });
   } else if (msg.method === "session/close") {
@@ -479,6 +488,60 @@ describe("respectful ACP probing", () => {
           model: "new-extra",
         }),
       ).resolves.toEqual([]);
+    } finally {
+      await manager2.shutdown();
+    }
+  });
+
+  test("persists negotiated plugin ACP capabilities in the catalog cache and hydrates them on restart with 0 spawns", async () => {
+    const dir = await createTempDir("paseo-respectful-acp-caps-");
+    const logFile = path.join(dir, "events.jsonl");
+    const cachePath = path.join(dir, "provider-catalogs.json");
+    const binary = await createFakeAcpExecutable({
+      dir,
+      name: "fake-fork-acp",
+      logFile,
+      models: [{ value: "model-v1", name: "Model V1" }],
+      supportsFork: true,
+    });
+
+    const createRegistration = () =>
+      runAcpProvider({
+        id: "fake-fork-acp",
+        label: "Fake Fork ACP",
+        command: [binary, "acp"],
+      });
+
+    // Cold run: discovers catalog + negotiated session.fork capability and persists both.
+    const manager1 = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: disabledBuiltinsOverrides(),
+      catalogCachePath: cachePath,
+    });
+    try {
+      manager1.replacePluginProviders([createRegistration()]);
+      const entry1 = await manager1.getProvider({ provider: "fake-fork-acp", wait: true });
+      expect(entry1.status).toBe("ready");
+      expect(acpSpawns(await readEvents(logFile))).toHaveLength(1);
+      const client1 = manager1.getAgentManagerProviderState().clients["fake-fork-acp"];
+      expect(client1?.resolveStoredCapabilities?.(undefined)?.supportsNativeFork).toBe(true);
+    } finally {
+      await manager1.shutdown();
+    }
+
+    // Restart with unchanged binary: 0 spawns, and client resolves supportsNativeFork from cache.
+    const manager2 = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: disabledBuiltinsOverrides(),
+      catalogCachePath: cachePath,
+    });
+    try {
+      manager2.replacePluginProviders([createRegistration()]);
+      const entry2 = await manager2.getProvider({ provider: "fake-fork-acp", wait: true });
+      expect(entry2.status).toBe("ready");
+      expect(acpSpawns(await readEvents(logFile))).toHaveLength(1);
+      const client2 = manager2.getAgentManagerProviderState().clients["fake-fork-acp"];
+      expect(client2?.resolveStoredCapabilities?.(undefined)?.supportsNativeFork).toBe(true);
     } finally {
       await manager2.shutdown();
     }

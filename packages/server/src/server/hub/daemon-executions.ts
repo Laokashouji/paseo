@@ -289,6 +289,10 @@ export class DaemonExecutions implements HubExecutionAgents {
               record,
               this.agentManager.getRegisteredProviderIds(),
               (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
+              undefined,
+              undefined,
+              (provider, own) =>
+                this.agentManager.resolveStoredProviderCapabilities?.(provider, own),
             ),
             status: "closed",
           },
