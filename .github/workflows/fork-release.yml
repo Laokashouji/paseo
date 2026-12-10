@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - "fork-v*"
+  schedule:
+    # Daily 08:30 CST (00:30 UTC): recover if the latest fork-v* release is still stuck in Draft.
+    - cron: "30 0 * * *"
   workflow_dispatch:
     inputs:
       tag:
@@ -57,26 +60,27 @@ on:
       macos_runner:
         description: "macOS arm64 GitHub Actions runner label"
         required: false
-        default: "macos-15"
+        default: "paseo-macbook-release"
         type: choice
         options:
-          - macos-15
+          - paseo-macbook-release
           - macos-latest
+          - macos-15
 
 concurrency:
-  group: fork-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && inputs.ios_only && 'ios' || 'all' }}
+  group: fork-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'schedule' && 'draft-retry' || github.ref_name) }}-${{ github.event_name == 'workflow_dispatch' && inputs.ios_only && 'ios' || 'all' }}
   cancel-in-progress: false
 
 env:
-  SOURCE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-  CHECKOUT_REF: ${{ github.event_name == 'workflow_dispatch' && (inputs.checkout_ref || inputs.tag) || github.ref_name }}
+  SOURCE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'schedule' && '' || github.ref_name) }}
+  CHECKOUT_REF: ${{ github.event_name == 'workflow_dispatch' && (inputs.checkout_ref || inputs.tag) || (github.event_name == 'schedule' && 'fork' || github.ref_name) }}
   SHOULD_SIGN: ${{ github.event_name != 'workflow_dispatch' || inputs.sign }}
   SHOULD_PUBLISH: ${{ github.event_name != 'workflow_dispatch' || inputs.sign }}
   INCLUDE_INTEL: ${{ github.event_name == 'workflow_dispatch' && inputs.include_intel }}
   INCLUDE_IOS: ${{ github.event_name == 'workflow_dispatch' && inputs.include_ios || 'auto' }}
   IOS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_only }}
   IOS_BUILD_NUMBER_OVERRIDE: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_build_number || '' }}
-  MACOS_ARM64_RUNNER: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-15' }}
+  MACOS_ARM64_RUNNER: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'paseo-macbook-release' }}
   RUN_SMOKE: ${{ github.event_name != 'workflow_dispatch' || inputs.run_smoke }}
   ROLLOUT_HOURS: ${{ github.event_name == 'workflow_dispatch' && inputs.rollout_hours || '0' }}
   DESKTOP_PACKAGE_PATH: "packages/desktop"
@@ -110,11 +114,34 @@ jobs:
 
       - name: Resolve fork release metadata
         id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/fork/version-utils.mjs emit-env --tag "$SOURCE_TAG" >> "$GITHUB_ENV"
-          node scripts/fork/version-utils.mjs emit-env --tag "$SOURCE_TAG" | while IFS='=' read -r key val; do
+          source_tag="${SOURCE_TAG:-}"
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
+            source_tag="$(git tag -l 'fork-v*' --sort=-version:refname | head -n 1 || true)"
+            if [[ -z "$source_tag" ]]; then
+              echo "No fork-v* tags found; skipping scheduled draft recovery."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            release_state="$(
+              gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq ".[] | select(.tag_name == \"${source_tag}\") | if .draft then \"draft\" else \"published\" end" 2>/dev/null | head -n 1 || true
+            )"
+            if [[ "$release_state" == "published" ]]; then
+              echo "Latest fork tag ${source_tag} is already published; skipping scheduled draft recovery."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Latest fork tag ${source_tag} is not published yet (state=${release_state:-missing}); running scheduled draft recovery."
+            git checkout --force "$source_tag"
+          fi
+
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          node scripts/fork/version-utils.mjs emit-env --tag "$source_tag" >> "$GITHUB_ENV"
+          node scripts/fork/version-utils.mjs emit-env --tag "$source_tag" | while IFS='=' read -r key val; do
             case "$key" in
               RELEASE_TAG) echo "release_tag=$val" >> "$GITHUB_OUTPUT" ;;
               FORK_VERSION) echo "fork_version=$val" >> "$GITHUB_OUTPUT" ;;
@@ -125,7 +152,7 @@ jobs:
           echo "resolved_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Verify Apple signing secrets before launching macOS runner
-        if: env.SHOULD_SIGN == 'true' && env.IOS_ONLY != 'true'
+        if: steps.meta.outputs.should_run == 'true' && env.SHOULD_SIGN == 'true' && env.IOS_ONLY != 'true'
         shell: bash
         env:
           CHECK_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -179,6 +206,7 @@ jobs:
 
       - name: Resolve desktop and iOS TestFlight build targets
         id: targets
+        if: steps.meta.outputs.should_run == 'true'
         shell: bash
         env:
           CHECK_IOS_DIST_CERTIFICATE: ${{ secrets.IOS_DIST_CERTIFICATE }}
@@ -233,7 +261,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          arm64_runner="${MACOS_ARM64_RUNNER:-macos-15}"
+          arm64_runner="${MACOS_ARM64_RUNNER:-paseo-macbook-release}"
           echo "macos_arm64_runner=${arm64_runner}" >> "$GITHUB_OUTPUT"
           if [[ "$INCLUDE_INTEL" == "true" ]]; then
             echo "matrix=[{\"runner\":\"${arm64_runner}\",\"electron_arch\":\"arm64\",\"node_heap_mb\":4096},{\"runner\":\"macos-26-intel\",\"electron_arch\":\"x64\",\"node_heap_mb\":8192}]" >> "$GITHUB_OUTPUT"
@@ -242,7 +270,7 @@ jobs:
           fi
 
       - name: Create or update draft GitHub release
-        if: env.SHOULD_PUBLISH == 'true' && env.IOS_ONLY != 'true'
+        if: steps.meta.outputs.should_run == 'true' && env.SHOULD_PUBLISH == 'true' && env.IOS_ONLY != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -310,14 +338,17 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.prepare.outputs.resolved_sha }}
 
-      - name: Select Xcode 26 if installed
+      - name: Select Xcode 26+ if needed
         shell: bash
         run: |
           set -euo pipefail
-          xcode_26="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' | sort -V | tail -n 1 || true)"
-          if [[ -n "$xcode_26" ]]; then
-            echo "Selecting Xcode 26: ${xcode_26}"
-            sudo xcode-select -s "${xcode_26}/Contents/Developer"
+          xcode_major="$(xcodebuild -version | awk 'NR==1 { split($2, a, "."); print a[1] }')"
+          if [[ "${xcode_major:-0}" -lt 26 ]]; then
+            xcode_26="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' | sort -V | tail -n 1 || true)"
+            if [[ -n "$xcode_26" ]]; then
+              echo "Selecting Xcode 26: ${xcode_26}"
+              sudo xcode-select -s "${xcode_26}/Contents/Developer"
+            fi
           fi
           xcodebuild -version
 
@@ -802,14 +833,17 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.prepare.outputs.resolved_sha }}
 
-      - name: Select Xcode 26 if installed
+      - name: Select Xcode 26+ if needed
         shell: bash
         run: |
           set -euo pipefail
-          xcode_26="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' | sort -V | tail -n 1 || true)"
-          if [[ -n "$xcode_26" ]]; then
-            echo "Selecting Xcode 26: ${xcode_26}"
-            sudo xcode-select -s "${xcode_26}/Contents/Developer"
+          xcode_major="$(xcodebuild -version | awk 'NR==1 { split($2, a, "."); print a[1] }')"
+          if [[ "${xcode_major:-0}" -lt 26 ]]; then
+            xcode_26="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' | sort -V | tail -n 1 || true)"
+            if [[ -n "$xcode_26" ]]; then
+              echo "Selecting Xcode 26: ${xcode_26}"
+              sudo xcode-select -s "${xcode_26}/Contents/Developer"
+            fi
           fi
           xcodebuild -version
 
