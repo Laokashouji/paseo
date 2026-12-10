@@ -2,6 +2,10 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.20.509 - 2026-12-10
+
+- **运行中工作区展示待查看对话数**：当一个工作区同时有对话仍在运行、但已有其他对话或终端完成且未读时，侧边栏工作区标题行尾会显示绿色圆点与待查看数量，避免完成信号被「执行中」状态遮蔽。
+
 ## 0.20.508 - 2026-12-10
 
 ### 修复
