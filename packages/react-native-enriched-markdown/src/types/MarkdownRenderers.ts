@@ -20,9 +20,16 @@ export interface BlockquoteRendererProps {
   children: ReactNode;
 }
 
+export interface TableRendererProps {
+  wrapperProps: ComponentProps<'div'>;
+  tableProps: ComponentProps<'table'>;
+  children: ReactNode;
+}
+
 /** Custom web components. Overrides own their styling and interactions. */
 export interface MarkdownRenderers {
   blockquote?: ComponentType<BlockquoteRendererProps>;
   codeBlock?: ComponentType<CodeBlockRendererProps>;
   link?: ComponentType<LinkRendererProps>;
+  table?: ComponentType<TableRendererProps>;
 }

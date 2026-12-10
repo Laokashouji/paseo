@@ -91,13 +91,14 @@ def:
         - "packages/app/src/plugins/session-archive.test.ts"
         - "packages/server/src/server/plugins/builtin/**"
 
-    - title: "7. 跨端 Markdown 表格换行与渲染增强"
+    - title: "7. 跨端 Markdown 表格换行、列宽保护与宽屏展开增强"
       description: |
-        修复 GFM 表格单元格内 `<br>` 与块级 HTML 导致的裂行/断表错乱，在 Web / iOS / Android 渲染器保留真正换行与选区复制兼容，并同步增强 Mermaid 围栏与代码高亮解析。
+        修复 GFM 表格单元格内 `<br>` 与块级 HTML 导致的裂行/断表错乱，在 Web / iOS / Android 渲染器保留真正换行与选区复制兼容；在 Web 与桌面端为表格补充列宽可读性保护、表内链接断行修正及宽屏多列表格自适应展开，并同步增强 Mermaid 围栏与代码高亮解析。
       globs:
         - "packages/react-native-enriched-markdown/**"
         - "packages/app/src/components/markdown/**"
         - "packages/app/src/components/user-message/**"
+        - "packages/app/src/file-panels/markdown-preview/index.tsx"
         - "packages/app/src/assistant-selection-copy/**"
         - "packages/highlight/**"
         - "docs/markdown-renderer.md"

@@ -1,11 +1,13 @@
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { resolveMarkdownFileDirectory } from "@/components/markdown/image-source";
+import { useMarkdownBreakoutWidthVar } from "@/components/markdown/table-breakout";
 import {
   AssistantFileLinkResolverProvider,
   useAssistantFileLinkEnvironment,
 } from "@/assistant-file-links";
+import { SPACING } from "@/styles/theme";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useMemo } from "react";
+import { useMemo, useRef, type ComponentRef } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { parseMarkdownPreviewDocument } from "./document";
@@ -26,9 +28,14 @@ export function FileMarkdownPreview({
   const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
   const environment = useAssistantFileLinkEnvironment();
   const relativePathBase = resolveMarkdownFileDirectory({ markdownPath: filePath, workspaceRoot });
+  const outerGutterRef = useRef<ComponentRef<typeof View> | null>(null);
+  useMarkdownBreakoutWidthVar(outerGutterRef, {
+    horizontalInset: SPACING[2] * 2,
+    subtractPadding: true,
+  });
 
   return (
-    <View style={styles.outerGutter}>
+    <View ref={outerGutterRef} style={styles.outerGutter}>
       <View style={styles.readingFrame} testID="markdown-preview-frame">
         {document.frontMatter.length > 0 ? (
           <View style={styles.frontMatterTable} testID="markdown-front-matter">
@@ -57,6 +64,7 @@ export function FileMarkdownPreview({
         >
           <MarkdownRenderer
             text={document.body}
+            allowTableBreakout
             filePath={filePath}
             workspaceRoot={workspaceRoot}
             client={client}

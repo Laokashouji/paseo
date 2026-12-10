@@ -29,6 +29,7 @@ import {
   PENDING_MARKDOWN_LINK,
 } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
+import { MarkdownTableBreakoutContext } from "./table-context";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
 
 import {
@@ -82,6 +83,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
+  /** Allow wide multi-column tables on web to expand symmetrically into blank side margins. */
+  allowTableBreakout?: boolean;
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -191,6 +194,7 @@ const MarkdownPart = memo(function MarkdownPart({
   destinations = "host",
   forgeShorthand = true,
   softBreaks = "break",
+  allowTableBreakout = false,
   commandHints = null,
   imageOccurrence,
   ...imageContext
@@ -292,49 +296,54 @@ const MarkdownPart = memo(function MarkdownPart({
         : splitCustomFences(markdown, { allowInteractiveCards }),
     [allowInteractiveCards, markdown],
   );
+  const tableBreakoutEnabled = Boolean(allowTableBreakout && !compact);
   const rendered = (
     <CardMarkdownRendererContext.Provider value={renderNestedCardMarkdown}>
-      <MarkdownStreamingContext.Provider value={streaming}>
-        <LinkMenu describeLink={describeLink}>
-          <MarkdownBlockStack imageSources={imageSources}>
-            {segments.map((segment) => {
-              if (segment.kind === "mermaid") {
-                return <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />;
-              }
-              if (segment.kind === "paseo-view") {
+      <MarkdownTableBreakoutContext.Provider value={tableBreakoutEnabled}>
+        <MarkdownStreamingContext.Provider value={streaming}>
+          <LinkMenu describeLink={describeLink}>
+            <MarkdownBlockStack imageSources={imageSources}>
+              {segments.map((segment) => {
+                if (segment.kind === "mermaid") {
+                  return (
+                    <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
+                  );
+                }
+                if (segment.kind === "paseo-view") {
+                  return (
+                    <InteractiveInlineCardFence
+                      key={`${segment.kind}:${segment.id}`}
+                      code={segment.source}
+                      blockIndex={segment.blockIndex}
+                      complete={!streaming}
+                    />
+                  );
+                }
                 return (
-                  <InteractiveInlineCardFence
+                  <MarkdownText
                     key={`${segment.kind}:${segment.id}`}
-                    code={segment.source}
-                    blockIndex={segment.blockIndex}
-                    complete={!streaming}
+                    markdown={segment.source}
+                    uniProps={pickMarkdownStyle(compact, muted)}
+                    flavor="github"
+                    selectable={selectable}
+                    md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
+                    linkRecognition={linkRecognition}
+                    enableTaskListItemToggle={false}
+                    enableLinkPreview={false}
+                    enableBlockContextMenu={false}
+                    // JS reveal owns pacing; native fade animation is a separate experiment.
+                    streamingAnimation={false}
+                    onLinkPress={pressLink}
+                    onImagePress={pressImage}
+                    renderers={isWeb ? WEB_RENDERERS : undefined}
                   />
                 );
-              }
-              return (
-                <MarkdownText
-                  key={`${segment.kind}:${segment.id}`}
-                  markdown={segment.source}
-                  uniProps={pickMarkdownStyle(compact, muted)}
-                  flavor="github"
-                  selectable={selectable}
-                  md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
-                  linkRecognition={linkRecognition}
-                  enableTaskListItemToggle={false}
-                  enableLinkPreview={false}
-                  enableBlockContextMenu={false}
-                  // JS reveal owns pacing; native fade animation is a separate experiment.
-                  streamingAnimation={false}
-                  onLinkPress={pressLink}
-                  onImagePress={pressImage}
-                  renderers={isWeb ? WEB_RENDERERS : undefined}
-                />
-              );
-            })}
-          </MarkdownBlockStack>
-        </LinkMenu>
-        {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
-      </MarkdownStreamingContext.Provider>
+              })}
+            </MarkdownBlockStack>
+          </LinkMenu>
+          {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
+        </MarkdownStreamingContext.Provider>
+      </MarkdownTableBreakoutContext.Provider>
     </CardMarkdownRendererContext.Provider>
   );
   return httpsOnly ? (

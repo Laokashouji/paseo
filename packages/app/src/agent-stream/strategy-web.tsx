@@ -22,7 +22,8 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useTranslation } from "react-i18next";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
-import type { Theme } from "@/styles/theme";
+import { SPACING, type Theme } from "@/styles/theme";
+import { useMarkdownBreakoutWidthVar } from "@/components/markdown/table-breakout";
 import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
 import { estimateStreamItemHeight } from "./web-virtualization";
@@ -458,6 +459,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const isActive = useRetainedPanelActive();
   const { t } = useTranslation();
   const rowsHostRef = useRef<HTMLDivElement | null>(null);
+  useMarkdownBreakoutWidthVar(rowsHostRef, { horizontalInset: SPACING[2] * 2 });
   const virtualSpacerRef = useRef<HTMLDivElement | null>(null);
   const auxiliaryRef = useRef<HTMLDivElement | null>(null);
   const isActiveRef = useRef(isActive);

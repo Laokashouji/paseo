@@ -5,8 +5,21 @@ import { jsx as _jsx } from "react/jsx-runtime";
 function TableRenderer({
   node,
   styles,
-  renderChildren
+  renderChildren,
+  capabilities
 }) {
+  const CustomTable = capabilities.renderers?.table;
+  if (CustomTable) {
+    return /*#__PURE__*/_jsx(CustomTable, {
+      wrapperProps: {
+        style: styles.tableWrapper
+      },
+      tableProps: {
+        style: styles.table
+      },
+      children: renderChildren(node)
+    });
+  }
   return /*#__PURE__*/_jsx("div", {
     style: styles.tableWrapper,
     children: /*#__PURE__*/_jsx("table", {

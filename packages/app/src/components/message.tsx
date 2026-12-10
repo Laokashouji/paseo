@@ -1338,6 +1338,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         <MarkdownRenderer
           text={revealedMessage}
           agentCommands
+          allowTableBreakout
           streaming={isStreamingMessage}
           client={client}
           workspaceRoot={workspaceRoot}

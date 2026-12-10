@@ -2,6 +2,14 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.20.507 - 2026-12-10
+
+- **宽表格自适应展开与列宽保护**：桌面端与 Web 端对话和 Markdown 预览中的多列宽表格会自动向两侧空白区域展开，并按内容保护表头、短标签列与文件链接的可读宽度，避免某列被挤压成窄竖条；超出可用宽度时自然横向滚动。
+
+### 修复
+
+- 移除 Antigravity 插件中多余的 `/swarm-board` 与 `/artifacts` 斜杠命令。
+
 ## 0.20.506 - 2026-12-10
 
 - 同步上游 0.20.3。侧边栏可查看每个工作区的 heartbeat 数量，也可从工作区菜单重新打开已归档的对话。

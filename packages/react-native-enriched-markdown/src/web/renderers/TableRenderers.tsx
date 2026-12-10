@@ -1,7 +1,23 @@
 import type { RendererProps, RendererMap } from '../types';
 import { tableBodyRowStyle } from '../styles';
 
-function TableRenderer({ node, styles, renderChildren }: RendererProps) {
+function TableRenderer({
+  node,
+  styles,
+  renderChildren,
+  capabilities,
+}: RendererProps) {
+  const CustomTable = capabilities.renderers?.table;
+  if (CustomTable) {
+    return (
+      <CustomTable
+        wrapperProps={{ style: styles.tableWrapper }}
+        tableProps={{ style: styles.table }}
+      >
+        {renderChildren(node)}
+      </CustomTable>
+    );
+  }
   return (
     <div style={styles.tableWrapper}>
       <table style={styles.table}>{renderChildren(node)}</table>

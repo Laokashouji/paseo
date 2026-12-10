@@ -35,6 +35,8 @@ import { isRecognizedLink, markdownLinkSource } from "./source";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import { WebBlockquote } from "./quote-block.web";
+import { WebTable } from "./table-block.web";
+import { MarkdownInTableContext } from "./table-context";
 
 const ThemedCodeBlock = withUnistyles(HighlightedCodeBlock);
 const codeStyle = (theme: Theme) => ({
@@ -66,9 +68,13 @@ function PendingWebLink({
   anchorProps,
   children,
 }: Pick<LinkRendererProps, "anchorProps" | "children">) {
+  const inTable = useContext(MarkdownInTableContext);
   const style = useMemo(
-    () => ({ ...anchorProps.style, overflowWrap: "anywhere" as const }),
-    [anchorProps.style],
+    () => ({
+      ...anchorProps.style,
+      overflowWrap: inTable ? ("break-word" as const) : ("anywhere" as const),
+    }),
+    [anchorProps.style, inTable],
   );
   return <span style={style}>{children}</span>;
 }
@@ -113,13 +119,14 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) 
   const [hovered, setHovered] = useState(false);
   const handleMouseEnter = useCallback(() => setHovered(true), []);
   const handleMouseLeave = useCallback(() => setHovered(false), []);
+  const inTable = useContext(MarkdownInTableContext);
   const anchorStyle = useMemo(
     () => ({
       ...anchorProps.style,
-      overflowWrap: "anywhere" as const,
+      overflowWrap: inTable ? ("break-word" as const) : ("anywhere" as const),
       ...(hovered && resolvedHref !== undefined ? LINK_HOVER_STYLE : null),
     }),
-    [anchorProps.style, hovered, resolvedHref],
+    [anchorProps.style, hovered, inTable, resolvedHref],
   );
   // Selection copy pastes a link Paseo recognized as the text the reply showed.
   const recognized = isRecognizedLink(link);
@@ -201,4 +208,5 @@ export const WEB_RENDERERS: MarkdownRenderers = {
   codeBlock: WebCodeBlock,
   link: WebLink,
   blockquote: WebBlockquote,
+  table: WebTable,
 };

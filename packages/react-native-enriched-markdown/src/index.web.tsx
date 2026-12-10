@@ -3,6 +3,7 @@ export type {
   CodeBlockRendererProps,
   BlockquoteRendererProps,
   LinkRendererProps,
+  TableRendererProps,
 } from './types/MarkdownRenderers';
 export { EnrichedMarkdownText, default } from './web/EnrichedMarkdownText';
 export {
