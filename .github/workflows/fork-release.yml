@@ -395,6 +395,7 @@ jobs:
         run: |
           set -euo pipefail
           export PASEO_REAL_XCRUN="$(command -v xcrun)"
+          export PASEO_REAL_CODESIGN="$(command -v codesign)"
           stapler_bin="$(mktemp -d)"
           notary_key_dir="$(mktemp -d)"
           trap 'rm -rf "$stapler_bin" "$notary_key_dir"' EXIT
@@ -422,6 +423,38 @@ jobs:
           done
           STAPLER
           chmod +x "$stapler_bin/xcrun"
+          cat > "$stapler_bin/codesign" <<'CODESIGN'
+          #!/bin/bash
+          has_timestamp=false
+          for arg in "$@"; do
+            if [[ "$arg" == "--timestamp" || "$arg" == --timestamp=* ]]; then
+              has_timestamp=true
+              break
+            fi
+          done
+          if [[ "$has_timestamp" != "true" ]]; then
+            exec "$PASEO_REAL_CODESIGN" "$@"
+          fi
+          output="$(mktemp)"
+          trap 'rm -f "$output"' EXIT
+          for attempt in 1 2 3 4 5 6; do
+            if "$PASEO_REAL_CODESIGN" "$@" >"$output" 2>&1; then
+              cat "$output"
+              exit 0
+            else
+              status=$?
+            fi
+            if [[ "$attempt" == 6 ]] ||
+              ! grep -Fq 'The timestamp service is not available' "$output"; then
+              cat "$output" >&2
+              exit "$status"
+            fi
+            sleep_sec=$((attempt * 3))
+            echo "::warning::Apple timestamp service unavailable during codesign; retrying same file (${attempt}/6) in ${sleep_sec}s" >&2
+            sleep "$sleep_sec"
+          done
+          CODESIGN
+          chmod +x "$stapler_bin/codesign"
           export PATH="$stapler_bin:$PATH"
 
           repo_owner="${GITHUB_REPOSITORY%%/*}"
