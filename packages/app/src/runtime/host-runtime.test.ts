@@ -2923,6 +2923,91 @@ describe("HostRuntimeController", () => {
     await controller.stop();
   });
 
+  it("does not wedge probing when a fallback switchToConnection fails on a real DaemonClient", async () => {
+    useHostRuntimeClock();
+    const { relay, route } = makeRelayAndRoutedPair();
+    const host = makeHost({
+      connections: [relay, route],
+      preferredConnectionId: relay.id,
+    });
+
+    let relayAvailable = false;
+    let fallbackAttempts = 0;
+    const recoveredRelayClient = makeConnectedProbeClient(45);
+
+    const createFailingTransport = (): DaemonTransport => {
+      let onClose = (_event?: unknown) => {};
+      return {
+        onOpen: () => () => {},
+        onMessage: () => () => {},
+        onError: () => () => {},
+        onClose: (handler) => {
+          onClose = handler;
+          queueMicrotask(() => onClose({ code: 1006, reason: "Origin disconnected" }));
+          return () => {
+            onClose = () => {};
+          };
+        },
+        send: () => {},
+        close: () => {},
+      };
+    };
+
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        getClientId: async () => "cid_fallback_connect_failure",
+        createClient: ({ clientId }) =>
+          new DaemonClient({
+            url: "ws://routed-host/ws",
+            clientId,
+            transportFactory: () => {
+              fallbackAttempts += 1;
+              return createFailingTransport();
+            },
+          }),
+        connectToDaemon: async ({ connection }) => {
+          if (connection.type === "routed") {
+            return {
+              client: makeConnectedProbeClient(15) as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: host.label,
+            };
+          }
+          if (!relayAvailable) {
+            throw new Error("relay temporarily unavailable");
+          }
+          return {
+            client: recoveredRelayClient as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: host.label,
+          };
+        },
+      },
+    });
+
+    const starting = controller.start({ autoProbe: false });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await starting;
+
+    expect(fallbackAttempts).toBe(1);
+    expect(controller.getSnapshot().connectionStatus).toBe("error");
+    expect(controller.getSnapshot().client).toBeNull();
+    expect(controller.getSnapshot().probeByConnectionId.get(route.id)).toEqual({
+      status: "unavailable",
+      latencyMs: null,
+    });
+
+    relayAvailable = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await controller.runProbeCycleNow();
+
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    expect(controller.getSnapshot().activeConnectionId).toBe(relay.id);
+    expect(controller.getSnapshot().client).toBe(recoveredRelayClient);
+    await controller.stop();
+  });
+
   it("skips probing routed candidates while a non-routed connection is healthy", async () => {
     useHostRuntimeClock();
     const { relay, route } = makeRelayAndRoutedPair();
@@ -6983,6 +7068,112 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(openedScopes).toHaveLength(1);
     expect(openedScopes[0]).not.toBe("cid_persisted_device");
     expect(cancelledScopes).toEqual([openedScopes[0]]);
+  });
+
+  it("re-resolves the live origin client when a routed client reconnects after origin replacement", async () => {
+    const createRoutedOriginStub = (routeId: string) => {
+      let state: ConnectionState = { status: "connected" };
+      const statusListeners = new Set<(next: ConnectionState) => void>();
+      const rawListeners = new Set<(message: SessionOutboundMessage) => void>();
+      const openedScopes: string[] = [];
+      let disposed = false;
+
+      const stub = {
+        get isConnected() {
+          return state.status === "connected";
+        },
+        supportsDrain: false,
+        subscribeRawMessages: (listener: (message: SessionOutboundMessage) => void) => {
+          rawListeners.add(listener);
+          return () => rawListeners.delete(listener);
+        },
+        subscribeHostFrames: () => () => undefined,
+        subscribeConnectionStatus: (listener: (next: ConnectionState) => void) => {
+          statusListeners.add(listener);
+          listener(state);
+          return () => statusListeners.delete(listener);
+        },
+        openHostRoute: async (_serverId: string, scopeId: string) => {
+          if (disposed) throw new Error("Daemon client is disposed");
+          openedScopes.push(scopeId);
+          return routeId;
+        },
+        sendHostFrame: (targetRouteId: string, data: string | Uint8Array) => {
+          if (targetRouteId !== routeId || typeof data !== "string") return;
+          const parsed = JSON.parse(data) as { type?: string };
+          if (parsed.type !== "hello") return;
+          queueMicrotask(() => {
+            const payload = JSON.stringify({
+              type: "session",
+              message: {
+                type: "status",
+                payload: {
+                  status: "server_info",
+                  serverId: "srv_routed_target",
+                  hostname: "target-host",
+                  version: "0.21.1",
+                  features: { ownedSubscriptions: true },
+                },
+              },
+            });
+            for (const listener of rawListeners) {
+              listener({
+                type: "hosts.route.frame",
+                payload: { subscriptionId: routeId, data: payload },
+              } as SessionOutboundMessage);
+            }
+          });
+        },
+        cancelHostRoute: () => undefined,
+        closeHostRoute: () => undefined,
+        dispose: () => {
+          disposed = true;
+          state = { status: "disposed" };
+          for (const listener of statusListeners) listener(state);
+        },
+        openedScopes,
+      };
+      return stub;
+    };
+
+    const originV1 = createRoutedOriginStub("route_v1");
+    const originV2 = createRoutedOriginStub("route_v2");
+    let currentOrigin: DaemonClient | null = originV1 as unknown as DaemonClient;
+
+    const config = await buildRoutedProbeClientConfig({
+      origin: originV1 as unknown as DaemonClient,
+      originServerId: "srv_origin",
+      resolveOrigin: () => currentOrigin,
+      serverId: "srv_routed_target",
+      getClientId: async () => "cid_dynamic_origin",
+    });
+
+    const client = new DaemonClient(config);
+    try {
+      await client.connect();
+      client.setReconnectEnabled(true);
+      expect(client.getConnectionState().status).toBe("connected");
+      expect(originV1.openedScopes).toHaveLength(1);
+      expect(originV2.openedScopes).toHaveLength(0);
+
+      // Origin switches to a fresh DaemonClient instance and disposes the old one.
+      currentOrigin = null;
+      originV1.dispose();
+      await vi.waitFor(() => {
+        expect(client.getConnectionState().status).toBe("disconnected");
+      });
+
+      currentOrigin = originV2 as unknown as DaemonClient;
+      client.ensureConnected();
+
+      await vi.waitFor(() => {
+        expect(client.getConnectionState().status).toBe("connected");
+      });
+      expect(originV1.openedScopes).toHaveLength(1);
+      expect(originV2.openedScopes).toHaveLength(1);
+    } finally {
+      await client.close();
+    }
   });
 
   it("submitHostPassword connects with user password even when localCredential is present and rejected by daemon", async () => {

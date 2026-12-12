@@ -675,8 +675,26 @@ function probeIntervalForConnection(
   return PROBE_MAX_BACKOFF_MS;
 }
 
+function createRoutedTransportFactory(input: {
+  resolveOrigin: () => DaemonClient | null;
+  originServerId: string;
+  serverId: string;
+  scopeId: string;
+}): NonNullable<DaemonClientConfig["transportFactory"]> {
+  // 每次建连/重连都读取最新的父主机客户端，避免父主机切链销毁旧实例后子路由永久绑定死对象。
+  return (options) => {
+    const origin = input.resolveOrigin();
+    if (!origin) {
+      throw new Error(`Origin host ${input.originServerId} is unavailable`);
+    }
+    return createHostChannelTransport(origin, input.serverId, input.scopeId, null)(options);
+  };
+}
+
 export async function buildRoutedProbeClientConfig(params: {
   origin: DaemonClient;
+  originServerId?: string;
+  resolveOrigin?: () => DaemonClient | null;
   serverId: string;
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
@@ -688,6 +706,14 @@ export async function buildRoutedProbeClientConfig(params: {
   const clientId = await (params.getClientId ?? getOrCreateClientId)();
   const probeScopeId = params.probeScopeId ?? crypto.randomUUID();
   const appIdentity = (params.resolveClientIdentity ?? resolveAppClientIdentity)();
+  const transportFactory = params.resolveOrigin
+    ? createRoutedTransportFactory({
+        resolveOrigin: params.resolveOrigin,
+        originServerId: params.originServerId ?? "origin",
+        serverId: params.serverId,
+        scopeId: probeScopeId,
+      })
+    : createHostChannelTransport(params.origin, params.serverId, probeScopeId, null);
   return {
     url: "ws://routed-host/ws",
     clientId,
@@ -695,12 +721,7 @@ export async function buildRoutedProbeClientConfig(params: {
     clientType: appIdentity.clientType,
     clientInfo: appIdentity.clientInfo,
     frameCodecs: createAppFrameCodecs(),
-    transportFactory: createHostChannelTransport(
-      params.origin,
-      params.serverId,
-      probeScopeId,
-      null,
-    ),
+    transportFactory,
     reconnect: { enabled: false },
     logger: createHostLogger(() => params.serverId),
     appVersion: resolveAppVersion() ?? undefined,
@@ -741,12 +762,15 @@ function createDefaultDeps(
           readDesktopManagedLocalCredential({ serverId: host.serverId, connection }),
       } satisfies Omit<DaemonClientConfig, "url">;
       if (connection.type === "routed") {
-        const origin = resolveOrigin(connection.originServerId);
-        if (!origin) throw new Error(`Origin host ${connection.originServerId} is unavailable`);
         return new DaemonClient({
           ...base,
           url: "ws://routed-host/ws",
-          transportFactory: createHostChannelTransport(origin, host.serverId, clientId, null),
+          transportFactory: createRoutedTransportFactory({
+            resolveOrigin: () => resolveOrigin(connection.originServerId),
+            originServerId: connection.originServerId,
+            serverId: host.serverId,
+            scopeId: clientId,
+          }),
         });
       }
       if (connection.type === "directSocket" || connection.type === "directPipe") {
@@ -809,6 +833,8 @@ function createDefaultDeps(
           await buildRoutedProbeClientConfig({
             timeoutMs,
             origin,
+            originServerId: connection.originServerId,
+            resolveOrigin: () => resolveOrigin(connection.originServerId),
             serverId: host.serverId,
             capabilities: appCapabilities,
             trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
@@ -1880,7 +1906,8 @@ export class HostRuntimeController {
         clientId,
         runtimeGeneration: nextGeneration,
       });
-    client.setReconnectEnabled(true);
+    // 初始建连前先关闭自动重连，避免失败时 DaemonClient.connect() 永不 reject 并卡死 probeCycleInFlight。
+    client.setReconnectEnabled(Boolean(existingClient));
 
     if (!this.isSwitchStillValid(requestVersion, expectedProbeVersion)) {
       await client.close().catch(() => undefined);
@@ -1904,6 +1931,7 @@ export class HostRuntimeController {
     try {
       if (!existingClient) await client.connect();
       if (!this.isCurrentSwitchRequest(requestVersion) || this.activeClient !== client) return;
+      if (!existingClient) client.setReconnectEnabled(true);
       this.attachActiveClient({ client, connection });
     } catch (error) {
       await this.failActiveConnection({ client, connection, error });
@@ -2024,15 +2052,15 @@ export class HostRuntimeController {
     this.unsubscribeClientHandlers = null;
     client.setReconnectEnabled(false);
     this.applyConnectionEvent({ type: "connect_failed", message: toErrorMessage(error) });
+    const probes = new Map(this.snapshot.probeByConnectionId);
+    probes.set(connection.id, { status: "unavailable", latencyMs: null });
     this.updateSnapshot({
       ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
       client: null,
       helloRejection: rejection,
+      probeByConnectionId: probes,
     });
     if (rejection) {
-      const probes = new Map(this.snapshot.probeByConnectionId);
-      probes.set(connection.id, { status: "unavailable", latencyMs: null });
-      this.updateSnapshot({ probeByConnectionId: probes });
       for (const candidate of this.host.connections) {
         if (!this.refusedConnectionIds.has(candidate.id)) {
           this.connectionLastProbedAt.delete(candidate.id);
