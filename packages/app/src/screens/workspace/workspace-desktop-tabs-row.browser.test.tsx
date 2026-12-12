@@ -167,6 +167,7 @@ describe("WorkspaceDesktopTabsRow adaptive width and tooltip wrapping", () => {
                 <NewTabLauncherProvider value={testLauncher}>
                   <WorkspaceTabMeasurementScope>
                     <WorkspaceDesktopTabsRow
+                      availableWidth={host.clientWidth}
                       isFocused
                       tabs={tabs}
                       normalizedServerId={SERVER_ID}

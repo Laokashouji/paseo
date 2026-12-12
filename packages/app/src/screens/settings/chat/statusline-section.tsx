@@ -1,5 +1,5 @@
 import { useCallback, useMemo, type ComponentType, type ReactElement } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import ArrowDown from "lucide-react-native/icons/arrow-down";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
@@ -18,6 +18,7 @@ import type { LucideIcon } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   SettingsCard,
+  SettingsRow,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
@@ -34,7 +35,6 @@ import { StatusLinePreview } from "@/composer/statusline/preview";
 import { useComposerStatusLine } from "@/composer/statusline/use-composer-statusline";
 import { useToast } from "@/contexts/toast-context";
 import { PluginIconView } from "@/plugins/icons";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -119,27 +119,25 @@ function StatusLineItemRow({
     [item.key, onSetVisible],
   );
 
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, isFirst ? null : settingsStyles.rowBorder, styles.row],
-    [isFirst],
+  const leading = useMemo(
+    () =>
+      item.kind === "builtin" ? (
+        <ThemedBuiltinItemIcon Icon={BUILTIN_ICONS[item.id]} uniProps={mutedColorMapping} />
+      ) : (
+        <ThemedPluginIconView
+          icon={item.group.icon}
+          size={ICON_SIZE.md}
+          uniProps={mutedColorMapping}
+        />
+      ),
+    [item],
   );
-
   return (
-    <View style={rowStyle} testID={`composer-statusline-setting-item-${item.key}`}>
-      <View style={styles.rowMain}>
-        {item.kind === "builtin" ? (
-          <ThemedBuiltinItemIcon Icon={BUILTIN_ICONS[item.id]} uniProps={mutedColorMapping} />
-        ) : (
-          <ThemedPluginIconView
-            icon={item.group.icon}
-            size={ICON_SIZE.md}
-            uniProps={mutedColorMapping}
-          />
-        )}
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {label}
-        </Text>
-      </View>
+    <SettingsRow
+      label={label}
+      testID={`composer-statusline-setting-item-${item.key}`}
+      leading={leading}
+    >
       <View style={styles.rowActions}>
         <Button
           variant="outline"
@@ -175,7 +173,7 @@ function StatusLineItemRow({
           testID={`composer-statusline-toggle-${item.key}`}
         />
       </View>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -279,7 +277,7 @@ export function StatusLineSection(): ReactElement {
           trailing={resetTrailing}
           testID="composer-statusline-items-section"
         >
-          <View style={settingsStyles.card}>
+          <SettingsCard>
             {items.map((item, index) => (
               <StatusLineItemRow
                 key={item.key}
@@ -292,7 +290,7 @@ export function StatusLineSection(): ReactElement {
                 onSetVisible={setItemVisible}
               />
             ))}
-          </View>
+          </SettingsCard>
         </SettingsSection>
       ) : null}
     </>
@@ -302,16 +300,6 @@ export function StatusLineSection(): ReactElement {
 const styles = StyleSheet.create((theme) => ({
   preview: {
     marginTop: theme.spacing[3],
-  },
-  row: {
-    gap: theme.spacing[2],
-  },
-  rowMain: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    minWidth: 0,
   },
   rowActions: {
     flexDirection: "row",

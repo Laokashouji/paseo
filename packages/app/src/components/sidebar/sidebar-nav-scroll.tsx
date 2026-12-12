@@ -1,9 +1,8 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ScrollView, type LayoutChangeEvent } from "react-native";
-import { type GestureType, ScrollView as GHScrollView } from "react-native-gesture-handler";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { View, ScrollView, type LayoutChangeEvent } from "react-native";
+import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarNavResizeHandle } from "@/components/sidebar/sidebar-nav-resize-handle";
-import { useVisibleSidebarNavItems } from "@/components/sidebar/sidebar-nav-rows";
 import {
   SidebarNavSectionContext,
   type SidebarNavLayoutSnapshot,
@@ -13,7 +12,8 @@ import { isNative as platformIsNative } from "@/constants/platform";
 import { useSidebarNavLayoutStore } from "@/stores/sidebar-nav-layout-store";
 
 export interface SidebarNavScrollProps {
-  closeGestureRef?: RefObject<GestureType | undefined>;
+  itemCount: number;
+  embedded?: boolean;
   children: ReactNode;
 }
 
@@ -22,8 +22,7 @@ export interface SidebarNavScrollProps {
  * with the draggable divider below it. The divider is a sibling because
  * Unistyles does not patch the gesture-handler ScrollView.
  */
-export function SidebarNavScroll({ closeGestureRef, children }: SidebarNavScrollProps) {
-  const visibleNavCount = useVisibleSidebarNavItems().length;
+export function SidebarNavScroll({ itemCount, embedded, children }: SidebarNavScrollProps) {
   const setMaxHeight = useSidebarNavLayoutStore((state) => state.setMaxHeight);
   const resetMaxHeight = useSidebarNavLayoutStore((state) => state.resetMaxHeight);
   const [dragHeight, setDragHeight] = useState<number | null>(null);
@@ -88,34 +87,40 @@ export function SidebarNavScroll({ closeGestureRef, children }: SidebarNavScroll
     [dragHeight],
   );
 
+  let content;
+  if (embedded) {
+    content = <View onLayout={handleContainerLayout}>{children}</View>;
+  } else if (platformIsNative) {
+    content = (
+      <GHScrollView
+        onLayout={handleContainerLayout}
+        style={scrollStyle}
+        showsVerticalScrollIndicator={false}
+        alwaysBounceVertical={false}
+        testID="sidebar-nav-scroll"
+      >
+        {children}
+      </GHScrollView>
+    );
+  } else {
+    content = (
+      <ScrollView
+        onLayout={handleContainerLayout}
+        style={scrollStyle}
+        showsVerticalScrollIndicator={false}
+        alwaysBounceVertical={false}
+        testID="sidebar-nav-scroll"
+      >
+        {children}
+      </ScrollView>
+    );
+  }
+
   return (
     <SidebarNavSectionContext.Provider value={sectionContextValue}>
-      {platformIsNative ? (
-        <GHScrollView
-          // Same contract as the workspace list: vertical drags scroll the nav
-          // block, a clear horizontal intent still activates the close pan.
-          simultaneousHandlers={closeGestureRef}
-          onLayout={handleContainerLayout}
-          style={scrollStyle}
-          showsVerticalScrollIndicator={false}
-          alwaysBounceVertical={false}
-          testID="sidebar-nav-scroll"
-        >
-          {children}
-        </GHScrollView>
-      ) : (
-        <ScrollView
-          onLayout={handleContainerLayout}
-          style={scrollStyle}
-          showsVerticalScrollIndicator={false}
-          alwaysBounceVertical={false}
-          testID="sidebar-nav-scroll"
-        >
-          {children}
-        </ScrollView>
-      )}
+      {content}
       <SidebarNavResizeHandle
-        resizable={visibleNavCount > 1}
+        resizable={itemCount > 1}
         onDragStart={handleDragStart}
         onDragDelta={handleDragDelta}
         onDragEnd={handleDragEnd}

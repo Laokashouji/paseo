@@ -79,6 +79,9 @@ def:
         - "packages/app/src/components/left-sidebar.tsx"
         - "packages/app/src/components/sidebar/sidebar-header-row.tsx"
         - "packages/app/src/components/sidebar/sidebar-nav-*"
+        - "packages/app/src/components/sidebar/sidebar-list-scroll.test.ts"
+        - "packages/app/src/components/sidebar/phone/internal/plugins-group.tsx"
+        - "packages/app/src/components/sidebar/phone/internal/floating-controls.browser.test.tsx"
         - "packages/app/src/stores/sidebar-nav-layout-store*"
 
     - title: "6. 底部一键归档内置插件与底栏动作插槽（session-archive）"
@@ -89,6 +92,8 @@ def:
         - "packages/app/src/plugins/composer-action-items/**"
         - "packages/app/src/plugins/gallery/builtin-settings-section.tsx"
         - "packages/app/src/plugins/session-archive.test.ts"
+        - "packages/app/package.json"
+        - "package-lock.json"
         - "packages/server/src/server/plugins/builtin/**"
 
     - title: "7. 跨端 Markdown 表格换行、列宽保护与宽屏展开增强"
@@ -132,6 +137,7 @@ def:
         侧边栏工作区元信息拆分为静态身份行（分支、同名去重项目、保留全名主机徽章）与动态交付行（PR、CI、服务、标签与插件角标），并在运行中/等待中等高优先级状态遮蔽已完成未读对话时于标题行尾展示绿色圆点与待查看数量；对话框下方独立挂载可配置 StatusLine，默认左侧展示工作目录/分支/diff/PR、右侧展示上下文分段条/额度/缓存命中率，支持 1/2 行布局、排序显隐与插件扩展位（`addComposerStatusItem`）。
       globs:
         - "packages/app/src/components/sidebar/sidebar-workspace-row-content.tsx"
+        - "packages/app/src/components/sidebar/sidebar-workspace-row-content.browser.test.tsx"
         - "packages/app/src/components/sidebar/workspace-attention-count.tsx"
         - "packages/app/src/components/sidebar/sidebar-labels.test.ts"
         - "packages/app/src/components/sidebar/sidebar-project-filter.test.ts"

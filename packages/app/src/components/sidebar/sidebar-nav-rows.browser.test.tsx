@@ -7,13 +7,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { page, userEvent } from "vitest/browser";
 import { i18n as testI18n } from "@/i18n/i18next";
 import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
-import type { SidebarNavItem } from "@/sidebar-nav/model";
-import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import type { PluginSidebarNavItem } from "@/sidebar-nav/model";
 import { useSidebarNavLayoutStore } from "@/stores/sidebar-nav-layout-store";
 
 const mockPush = vi.fn();
 let mockPathname = "/workspace/test";
-let mockNavItems: SidebarNavItem<"header">[] = [];
 
 vi.mock("expo-router", () => ({
   router: {
@@ -22,14 +20,6 @@ vi.mock("expo-router", () => ({
   usePathname: () => mockPathname,
   useGlobalSearchParams: () => ({}),
   useLocalSearchParams: () => ({}),
-}));
-
-vi.mock("@/sidebar-nav/use-sidebar-nav-items", () => ({
-  useSidebarNavItems: () => ({
-    items: mockNavItems,
-    setVisible: vi.fn(),
-    move: vi.fn(),
-  }),
 }));
 
 let SidebarNavRows: typeof import("./sidebar-nav-rows").SidebarNavRows;
@@ -43,7 +33,7 @@ beforeAll(async () => {
   ({ SidebarNavScroll } = await import("./sidebar-nav-scroll"));
 });
 
-function makeLegacyPluginItem(id: string, title: string, icon: string): SidebarNavItem<"header"> {
+function makeLegacyPluginItem(id: string, title: string, icon: string): PluginSidebarNavItem {
   const group: PluginSidebarGroup = {
     kind: "legacy",
     key: `plugin:demo:${id}`,
@@ -76,12 +66,12 @@ function makeLegacyPluginItem(id: string, title: string, icon: string): SidebarN
   };
 }
 
-function makeTwelveNavItems(): SidebarNavItem<"header">[] {
+function makeTwelveNavItems(): PluginSidebarNavItem[] {
   return [
-    { kind: "builtin", key: "new-workspace", id: "new-workspace", visible: true },
+    makeLegacyPluginItem("projects", "项目导航", "Folder"),
     makeLegacyPluginItem("notes", "笔记", "FileText"),
-    { kind: "builtin", key: "search", id: "search", visible: true },
-    { kind: "builtin", key: "schedules", id: "schedules", visible: true },
+    makeLegacyPluginItem("search", "资料检索", "Folder"),
+    makeLegacyPluginItem("calendar", "工作日历", "Folder"),
     makeLegacyPluginItem("feishu", "飞书", "MessageSquare"),
     makeLegacyPluginItem("mew", "Mew", "Inbox"),
     makeLegacyPluginItem("drama", "短剧创作中心", "Film"),
@@ -212,8 +202,7 @@ const TEST_NAV_GROUP_STYLE = { gap: 2, paddingBottom: 6 } as const;
 const TEST_WORKSPACES_STYLE = { flex: 1, padding: 12 } as const;
 const TEST_WORKSPACES_TEXT_STYLE = { color: "#666666" } as const;
 
-async function mountSidebarNav(items: SidebarNavItem<"header">[]) {
-  mockNavItems = items;
+async function mountSidebarNav(items: PluginSidebarNavItem[]) {
   await testI18n.changeLanguage("zh-CN");
 
   const container = document.createElement("div");
@@ -236,8 +225,12 @@ async function mountSidebarNav(items: SidebarNavItem<"header">[]) {
     root.render(
       <QueryClientProvider client={queryClient}>
         <View style={TEST_ROOT_STYLE}>
-          <SidebarNavScroll>
-            <SidebarNavRows style={TEST_NAV_GROUP_STYLE} onBeforeNavigate={onBeforeNavigate} />
+          <SidebarNavScroll itemCount={items.length}>
+            <SidebarNavRows
+              items={items}
+              style={TEST_NAV_GROUP_STYLE}
+              onBeforeNavigate={onBeforeNavigate}
+            />
           </SidebarNavScroll>
           <View style={TEST_WORKSPACES_STYLE}>
             <Text style={TEST_WORKSPACES_TEXT_STYLE}>已置顶 / Workspaces</Text>
@@ -256,7 +249,6 @@ beforeEach(() => {
   mockPush.mockReset();
   mockPathname = "/workspace/test";
   useSidebarNavLayoutStore.setState({ maxHeight: null });
-  useKeyboardShortcutsStore.setState({ commandCenterOpen: false });
 });
 
 afterEach(async () => {
@@ -272,7 +264,7 @@ describe("SidebarNavRows overflow menu and resize handle", () => {
     const { onBeforeNavigate } = await mountSidebarNav(makeTwelveNavItems());
 
     await waitForCondition(() => {
-      expect(queryTestId("sidebar-global-new-workspace")).not.toBeNull();
+      expect(queryTestId("plugin-sidebar-demo-projects")).not.toBeNull();
       expect(queryTestId("plugin-sidebar-demo-feishu")).not.toBeNull();
       expect(queryTestId("plugin-sidebar-demo-mew")).toBeNull();
       const trigger = requireTestId("sidebar-nav-overflow-trigger");
@@ -318,7 +310,7 @@ describe("SidebarNavRows overflow menu and resize handle", () => {
 
     const handle = requireTestId("sidebar-nav-resize-handle");
     const rowHeight = Math.ceil(
-      requireTestId("sidebar-global-new-workspace").getBoundingClientRect().height,
+      requireTestId("plugin-sidebar-demo-projects").getBoundingClientRect().height,
     );
     const rowPitch = rowHeight + 2;
 
@@ -345,24 +337,24 @@ describe("SidebarNavRows overflow menu and resize handle", () => {
     // Drag all the way up: collapses to 0 inline items + More (12).
     dispatchPointerDrag(requireTestId("sidebar-nav-resize-handle"), -500);
     await waitForCondition(() => {
-      expect(queryTestId("sidebar-global-new-workspace")).toBeNull();
+      expect(queryTestId("plugin-sidebar-demo-projects")).toBeNull();
       expect(requireTestId("sidebar-nav-overflow-trigger").parentElement?.textContent).toContain(
         "12",
       );
     });
 
-    // Opening More now exposes Search, which closes the overflow menu and opens Command Center.
+    // All items, including the search plugin, remain reachable when collapsed.
     act(() => {
       requireTestId("sidebar-nav-overflow-trigger").click();
     });
     await waitForCondition(() => {
-      expect(queryTestId("sidebar-search")).not.toBeNull();
+      expect(queryTestId("plugin-sidebar-demo-search")).not.toBeNull();
     });
     act(() => {
-      requireTestId("sidebar-search").click();
+      requireTestId("plugin-sidebar-demo-search").click();
     });
     await waitForCondition(() => {
-      expect(useKeyboardShortcutsStore.getState().commandCenterOpen).toBe(true);
+      expect(mockPush).toHaveBeenCalledWith("/h/local/plugin/demo/sidebar/search");
       expect(queryTestId("sidebar-nav-overflow-menu")).toBeNull();
     });
 

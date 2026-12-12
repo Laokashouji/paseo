@@ -1,20 +1,7 @@
 import { router, usePathname } from "expo-router";
-import CalendarClock from "lucide-react-native/icons/calendar-clock";
-import Plus from "lucide-react-native/icons/plus";
-import Search from "lucide-react-native/icons/search";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import MoreHorizontal from "lucide-react-native/icons/ellipsis";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentType,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Text,
@@ -45,49 +32,25 @@ import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { MenuRoot, MenuSurface, useMenuContext } from "@/components/ui/menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useShortcutKeys } from "@/keyboard";
-import { buildPluginSurfaceRoute } from "@/plugins/routes";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
-import { useHostFeature } from "@/runtime/host-features";
-import {
-  builtinSidebarNavLabelKey,
-  builtinSidebarNavShortcutAction,
-  type BuiltinSidebarNavId,
-  type SidebarNavItem,
-} from "@/sidebar-nav/model";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
-import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { selectHostFeature } from "@/runtime/host-features";
+import { shownSidebarItems, useSidebarArrangement, type PluginSidebarNavItem } from "@/sidebar-nav";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
+import { useSessionStore } from "@/stores/session-store";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
+
 import { useSidebarNavLayoutStore } from "@/stores/sidebar-nav-layout-store";
-import { buildNewWorkspaceRoute, buildSchedulesRoute } from "@/utils/host-routes";
+import { buildPluginSurfaceRoute } from "@/plugins/routes";
 
-interface SidebarNavRowProps {
-  onBeforeNavigate?: () => void;
-  /** Called before opening Command Center from the overflow menu so the menu closes first. */
-  onBeforeOpenSearch?: () => void;
-}
-
-interface SidebarNavRowsProps {
-  onBeforeNavigate?: () => void;
-  /** Style for the group wrapper, which the sidebar owns. */
-  style?: StyleProp<ViewStyle>;
-  /** Sits to the right of the first row, which shrinks to make room. */
-  firstRowTrailing?: ReactNode;
-}
-
-/** The top-level items the user keeps visible, in display order. */
+/** The top-level plugin items the user keeps visible, in display order. */
 export function useVisibleSidebarNavItems() {
-  const { items } = useSidebarNavItems("header");
-  return useMemo(() => items.filter((item) => item.visible), [items]);
+  const { arrangement } = useSidebarArrangement("wide");
+  return useMemo(() => shownSidebarItems(arrangement.header), [arrangement]);
 }
 
-function isSidebarNavItemActive(item: SidebarNavItem<"header">, pathname: string): boolean {
-  if (item.kind === "builtin") {
-    if (item.id === "schedules") return pathname.includes("/schedules");
-    return false;
-  }
+function isSidebarNavItemActive(item: PluginSidebarNavItem, pathname: string): boolean {
   if (item.group.kind === "legacy") {
     const identity = { kind: "sidebar", id: item.group.contributionId } as const;
     return item.group.targets.some(
@@ -97,35 +60,6 @@ function isSidebarNavItemActive(item: SidebarNavItem<"header">, pathname: string
     );
   }
   return false;
-}
-
-function renderNavItem(
-  item: SidebarNavItem<"header">,
-  options: {
-    fallbackAnchorRef: RefObject<View | null>;
-    onBeforeNavigate?: () => void;
-    onBeforeOpenSearch?: () => void;
-  },
-) {
-  if (item.kind === "plugin") {
-    return (
-      <PluginSidebarItem
-        key={item.key}
-        group={item.group}
-        section="header"
-        fallbackAnchorRef={options.fallbackAnchorRef}
-        onBeforeNavigate={options.onBeforeNavigate}
-      />
-    );
-  }
-  const Row = BUILTIN_ROWS[item.id];
-  return (
-    <Row
-      key={item.key}
-      onBeforeNavigate={options.onBeforeNavigate}
-      onBeforeOpenSearch={options.onBeforeOpenSearch}
-    />
-  );
 }
 
 const MeasuredNavItem = memo(function MeasuredNavItem({
@@ -158,8 +92,19 @@ const MeasuredNavItem = memo(function MeasuredNavItem({
  * sensible default) and moves remaining items into a secondary "More" menu so
  * long plugin lists never crowd out workspaces.
  */
-export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
-  const visibleItems = useVisibleSidebarNavItems();
+export function SidebarNavRows({
+  items: visibleItems,
+  style,
+  onBeforeNavigate,
+  inline,
+  testID,
+}: {
+  items: readonly PluginSidebarNavItem[];
+  style?: StyleProp<ViewStyle>;
+  onBeforeNavigate?: () => void;
+  inline?: boolean;
+  testID?: string;
+}) {
   const compact = useIsCompactFormFactor();
   const { height: windowHeight } = useWindowDimensions();
   const preferredMaxHeight = useSidebarNavLayoutStore((state) => state.maxHeight);
@@ -318,14 +263,17 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
     sectionContext.snapshotRef.current = snapshot;
   }
 
-  if (visibleItems.length === 0 && !firstRowTrailing) return null;
+  if (visibleItems.length === 0) return null;
 
   const renderedInlineRows = inlineItems.map((item) => (
     <MeasuredNavItem key={item.key} itemKey={item.key} onMeasure={handleMeasureItem}>
-      {renderNavItem(item, {
-        fallbackAnchorRef: groupRef,
-        onBeforeNavigate,
-      })}
+      <PluginSidebarItem
+        group={item.group}
+        section="header"
+        presentation={inline ? "inline" : "row"}
+        fallbackAnchorRef={groupRef}
+        onBeforeNavigate={onBeforeNavigate}
+      />
     </MeasuredNavItem>
   ));
 
@@ -340,22 +288,10 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
       />
     ) : null;
 
-  const [firstInlineRow, ...restInlineRows] = renderedInlineRows;
-  const firstRowContent = firstInlineRow ?? overflowTrigger;
-  const trailingOverflowTrigger = firstInlineRow ? overflowTrigger : null;
-
   return (
-    <View ref={groupRef} collapsable={false} style={style}>
-      {firstRowTrailing ? (
-        <View style={styles.firstRow}>
-          <View style={styles.firstRowItem}>{firstRowContent}</View>
-          {firstRowTrailing}
-        </View>
-      ) : (
-        firstRowContent
-      )}
-      {restInlineRows}
-      {trailingOverflowTrigger}
+    <View ref={groupRef} collapsable={false} style={style} testID={testID}>
+      {renderedInlineRows}
+      {overflowTrigger}
     </View>
   );
 }
@@ -367,7 +303,7 @@ function SidebarNavOverflowMenu({
   onBeforeNavigate,
   onMeasureTrigger,
 }: {
-  items: readonly SidebarNavItem<"header">[];
+  items: readonly PluginSidebarNavItem[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onBeforeNavigate?: () => void;
@@ -390,10 +326,6 @@ function SidebarNavOverflowMenu({
     onOpenChange(false);
     onBeforeNavigate?.();
   }, [onBeforeNavigate, onOpenChange]);
-
-  const handleOverflowBeforeSearch = useCallback(() => {
-    onOpenChange(false);
-  }, [onOpenChange]);
 
   const handleTriggerLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -424,13 +356,15 @@ function SidebarNavOverflowMenu({
       >
         <SidebarHeaderRowInMenuContext.Provider value={true}>
           <View ref={overflowListRef} collapsable={false} style={styles.overflowMenuList}>
-            {items.map((item) =>
-              renderNavItem(item, {
-                fallbackAnchorRef: overflowListRef,
-                onBeforeNavigate: handleOverflowBeforeNavigate,
-                onBeforeOpenSearch: handleOverflowBeforeSearch,
-              }),
-            )}
+            {items.map((item) => (
+              <PluginSidebarItem
+                key={item.key}
+                group={item.group}
+                section="header"
+                fallbackAnchorRef={overflowListRef}
+                onBeforeNavigate={handleOverflowBeforeNavigate}
+              />
+            ))}
           </View>
         </SidebarHeaderRowInMenuContext.Provider>
       </MenuSurface>
@@ -494,17 +428,19 @@ function SidebarNavOverflowTriggerRow({
   );
 }
 
-const SidebarNewWorkspaceRow = memo(function SidebarNewWorkspaceRow({
-  onBeforeNavigate,
-}: SidebarNavRowProps) {
-  const { t } = useTranslation();
-  const shortcutKeys = useShortcutKeys(builtinSidebarNavShortcutAction("new-workspace"));
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
-  const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;
-  const activeWorkspaceId = activeWorkspaceSelection?.workspaceId ?? null;
-  const activeWorkspace = useWorkspace(activeWorkspaceServerId, activeWorkspaceId);
-  const supportsWorkspaceMultiplicity = useHostFeature(
-    activeWorkspaceServerId,
+export function resolveOpenNewWorkspaceRoute(
+  sessionState: ReturnType<typeof useSessionStore.getState>,
+  serverId: string | null,
+  workspaceId: string | null,
+) {
+  if (!serverId) {
+    return buildNewWorkspaceRoute();
+  }
+
+  const activeWorkspace = selectWorkspace(sessionState, serverId, workspaceId);
+  const supportsWorkspaceMultiplicity = selectHostFeature(
+    sessionState,
+    serverId,
     "workspaceMultiplicity",
   );
   const canUseActiveWorkspaceContext = Boolean(
@@ -512,91 +448,36 @@ const SidebarNewWorkspaceRow = memo(function SidebarNewWorkspaceRow({
     (supportsWorkspaceMultiplicity || canCreateWorktreeForProjectKind(activeWorkspace.projectKind)),
   );
 
-  const handlePress = useCallback(() => {
+  return buildNewWorkspaceRoute(
+    activeWorkspace && canUseActiveWorkspaceContext
+      ? {
+          serverId,
+          sourceDirectory: activeWorkspace.projectRootPath,
+          projectId: activeWorkspace.projectId,
+        }
+      : { serverId },
+  );
+}
+
+/** Opens New workspace, in the active workspace's project when its host can make another one. */
+export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
+  const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;
+  const activeWorkspaceId = activeWorkspaceSelection?.workspaceId ?? null;
+
+  return useCallback(() => {
     onBeforeNavigate?.();
-    router.push(
-      activeWorkspaceServerId
-        ? buildNewWorkspaceRoute(
-            activeWorkspace && canUseActiveWorkspaceContext
-              ? {
-                  serverId: activeWorkspaceServerId,
-                  sourceDirectory: activeWorkspace.projectRootPath,
-                  projectId: activeWorkspace.projectId,
-                }
-              : { serverId: activeWorkspaceServerId },
-          )
-        : buildNewWorkspaceRoute(),
+    router.navigate(
+      resolveOpenNewWorkspaceRoute(
+        useSessionStore.getState(),
+        activeWorkspaceServerId,
+        activeWorkspaceId,
+      ),
     );
-  }, [activeWorkspace, activeWorkspaceServerId, canUseActiveWorkspaceContext, onBeforeNavigate]);
-
-  return (
-    <SidebarHeaderRow
-      icon={Plus}
-      label={t(builtinSidebarNavLabelKey("new-workspace"))}
-      onPress={handlePress}
-      testID="sidebar-global-new-workspace"
-      variant="compact"
-      shortcutKeys={shortcutKeys}
-    />
-  );
-});
-
-function SidebarSearchRow({ onBeforeOpenSearch }: SidebarNavRowProps) {
-  const { t } = useTranslation();
-  const shortcutKeys = useShortcutKeys(builtinSidebarNavShortcutAction("search"));
-  const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
-  const handlePress = useCallback(() => {
-    onBeforeOpenSearch?.();
-    setCommandCenterOpen(true);
-  }, [onBeforeOpenSearch, setCommandCenterOpen]);
-
-  return (
-    <SidebarHeaderRow
-      icon={Search}
-      label={t(builtinSidebarNavLabelKey("search"))}
-      onPress={handlePress}
-      testID="sidebar-search"
-      variant="compact"
-      shortcutKeys={shortcutKeys}
-    />
-  );
+  }, [activeWorkspaceId, activeWorkspaceServerId, onBeforeNavigate]);
 }
-
-function SidebarSchedulesRow({ onBeforeNavigate }: SidebarNavRowProps) {
-  const { t } = useTranslation();
-  const pathname = usePathname();
-  const handlePress = useCallback(() => {
-    onBeforeNavigate?.();
-    router.push(buildSchedulesRoute());
-  }, [onBeforeNavigate]);
-
-  return (
-    <SidebarHeaderRow
-      icon={CalendarClock}
-      label={t(builtinSidebarNavLabelKey("schedules"))}
-      onPress={handlePress}
-      isActive={pathname.includes("/schedules")}
-      testID="sidebar-schedules"
-      variant="compact"
-    />
-  );
-}
-
-const BUILTIN_ROWS: Record<BuiltinSidebarNavId, ComponentType<SidebarNavRowProps>> = {
-  "new-workspace": SidebarNewWorkspaceRow,
-  search: SidebarSearchRow,
-  schedules: SidebarSchedulesRow,
-};
 
 const styles = StyleSheet.create((theme) => ({
-  firstRow: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  firstRowItem: {
-    flex: 1,
-    minWidth: 0,
-  },
   overflowTrailing: {
     flexDirection: "row",
     alignItems: "center",

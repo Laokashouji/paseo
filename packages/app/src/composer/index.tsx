@@ -57,7 +57,8 @@ import {
   useChatQuoteStore,
 } from "@/chat-quotes";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
   controlSizingForLayout,
   TOOLBAR_CONTROL_GAP,
@@ -275,8 +276,13 @@ function resolveIsDesktopWebBreakpoint(isMobile: boolean): boolean {
   return !hasSoftwareKeyboard && !isMobile;
 }
 
-function resolveCompactLayout(override: boolean | undefined, formFactor: boolean): boolean {
-  return override ?? formFactor;
+function resolveCompactLayout(input: {
+  override: boolean | undefined;
+  formFactor: boolean;
+  viewportWidth: number;
+}): boolean {
+  if (input.viewportWidth < COMPACT_CONTENT_WIDTH) return true;
+  return input.override ?? input.formFactor;
 }
 
 function resolveMessagePlaceholder(
@@ -1371,7 +1377,12 @@ function ComposerContentImpl({
   const effectiveHasExternalContent = hasExternalContent || draftQuotes.length > 0;
 
   const isCompactFormFactor = useIsCompactFormFactor();
-  const isCompactLayout = resolveCompactLayout(isCompactLayoutOverride, isCompactFormFactor);
+  const { width: viewportWidth } = useViewportSnapshot();
+  const isCompactLayout = resolveCompactLayout({
+    override: isCompactLayoutOverride,
+    formFactor: isCompactFormFactor,
+    viewportWidth,
+  });
   const controlSizing = controlSizingForLayout(isCompactFormFactor);
   const toolbarGlyph = toolbarGlyphsFor(controlSizing).icon;
   const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
@@ -1453,8 +1464,6 @@ function ComposerContentImpl({
   const messageInputRef = useRef<MessageInputRef>(null);
   const pluginAttachments = usePluginAttachmentPicker({
     serverId,
-    client,
-    connected: isConnected,
     attachments,
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,

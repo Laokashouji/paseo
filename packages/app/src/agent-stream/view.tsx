@@ -530,6 +530,17 @@ function StreamActionProviders({
   );
 }
 
+function useEffectiveAgentStreamHead(
+  serverId: string,
+  agentId: string,
+  provided: AgentStreamViewProps["streamHead"],
+) {
+  const stored = useSessionStore((state) =>
+    state.sessions[serverId]?.agentStreamHead?.get(agentId),
+  );
+  return provided ?? stored;
+}
+
 const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamViewProps>(
   function AgentStreamView(
     {
@@ -590,10 +601,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const transformTimelineItem = useInstalledTimelineTransform(resolvedServerId);
 
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
-    const sessionStreamHead = useSessionStore((state) =>
-      state.sessions[resolvedServerId]?.agentStreamHead?.get(agentId),
-    );
-    const streamHead = providedStreamHead ?? sessionStreamHead;
+    const streamHead = useEffectiveAgentStreamHead(resolvedServerId, agentId, providedStreamHead);
     useAgentInteractiveCardsSync(resolvedServerId, agentId);
     const isAgentArchived = useSessionStore((state) =>
       Boolean(state.sessions[resolvedServerId]?.agents.get(agentId)?.archivedAt),
@@ -1614,7 +1622,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       olderHistoryProgressKey: progressKey,
                       scrollEnabled: streamScrollEnabled,
                       listStyle: stylesheet.list,
-                      baseListContentContainerStyle: stylesheet.listContentContainer,
+                      baseListContentContainerStyle: isMobile
+                        ? stylesheet.listContentContainerCompact
+                        : stylesheet.listContentContainerWide,
                       forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
                       contentMaxWidth,
                       outlineInset,
@@ -2177,13 +2187,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignSelf: "center",
     paddingHorizontal: theme.spacing[2],
   },
-  listContentContainer: {
+  listContentContainerCompact: {
     paddingVertical: 0,
     flexGrow: 1,
-    paddingHorizontal: {
-      xs: theme.spacing[3],
-      md: theme.spacing[4],
-    },
+    paddingHorizontal: theme.spacing[3],
+  },
+  listContentContainerWide: {
+    paddingVertical: 0,
+    flexGrow: 1,
+    paddingHorizontal: theme.spacing[4],
   },
   forwardListContentContainer: {
     paddingTop: theme.spacing[4],

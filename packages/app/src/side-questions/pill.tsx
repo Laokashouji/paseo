@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import { withUnistyles } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { composerPillStyles } from "@/composer/pill-styles";
+import { pillStyles } from "@/components/ui/pill";
 import { ComposerTrackMark } from "@/composer/tracks";
 import type { Theme } from "@/styles/theme";
 import { buildSideQuestionThreadKey, useSideQuestionStore } from "./store";
@@ -36,11 +36,11 @@ export const SideQuestionPill = memo(function SideQuestionPill({
   }, [agentId, serverId]);
 
   const bodyStyle = useMemo(
-    () => [composerPillStyles.body, isHovered && composerPillStyles.bodyActive],
+    () => [pillStyles.body, isHovered && pillStyles.bodyActive],
     [isHovered],
   );
   const labelStyle = useMemo(
-    () => [composerPillStyles.label, isHovered && composerPillStyles.labelActive],
+    () => [pillStyles.label, isHovered && pillStyles.labelActive],
     [isHovered],
   );
 
@@ -63,7 +63,7 @@ export const SideQuestionPill = memo(function SideQuestionPill({
       onHoverIn={handleHoverIn}
       onHoverOut={handleHoverOut}
       style={bodyStyle}
-      highlightStyle={composerPillStyles.bodyActive}
+      highlightStyle={pillStyles.bodyActive}
     >
       {isPending || hasError ? (
         <ComposerTrackMark bucket={isPending ? "running" : "failed"} />

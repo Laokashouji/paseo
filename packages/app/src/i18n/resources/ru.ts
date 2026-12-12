@@ -107,6 +107,7 @@ export const ru: TranslationResources = {
       workspacePlaceholder: "Поиск рабочих пространств...",
       actionPlaceholder: "Поиск действий...",
       searchingFiles: "Поиск файлов...",
+      clearSearch: "Очистить поиск",
       noMatches: "Нет совпадений",
       actions: "Действия",
       agent: "Агент",
@@ -1416,8 +1417,6 @@ export const ru: TranslationResources = {
     },
     filterEmpty: {
       title: "Нет подходящих рабочих пространств",
-      description:
-        "Измените или очистите фильтры боковой панели, чтобы увидеть рабочие пространства.",
       clear: "Очистить фильтры",
     },
     archived: {
@@ -1428,6 +1427,9 @@ export const ru: TranslationResources = {
     },
     pinned: {
       title: "Закреплённые",
+    },
+    plugins: {
+      title: "Плагины",
     },
     host: {
       noHost: "Нет хоста",
@@ -1440,6 +1442,7 @@ export const ru: TranslationResources = {
       hosts: "Хосты",
       settings: "Настройки",
       closeSidebar: "Закрыть боковую панель",
+      more: "Ещё",
       moreActions: "Дополнительные действия",
     },
     footer: {
@@ -1496,7 +1499,8 @@ export const ru: TranslationResources = {
       },
       empty: {
         title: "Пока нет проектов",
-        description: "Добавьте проект, чтобы начать работу",
+        addProjectDescription: "Открыть папку или репозиторий",
+        importSessionDescription: "Продолжить прошлую сессию агента",
       },
     },
     workspace: {
@@ -1841,26 +1845,6 @@ export const ru: TranslationResources = {
       loading: "Загрузка журналов демона...",
       unavailable: "Журналы демона отсутствуют.",
       loadFailed: "Не удалось загрузить журналы демона: {{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Добавить проект",
-        description: "Откройте папку на своем компьютере",
-      },
-      importSession: {
-        title: "Импортировать сессию",
-        description: "Импортируйте недавние сессии из внешних CLI",
-      },
-      setupProviders: {
-        title: "Настроить провайдеров",
-        description: "Настройте Claude Code, Codex и другие провайдеры",
-      },
-      pairDevice: {
-        title: "Подключить устройство",
-        description: "Подключите свой телефон к этому демону",
-      },
     },
   },
   projectPicker: {
@@ -3253,6 +3237,7 @@ export const ru: TranslationResources = {
           midnight: "Полночь",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Абсолютно чёрная",
           auto: "Системная",
         },
@@ -3280,6 +3265,12 @@ export const ru: TranslationResources = {
           title: "Низ",
           description:
             "Выберите, какие строки отображаются внизу боковой панели и в каком порядке. «Добавить проект» и ряд значков видны всегда",
+        },
+        plugins: {
+          title: "Плагины",
+        },
+        more: {
+          title: "Меню «Ещё»",
         },
         moveUp: "Переместить вверх",
         moveDown: "Переместить вниз",
@@ -3985,6 +3976,8 @@ export const ru: TranslationResources = {
         saving: "Сохранение...",
         cancel: "Отмена",
       },
+      dangerZone: "Опасная зона",
+      removeHint: "Удаляет проект из Paseo, не затрагивая файлы на диске",
     },
   },
   externalProtocolPrompt: {

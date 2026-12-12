@@ -29,7 +29,8 @@ import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { COMPOSER_PILL_CLEARANCE, COMPOSER_PILL_MIN_HEIGHT } from "@/composer/pill-styles";
+import { PILL_HEIGHT } from "@/components/ui/pill";
+import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
 import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { writeMarkdownToRichClipboard } from "@/utils/rich-clipboard";
@@ -573,8 +574,8 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
     right: 0,
     bottom: {
-      xs: COMPOSER_PILL_MIN_HEIGHT + COMPOSER_PILL_CLEARANCE.compact + 8,
-      md: COMPOSER_PILL_MIN_HEIGHT + COMPOSER_PILL_CLEARANCE.wide + 10,
+      xs: PILL_HEIGHT + COMPOSER_PILL_CLEARANCE.compact + 8,
+      md: PILL_HEIGHT + COMPOSER_PILL_CLEARANCE.wide + 10,
     },
     alignItems: "center",
     paddingHorizontal: theme.spacing[4],
