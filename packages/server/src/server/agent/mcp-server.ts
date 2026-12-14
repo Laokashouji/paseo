@@ -67,6 +67,20 @@ function toWireTool(tool: PaseoToolDefinition): Tool {
 const INTERACTIVE_CARDS_MCP_INSTRUCTIONS =
   'In Paseo foreground chats, prefer a fenced ```paseo-view card (or live `view_show` when updating across turns) over raw Markdown tables or pasted dumps when presenting structured comparisons, charts, review/plan checklists (users can annotate items directly into their reply), multi-field forms, or workspace code/diff/CSV/JSON/screenshot views (use `source: { kind: "file" | "git_diff", ... }` instead of retyping file content). Read the `paseo-cards` skill for the concise schema.';
 
+function createProgressNotifier(context?: McpToolContext): (() => void) | undefined {
+  const progressToken = context?.mcpReq?._meta?.progressToken;
+  if (progressToken === undefined) {
+    return undefined;
+  }
+  let progress = 0;
+  return () => {
+    progress += 1;
+    void context!.mcpReq
+      .notify({ method: "notifications/progress", params: { progressToken, progress } })
+      .catch(() => {});
+  };
+}
+
 export async function createAgentMcpServer(options: AgentMcpServerOptions): Promise<McpServer> {
   const catalog = await createPaseoToolCatalog(options);
   const hasInteractiveCards = catalog.tools.has(INTERACTIVE_CARD_TOOL_NAMES.show);
@@ -101,7 +115,10 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
       },
       async (args: unknown, context?: McpToolContext) =>
         toMcpToolResult(
-          await catalog.executeTool(tool.name, args, { signal: context?.mcpReq?.signal }),
+          await catalog.executeTool(tool.name, args, {
+            signal: context?.mcpReq?.signal,
+            notifyProgress: createProgressNotifier(context),
+          }),
         ),
     );
   }

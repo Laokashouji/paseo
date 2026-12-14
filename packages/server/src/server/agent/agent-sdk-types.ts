@@ -210,6 +210,7 @@ export interface AgentCapabilityFlags {
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
   supportsRewindBoth?: boolean;
+  supportsActiveTurnSteering?: boolean;
   supportsNativeFork?: boolean;
   supportsSideQuestion?: boolean;
 }

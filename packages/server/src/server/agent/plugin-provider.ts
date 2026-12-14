@@ -2375,6 +2375,7 @@ function agentCapabilities(capabilities: readonly string[]): AgentCapabilityFlag
     supportsRewindFiles: supports("session.revert.files"),
     supportsRewindBoth: supports("session.revert.both"),
     supportsNativeFork: supports("session.fork"),
+    supportsActiveTurnSteering: supports("prompt.steer"),
   };
 }
 

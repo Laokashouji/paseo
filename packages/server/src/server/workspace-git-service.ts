@@ -197,6 +197,7 @@ export interface WorkspaceGitRuntimeSnapshot {
     isGit: boolean;
     repoRoot: string | null;
     mainRepoRoot: string | null;
+    worktreeRelativeCwd: string | null;
     currentBranch: string | null;
     headLabel?: string | null;
     headSha?: string;
@@ -4291,6 +4292,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       isGit: true,
       repoRoot: checkoutStatus.repoRoot,
       mainRepoRoot: checkoutStatus.mainRepoRoot,
+      worktreeRelativeCwd: checkoutStatus.worktreeRelativeCwd,
       currentBranch: checkoutStatus.currentBranch,
       ...(checkoutStatus.headLabel ? { headLabel: checkoutStatus.headLabel } : {}),
       headSha: facts.isGit ? facts.pullRequestLookupTarget?.headSha : undefined,
@@ -5520,6 +5522,7 @@ function buildNotGitSnapshot(cwd: string): WorkspaceGitRuntimeSnapshot {
       isGit: false,
       repoRoot: null,
       mainRepoRoot: null,
+      worktreeRelativeCwd: null,
       currentBranch: null,
       remoteUrl: null,
       isPaseoOwnedWorktree: false,

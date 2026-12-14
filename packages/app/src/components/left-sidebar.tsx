@@ -2,6 +2,7 @@ import { router, usePathname } from "expo-router";
 import { SidebarViewSlot } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import type { LucideIcon } from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import Server from "lucide-react-native/icons/server";
@@ -131,6 +132,7 @@ function DevBuildBadge({ label }: { label: string }) {
 
 interface SidebarLabels {
   addProject: string;
+  archived: string;
   hosts: string;
   newWorkspace: string;
   schedules: string;
@@ -197,6 +199,12 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     [isCompactLayout, pathname, sidebarOriginWorkspace],
   );
 
+  const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
+
+  const handleArchived = useCallback(() => {
+    setCommandCenterOpen(true, { tab: "archived" });
+  }, [setCommandCenterOpen]);
+
   const handleSchedules = useCallback(() => {
     closeSidebar();
     router.push(buildSchedulesRoute());
@@ -205,6 +213,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const labels = useMemo(
     (): SidebarLabels => ({
       addProject: t("sidebar.actions.addProject"),
+      archived: t("sidebar.archived.title"),
       hosts: t("sidebar.actions.hosts"),
       newWorkspace: t(builtinSidebarNavLabelKey("new-workspace")),
       schedules: t(builtinSidebarNavLabelKey("schedules")),
@@ -404,6 +413,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
           {!isCompactLayout ? (
             <SidebarFooter
               handleOpenProject={handleOpenProject}
+              handleArchived={handleArchived}
               handleSchedules={handleSchedules}
               handleSettings={handleSettings}
               labels={labels}
@@ -422,6 +432,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       closeSidebar,
       desktopTopScrimHeight,
       handleAddHost,
+      handleArchived,
       handleManageHosts,
       handleOpenHostSettings,
       handleOpenProject,
@@ -821,6 +832,7 @@ function IconTooltipContent({
 
 export function SidebarFooter({
   handleOpenProject,
+  handleArchived,
   handleSchedules,
   handleSettings,
   labels,
@@ -830,10 +842,12 @@ export function SidebarFooter({
   onBeforeNavigate,
 }: {
   handleOpenProject: () => void;
+  handleArchived: () => void;
   handleSchedules: () => void;
   handleSettings: () => void;
   labels: {
     addProject: string;
+    archived: string;
     hosts: string;
     schedules: string;
     settings: string;
@@ -851,8 +865,8 @@ export function SidebarFooter({
   const isInline = (action: SidebarFooterAction) => inline.includes(action);
 
   // One line of icons: Add project, Usage (unless the Usage item above opens it), Hosts,
-  // Schedules, then Help and Settings at the end. Actions that don't fit move behind a caret
-  // before Settings.
+  // Schedules, Archived, then Help and Settings at the end. Actions that don't fit move behind
+  // a caret before Settings.
   return (
     <UsageSidebarRoot>
       <View style={styles.footerContainer} testID="sidebar-footer">
@@ -884,6 +898,14 @@ export function SidebarFooter({
               icon={builtinSidebarNavIcon("schedules")}
             />
           ) : null}
+          {isInline("archived") ? (
+            <FooterIconButton
+              onPress={handleArchived}
+              testID="sidebar-archived"
+              label={labels.archived}
+              icon={Archive}
+            />
+          ) : null}
           <View style={styles.footerSpacer} />
           {isInline("help") ? <SidebarHelpMenu /> : null}
           {overflow.length > 0 ? (
@@ -891,6 +913,7 @@ export function SidebarFooter({
               actions={overflow}
               labels={labels}
               onAddProject={handleOpenProject}
+              onArchived={handleArchived}
               onSchedules={handleSchedules}
               onSettings={handleSettings}
               onAddHost={handleAddHost}

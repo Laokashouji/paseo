@@ -2,6 +2,11 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.21.503 - 2026-12-14
+
+- 同步上游 0.21.3。可在命令中心预览并恢复已归档的工作区和 Agent，用 Cmd/Ctrl+Shift+T 重新打开刚关闭的标签页。
+- 对话进行时逐行显示工具调用，轮次结束后再折叠为摘要。
+
 ## 0.21.502 - 2026-12-12
 
 ### 修复

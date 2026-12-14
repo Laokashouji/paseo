@@ -1,3 +1,4 @@
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { resolveMarkdownFileDirectory } from "@/components/markdown/image-source";
 import { useMarkdownBreakoutWidthVar } from "@/components/markdown/table-breakout";
@@ -35,6 +36,13 @@ export function FileMarkdownPreview({
     horizontalInset: SPACING[2] * 2,
     subtractPadding: true,
   });
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `file-preview:${serverId ?? "local"}:${workspaceRoot ?? ""}:${filePath}`,
+      ephemeral: true,
+    }),
+    [filePath, serverId, workspaceRoot],
+  );
 
   return (
     <View
@@ -67,14 +75,16 @@ export function FileMarkdownPreview({
           {...environment}
           relativePathBase={relativePathBase ?? undefined}
         >
-          <MarkdownRenderer
-            text={document.body}
-            allowTableBreakout
-            filePath={filePath}
-            workspaceRoot={workspaceRoot}
-            client={client}
-            serverId={serverId}
-          />
+          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+            <MarkdownRenderer
+              text={document.body}
+              allowTableBreakout
+              filePath={filePath}
+              workspaceRoot={workspaceRoot}
+              client={client}
+              serverId={serverId}
+            />
+          </MarkdownOccurrenceContext.Provider>
         </AssistantFileLinkResolverProvider>
       </View>
     </View>

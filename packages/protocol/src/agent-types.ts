@@ -206,6 +206,7 @@ export interface AgentCapabilityFlags {
   supportsRewindBoth?: boolean;
   supportsNativeFork?: boolean;
   supportsSideQuestion?: boolean;
+  supportsActiveTurnSteering?: boolean;
 }
 
 export interface AgentSideQuestionTurn {
