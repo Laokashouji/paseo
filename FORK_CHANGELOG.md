@@ -2,6 +2,12 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.21.504 - 2026-12-14
+
+### 修复
+
+- 修复 Antigravity 的 Artifacts 审阅面板将 Markdown 文档显示为纯文本源码的问题，默认改用 Paseo 原生 Markdown 渲染器展示（支持标题、表格、代码块高亮与 Mermaid 图表），并保留「原文 / 预览」一键切换。
+
 ## 0.21.503 - 2026-12-14
 
 - 同步上游 0.21.3。可在命令中心预览并恢复已归档的工作区和 Agent，用 Cmd/Ctrl+Shift+T 重新打开刚关闭的标签页。

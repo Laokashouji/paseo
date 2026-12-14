@@ -1,5 +1,12 @@
 import { useRpc, useSubscription, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
-import { copyText, Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import {
+  copyText,
+  Icon,
+  Markdown,
+  ScrollView,
+  TextInput,
+  useToast,
+} from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
@@ -23,6 +30,12 @@ interface ArtifactContentState {
   error: string | null;
 }
 
+const MARKDOWN_EXT_PATTERN = /\.(?:md|markdown|mdx)$/i;
+
+export function isMarkdownArtifact(fileName: string): boolean {
+  return MARKDOWN_EXT_PATTERN.test(fileName.trim());
+}
+
 export function ArtifactsPanel({
   params,
   theme,
@@ -33,6 +46,7 @@ export function ArtifactsPanel({
   const [snapshot, setSnapshot] = useState<ArtifactsSnapshot | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(params.path ?? null);
   const [contentState, setContentState] = useState<ArtifactContentState | null>(null);
+  const [showRaw, setShowRaw] = useState(false);
   const [showReviseInput, setShowReviseInput] = useState(false);
   const [reviseComment, setReviseComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -107,7 +121,12 @@ export function ArtifactsPanel({
 
   const handleSelectArtifact = useCallback((targetPath: string) => {
     setSelectedPath(targetPath);
+    setShowRaw(false);
     setShowReviseInput(false);
+  }, []);
+
+  const handleToggleRaw = useCallback(() => {
+    setShowRaw((prev) => !prev);
   }, []);
 
   const handleCopyPath = useCallback(() => {
@@ -245,9 +264,11 @@ export function ArtifactsPanel({
           contentState={contentState}
           theme={theme}
           styles={styles}
+          showRaw={showRaw}
           showReviseInput={showReviseInput}
           reviseComment={reviseComment}
           submitting={submitting}
+          onToggleRaw={handleToggleRaw}
           onChangeReviseComment={setReviseComment}
           onCopyPath={handleCopyPath}
           onApprove={handleApprovePress}
@@ -286,9 +307,11 @@ function ArtifactBody({
   contentState,
   theme,
   styles,
+  showRaw,
   showReviseInput,
   reviseComment,
   submitting,
+  onToggleRaw,
   onChangeReviseComment,
   onCopyPath,
   onApprove,
@@ -299,9 +322,11 @@ function ArtifactBody({
   contentState: ArtifactContentState | null;
   theme: PluginAgentPanelProps["theme"];
   styles: ReturnType<typeof useStyles>;
+  showRaw: boolean;
   showReviseInput: boolean;
   reviseComment: string;
   submitting: boolean;
+  onToggleRaw: () => void;
   onChangeReviseComment: (text: string) => void;
   onCopyPath: () => void;
   onApprove: () => void;
@@ -309,6 +334,7 @@ function ArtifactBody({
   onCancelRevise: () => void;
 }) {
   const primaryStyle = submitting ? styles.primaryBtnDisabled : styles.primaryBtn;
+  const isMarkdown = isMarkdownArtifact(artifact.fileName);
 
   return (
     <>
@@ -323,6 +349,11 @@ function ArtifactBody({
                 <Text style={styles.feedbackBadgeText}>待确认</Text>
               </View>
             ) : null}
+            {isMarkdown ? (
+              <Pressable onPress={onToggleRaw}>
+                <Text style={styles.linkText}>{showRaw ? "预览" : "原文"}</Text>
+              </Pressable>
+            ) : null}
             <Pressable onPress={onCopyPath}>
               <Text style={styles.linkText}>复制路径</Text>
             </Pressable>
@@ -332,7 +363,11 @@ function ArtifactBody({
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-        <ArtifactContentView contentState={contentState} styles={styles} />
+        <ArtifactContentView
+          contentState={contentState}
+          renderMarkdown={isMarkdown && !showRaw}
+          styles={styles}
+        />
       </ScrollView>
 
       <View style={styles.footer}>
@@ -372,22 +407,31 @@ function ArtifactBody({
 
 function ArtifactContentView({
   contentState,
+  renderMarkdown,
   styles,
 }: {
   contentState: ArtifactContentState | null;
+  renderMarkdown: boolean;
   styles: ReturnType<typeof useStyles>;
 }) {
-  if (contentState?.loading) {
+  if (contentState?.loading && !contentState.content) {
     return <Text style={styles.muted}>正在加载正文…</Text>;
   }
   if (contentState?.error) {
     return <Text style={styles.errorText}>{contentState.error}</Text>;
   }
+  const content = contentState?.content ?? "";
   return (
     <>
-      <Text style={styles.bodyText} selectable>
-        {contentState?.content ?? ""}
-      </Text>
+      {renderMarkdown && content ? (
+        <View style={styles.markdownWrap}>
+          <Markdown>{content}</Markdown>
+        </View>
+      ) : (
+        <Text style={styles.bodyText} selectable>
+          {content}
+        </Text>
+      )}
       {contentState?.truncated ? (
         <Text style={styles.muted}>（文档超过 512 KiB，仅展示前段内容）</Text>
       ) : null}
@@ -473,6 +517,7 @@ function useStyles(theme: PluginAgentPanelProps["theme"], compact: boolean) {
         linkText: { color: theme.colors.accent, fontSize: 12, fontWeight: "500" },
         scroll: { flex: 1 },
         scrollContent: { padding: compact ? 12 : 16, gap: 10 },
+        markdownWrap: { width: "100%", minWidth: 0 },
         bodyText: { color: theme.colors.foreground, fontSize: 13, lineHeight: 20 },
         muted: { color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 },
         errorText: { color: theme.colors.statusDanger, fontSize: 12 },

@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginLayoutTab } from "@getpaseo/plugin/client";
 import { compilePlugin } from "../../../server/src/server/plugins/compiler";
+import { isMarkdownArtifact } from "../../../../plugins/antigravity-provider/client/artifacts-panel";
 import { DEFAULT_TRUSTED_PLUGIN_IDS } from "./execution-approval/defaults";
 import { runPluginClientBundle, type PluginClientRuntime } from "./evaluate";
 
@@ -177,5 +178,15 @@ describe("antigravity-provider builtin client bundle", () => {
     await evaluated.cleanup();
     expect(evaluated.workspacePanels).toEqual([]);
     expect(evaluated.composerStatusItems).toEqual([]);
+  });
+
+  it("detects markdown artifacts by file extension so ArtifactsPanel renders rich Markdown by default", () => {
+    expect(isMarkdownArtifact("kmp-ai-infra-tokenplan-migration.md")).toBe(true);
+    expect(isMarkdownArtifact("PLAN.MD")).toBe(true);
+    expect(isMarkdownArtifact("notes.markdown")).toBe(true);
+    expect(isMarkdownArtifact("guide.mdx")).toBe(true);
+    expect(isMarkdownArtifact("kmp-ai-infra-tokenplan-migration.md.metadata.json")).toBe(false);
+    expect(isMarkdownArtifact("report.txt")).toBe(false);
+    expect(isMarkdownArtifact("Makefile")).toBe(false);
   });
 });
