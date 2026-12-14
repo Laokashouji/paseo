@@ -2,6 +2,12 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.21.505 - 2026-12-14
+
+### 修复
+
+- 修复桌面端与 Web 端 Markdown 输入框的缩进列表支持：按 `Tab` 缩进列表时按父级列表标记宽度对齐（如在 `1. ` 下自动缩进 3 空格并重置子级序号为 `1.`），支持多行选区缩进、列表后空行缩进、空子项换行逐级退级与引用块内嵌套列表缩进，并修正 4 空格缩进列表的预览层级。
+
 ## 0.21.504 - 2026-12-14
 
 ### 修复

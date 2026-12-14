@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cdp, userEvent } from "vitest/browser";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { resolveLinkedClipboardMarkdown } from "@/composer/pasted-text.web";
+import { createAssistantMarkdownParser } from "@/utils/assistant-markdown-parser";
 import { ComposerMarkdownInput, type ComposerMarkdownInputProps } from "./markdown-editor.web";
 
 interface MountedEditor {
@@ -776,6 +777,208 @@ describe("ComposerMarkdownInput (web Live Preview)", () => {
       expect((styleTag!.textContent ?? "").length).toBe(initialLength);
     } finally {
       delete (styleTag as unknown as Record<string, unknown>).textContent;
+    }
+  });
+
+  it("visually indents nested bullet, ordered, task, 4-space, and blockquote lists at accurate depths", () => {
+    const twoSpaceBullets = ["- level 0", "  - level 1", "    - level 2"].join("\n");
+    const fourSpaceBullets = ["- level 0", "    - level 1", "        - level 2"].join("\n");
+
+    const mountedTwo = mountEditor({ initialValue: twoSpaceBullets, maxHeight: 300 });
+    const twoLines = Array.from(mountedTwo.container.querySelectorAll(".cm-line")) as HTMLElement[];
+    const twoPaddings = twoLines.map((line) =>
+      Number.parseFloat(getComputedStyle(line).paddingLeft),
+    );
+    expect(twoPaddings[1]).toBeGreaterThan(twoPaddings[0]!);
+    expect(twoPaddings[2]).toBeGreaterThan(twoPaddings[1]!);
+    expect(
+      Array.from(mountedTwo.container.querySelectorAll(".cm-md-bullet-widget")).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["•", "◦", "▪"]);
+
+    // 4-space indented lists must map to depths 0, 1, 2 (not 0, 2, 4).
+    const mountedFour = mountEditor({ initialValue: fourSpaceBullets, maxHeight: 300 });
+    const fourLines = Array.from(
+      mountedFour.container.querySelectorAll(".cm-line"),
+    ) as HTMLElement[];
+    const fourPaddings = fourLines.map((line) =>
+      Number.parseFloat(getComputedStyle(line).paddingLeft),
+    );
+    expect(fourPaddings).toEqual(twoPaddings);
+    expect(
+      Array.from(mountedFour.container.querySelectorAll(".cm-md-bullet-widget")).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["•", "◦", "▪"]);
+
+    // Blockquote nested lists must set --cm-list-depth and hide leading spaces after `> `.
+    const quotedNested = ["> - quoted 0", ">   - quoted 1", ">     - quoted 2"].join("\n");
+    const mountedQuote = mountEditor({ initialValue: quotedNested, maxHeight: 300 });
+    const quoteLines = Array.from(
+      mountedQuote.container.querySelectorAll(".cm-line"),
+    ) as HTMLElement[];
+    const quotePaddings = quoteLines.map((line) =>
+      Number.parseFloat(getComputedStyle(line).paddingLeft),
+    );
+    expect(quotePaddings[1]).toBeGreaterThan(quotePaddings[0]!);
+    expect(quotePaddings[2]).toBeGreaterThan(quotePaddings[1]!);
+    expect(
+      Array.from(mountedQuote.container.querySelectorAll(".cm-md-bullet-widget")).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["•", "◦", "▪"]);
+    expect(quoteLines[1]?.textContent).toBe("◦quoted 1");
+    expect(quoteLines[2]?.textContent).toBe("▪quoted 2");
+
+    // Nested task lists visually indent cleanly too.
+    const nestedTasks = ["- [ ] parent task", "  - [x] child task"].join("\n");
+    const mountedTask = mountEditor({ initialValue: nestedTasks, maxHeight: 300 });
+    const taskLines = Array.from(
+      mountedTask.container.querySelectorAll(".cm-line"),
+    ) as HTMLElement[];
+    expect(Number.parseFloat(getComputedStyle(taskLines[1]!).paddingLeft)).toBeGreaterThan(
+      Number.parseFloat(getComputedStyle(taskLines[0]!).paddingLeft),
+    );
+  });
+
+  it("supports interactive multi-level ordered and mixed list indentation via Tab, Shift+Enter, and Backspace", async () => {
+    const mounted = mountEditor({ initialValue: "", maxHeight: 300 });
+    const { container, inputRef, content } = mounted;
+    const handle = inputRef.current!;
+
+    // Add a sibling button to verify Tab never leaks focus out while indenting lists.
+    const siblingButton = document.createElement("button");
+    siblingButton.textContent = "Next";
+    mounted.container.appendChild(siblingButton);
+
+    act(() => {
+      handle.focus();
+    });
+
+    // Build a 3-level nested ordered list via Shift+Enter and Tab.
+    await userEvent.keyboard(
+      "1. first{Shift>}{Enter}{/Shift}{Tab}child{Shift>}{Enter}{/Shift}{Tab}grandchild",
+    );
+
+    const expectedNested = ["1. first", "   1. child", "      1. grandchild"].join("\n");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe(expectedNested);
+    });
+    expect(document.activeElement).toBe(content);
+
+    // Verify Live Preview renders all three lines as ordered list items with strictly increasing padding.
+    const lines = Array.from(container.querySelectorAll(".cm-line")) as HTMLElement[];
+    expect(lines.length).toBe(3);
+    expect(lines.every((line) => line.classList.contains("cm-md-ordered-line"))).toBe(true);
+    const paddings = lines.map((line) => Number.parseFloat(getComputedStyle(line).paddingLeft));
+    expect(paddings[1]).toBeGreaterThan(paddings[0]!);
+    expect(paddings[2]).toBeGreaterThan(paddings[1]!);
+
+    // Verify the generated Markdown parses as genuine 3-level nested <ol> in CommonMark / markdown-it.
+    const renderedHtml = createAssistantMarkdownParser().render(handle.getText());
+    expect((renderedHtml.match(/<ol>/g) ?? []).length).toBe(3);
+
+    // Extra Tab at the deepest valid stop stays in editor and does not corrupt the list.
+    await userEvent.keyboard("{Tab}");
+    expect(handle.getText()).toBe(expectedNested);
+    expect(document.activeElement).toBe(content);
+
+    // Shift+Enter on empty nested items outdents one level at a time, continuing parent numbering.
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(handle.getText()).toBe(`${expectedNested}\n      2. `);
+
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(handle.getText()).toBe(`${expectedNested}\n   2. `);
+
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(handle.getText()).toBe(`${expectedNested}\n2. `);
+
+    // Final Shift+Enter at top-level empty item exits the list.
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(handle.getText()).toBe(`${expectedNested}\n`);
+  });
+
+  it("indents blank lines after lists, multi-line list selections, and preserves caret when indenting at line start", async () => {
+    const mounted = mountEditor({ initialValue: "1. first\n", maxHeight: 300 });
+    const { container, inputRef, content } = mounted;
+    const handle = inputRef.current!;
+
+    const siblingButton = document.createElement("button");
+    siblingButton.textContent = "Next";
+    mounted.container.appendChild(siblingButton);
+
+    // Pressing Tab on an empty line right after `1. first` indents to 3 spaces so `- ` nests cleanly.
+    act(() => {
+      handle.focus();
+      handle.setSelection({ start: "1. first\n".length, end: "1. first\n".length });
+    });
+    await userEvent.keyboard("{Tab}- sub");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe("1. first\n   - sub");
+    });
+    expect(document.activeElement).toBe(content);
+    expect(container.querySelector(".cm-md-bullet-widget")?.textContent).toBe("◦");
+
+    // Multi-line selection Tab indents all selected list items while keeping relative hierarchy and numbering.
+    const multiSample = ["1. a", "2. b", "   - b1", "3. c"].join("\n");
+    const selStart = multiSample.indexOf("2. b");
+    act(() => {
+      handle.replaceText(multiSample, { start: selStart, end: multiSample.length });
+    });
+    await userEvent.keyboard("{Tab}");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe(["1. a", "   1. b", "      - b1", "   2. c"].join("\n"));
+    });
+    expect(document.activeElement).toBe(content);
+
+    // Pressing Tab when caret sits at line start (before bullet widget) must not explode raw prefix.
+    act(() => {
+      handle.replaceText("- item", { start: 0, end: 0 });
+    });
+    await userEvent.keyboard("{Tab}");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe("  - item");
+    });
+    expect(container.querySelector(".cm-md-bullet-widget")?.textContent).toBe("◦");
+
+    // Backspace after 3-space child marker outdents cleanly to column 0 (no stray leading space).
+    act(() => {
+      handle.replaceText("1. a\n   - child", { start: 10, end: 10 });
+    });
+    await userEvent.keyboard("{Backspace}");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe("1. a\n- child");
+    });
+
+    // Tab on a plain non-list line still moves focus out of the editor.
+    act(() => {
+      handle.replaceText("plain paragraph", { start: 15, end: 15 });
+    });
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(siblingButton);
+  });
+
+  it("previews 4-space and tab-indented empty nested list prefixes at depth 1 without jumping", () => {
+    const mounted = mountEditor({ initialValue: "", maxHeight: 300 });
+    const { container, inputRef } = mounted;
+    const handle = inputRef.current!;
+
+    for (const sample of [
+      "1. first\n   - ",
+      "1. first\n    - ",
+      "1. first\n\t- ",
+      "1. first\n   * ",
+      "1. first\n    * ",
+      "1. first\n\t* ",
+      "> 1. first\n>    - ",
+      "> 1. first\n>    * ",
+    ]) {
+      act(() => {
+        handle.replaceText(sample, { start: sample.length, end: sample.length });
+      });
+      const widget = container.querySelector(".cm-md-bullet-widget");
+      expect(widget?.textContent, `sample: ${JSON.stringify(sample)}`).toBe("◦");
     }
   });
 });

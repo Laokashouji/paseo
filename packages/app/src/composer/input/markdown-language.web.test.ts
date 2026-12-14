@@ -5,6 +5,7 @@ import {
   computeMarkdownNewlineContinuation,
   createComposerMarkdownTheme,
   type ComposerMarkdownTheme,
+  type MarkdownListEditContext,
 } from "./markdown-language.web";
 
 describe("computeMarkdownNewlineContinuation", () => {
@@ -69,6 +70,91 @@ describe("computeMarkdownNewlineContinuation", () => {
     expect(computeMarkdownNewlineContinuation("> ", 2)).toEqual({
       replaceFrom: 0,
       replaceTo: 2,
+      insert: "",
+    });
+  });
+
+  it("outdents empty nested list items one level before exiting the list", () => {
+    expect(computeMarkdownNewlineContinuation("  - ", 4)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 4,
+      insert: "- ",
+    });
+    expect(computeMarkdownNewlineContinuation("    - [ ] ", 10)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 10,
+      insert: "  - [ ] ",
+    });
+
+    const underOrdered: MarkdownListEditContext = {
+      ancestors: [
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 3,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+        {
+          indent: "   ",
+          indentColumn: 3,
+          contentColumn: 6,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+      ],
+      precedingItems: [
+        {
+          indent: "   ",
+          indentColumn: 3,
+          contentColumn: 6,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 3,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+      ],
+    };
+    expect(computeMarkdownNewlineContinuation("   2. ", 6, underOrdered)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 6,
+      insert: "2. ",
+    });
+    expect(computeMarkdownNewlineContinuation("   - ", 5, underOrdered)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 5,
+      insert: "2. ",
+    });
+  });
+
+  it("continues and outdents lists inside blockquotes", () => {
+    expect(computeMarkdownNewlineContinuation("> - item", 8)).toEqual({
+      replaceFrom: 8,
+      replaceTo: 8,
+      insert: "\n> - ",
+    });
+    expect(computeMarkdownNewlineContinuation(">   - nested", 12)).toEqual({
+      replaceFrom: 12,
+      replaceTo: 12,
+      insert: "\n>   - ",
+    });
+    expect(computeMarkdownNewlineContinuation(">   - ", 6)).toEqual({
+      replaceFrom: 2,
+      replaceTo: 6,
+      insert: "- ",
+    });
+    expect(computeMarkdownNewlineContinuation("> - ", 4)).toEqual({
+      replaceFrom: 2,
+      replaceTo: 4,
       insert: "",
     });
   });
@@ -139,6 +225,51 @@ describe("computeMarkdownBackspaceEdit", () => {
     });
   });
 
+  it("outdents to parent indent stop and renumbers ordered items when context is provided", () => {
+    const underOrdered: MarkdownListEditContext = {
+      ancestors: [
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 3,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+      ],
+      precedingItems: [
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 3,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+      ],
+    };
+    expect(computeMarkdownBackspaceEdit("   - child", 5, underOrdered)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 3,
+      insert: "",
+    });
+    expect(computeMarkdownBackspaceEdit("   1. child", 6, underOrdered)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 6,
+      insert: "2. ",
+    });
+    expect(computeMarkdownBackspaceEdit(">   - quoted", 6)).toEqual({
+      replaceFrom: 2,
+      replaceTo: 4,
+      insert: "",
+    });
+    expect(computeMarkdownBackspaceEdit("> - quoted", 4)).toEqual({
+      replaceFrom: 2,
+      replaceTo: 4,
+      insert: "",
+    });
+  });
+
   it("returns null when caret is inside body text or on an ordinary line", () => {
     expect(computeMarkdownBackspaceEdit("- item", 3)).toBeNull();
     expect(computeMarkdownBackspaceEdit("### Title", 5)).toBeNull();
@@ -162,6 +293,127 @@ describe("computeMarkdownListIndentEdit", () => {
     expect(computeMarkdownListIndentEdit("  - [ ] todo")).toEqual({
       replaceFrom: 0,
       replaceTo: 0,
+      insert: "  ",
+    });
+  });
+
+  it("aligns nested indentation to parent content column and resets nested ordered numbers", () => {
+    const underOrderedOne: MarkdownListEditContext = {
+      ancestors: [
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 3,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+      ],
+      precedingItems: [
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 3,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+      ],
+    };
+    expect(computeMarkdownListIndentEdit("2. sub", underOrderedOne)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 3,
+      insert: "   1. ",
+    });
+    expect(computeMarkdownListIndentEdit("- sub", underOrderedOne)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 0,
+      insert: "   ",
+    });
+    expect(computeMarkdownListIndentEdit("  - sub", underOrderedOne)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 2,
+      insert: "   ",
+    });
+    // Already at the deepest valid stop under `1. ` — do not over-indent into broken Markdown.
+    expect(computeMarkdownListIndentEdit("   - sub", underOrderedOne)).toBeNull();
+
+    const underOrderedTen: MarkdownListEditContext = {
+      ancestors: [
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 4,
+          kind: "ordered",
+          orderedNumber: 10,
+          orderedDelim: ".",
+        },
+      ],
+      precedingItems: [
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 4,
+          kind: "ordered",
+          orderedNumber: 10,
+          orderedDelim: ".",
+        },
+      ],
+    };
+    expect(computeMarkdownListIndentEdit("11. sub", underOrderedTen)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 4,
+      insert: "    1. ",
+    });
+
+    const withExistingSubOrdered: MarkdownListEditContext = {
+      ancestors: [
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 3,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+        {
+          indent: "   ",
+          indentColumn: 3,
+          contentColumn: 6,
+          kind: "ordered",
+          orderedNumber: 2,
+          orderedDelim: ".",
+        },
+      ],
+      precedingItems: [
+        {
+          indent: "   ",
+          indentColumn: 3,
+          contentColumn: 6,
+          kind: "ordered",
+          orderedNumber: 2,
+          orderedDelim: ".",
+        },
+        {
+          indent: "",
+          indentColumn: 0,
+          contentColumn: 3,
+          kind: "ordered",
+          orderedNumber: 1,
+          orderedDelim: ".",
+        },
+      ],
+    };
+    expect(computeMarkdownListIndentEdit("2. next", withExistingSubOrdered)).toEqual({
+      replaceFrom: 0,
+      replaceTo: 3,
+      insert: "   3. ",
+    });
+    expect(
+      computeMarkdownListIndentEdit("> - quoted", { ancestors: [], precedingItems: [] }),
+    ).toEqual({
+      replaceFrom: 2,
+      replaceTo: 2,
       insert: "  ",
     });
   });

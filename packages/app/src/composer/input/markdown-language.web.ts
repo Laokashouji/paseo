@@ -85,7 +85,7 @@ const CJK_PUNCT_BOUNDARY_RE = /[　-〿＀-￯“”‘’—…]/;
 const CJK_FALLBACK_STRONG_RE = /\*\*([^*\n]+?)\*\*/g;
 const LEADING_WHITESPACE_ONLY_RE = /^[ \t]*$/;
 const BLOCKQUOTE_PREFIX_RE = /^([ \t]*(?:>[ \t]?)+)/;
-const PENDING_PARAGRAPH_LIST_PREFIX_RE = /^( *)(1[.)]|[-*+])([ \t]+)$/;
+const PENDING_PARAGRAPH_LIST_PREFIX_RE = /^([ \t]*)(1[.)]|[-*+])([ \t]+)$/;
 
 const BULLET_GLYPHS = ["•", "◦", "▪"] as const;
 const PAIRED_INLINE_STYLE: Record<string, Decoration> = {
@@ -267,6 +267,46 @@ function measureVisualIndent(whitespace: string): number {
     width += whitespace[i] === "\t" ? 2 : 1;
   }
   return width;
+}
+
+/** Measures column width using CommonMark's 4-column tab stop rules. */
+function measureCommonMarkIndent(whitespace: string, startColumn = 0): number {
+  let col = startColumn;
+  for (let i = 0; i < whitespace.length; i += 1) {
+    if (whitespace[i] === "\t") {
+      col += 4 - (col % 4);
+    } else {
+      col += 1;
+    }
+  }
+  return col - startColumn;
+}
+
+function getBlockquotePrefixLength(lineText: string, isInsideBlockquote: boolean): number {
+  if (!isInsideBlockquote) return 0;
+  const match = BLOCKQUOTE_PREFIX_RE.exec(lineText);
+  return match ? match[1].length : 0;
+}
+
+function parseListLeadingIndent(
+  lineText: string,
+  markOffset: number,
+  isInsideBlockquote: boolean,
+): {
+  quotePrefixLen: number;
+  indentText: string;
+  canHideIndent: boolean;
+} {
+  const quotePrefixLen = Math.min(
+    markOffset,
+    getBlockquotePrefixLength(lineText, isInsideBlockquote),
+  );
+  const indentText = lineText.slice(quotePrefixLen, markOffset);
+  return {
+    quotePrefixLen,
+    indentText,
+    canHideIndent: LEADING_WHITESPACE_ONLY_RE.test(indentText),
+  };
 }
 
 function forEachBlockLine(
@@ -461,11 +501,20 @@ function decoratePendingSetextBullet(ctx: LivePreviewContext, setextMark: Syntax
     // CommonMark parses `paragraph\n- ` as a Setext H2 underline until content follows.
     // Preview a lone `-` followed by horizontal space as an empty bullet item so the
     // preceding paragraph does not flash into H2 and IME input never duplicates the marker.
-    const leadingText = markLine.text.slice(0, setextMark.from - markLine.from);
-    const leadingIsWhitespace = LEADING_WHITESPACE_ONLY_RE.test(leadingText);
-    const indentDepth = leadingIsWhitespace ? Math.floor(measureVisualIndent(leadingText) / 2) : 0;
-    const depth = Math.min(MAX_LIST_DEPTH, indentDepth);
-    const replaceFrom = leadingIsWhitespace ? markLine.from : setextMark.from;
+    const isInsideBlockquote = findAncestorNode(setextMark, "Blockquote") !== null;
+    const { quotePrefixLen, indentText, canHideIndent } = parseListLeadingIndent(
+      markLine.text,
+      setextMark.from - markLine.from,
+      isInsideBlockquote,
+    );
+    const parentListItem = findAncestorNode(setextMark, "ListItem");
+    const depth = resolvePendingNestedListDepth(
+      doc,
+      parentListItem,
+      indentText,
+      isInsideBlockquote,
+    );
+    const replaceFrom = canHideIndent ? markLine.from + quotePrefixLen : setextMark.from;
     if (!ctx.decoratedListLines.has(markLine.number)) {
       decorateListPrefixLine(ctx, {
         lineFrom: markLine.from,
@@ -475,7 +524,7 @@ function decoratePendingSetextBullet(ctx: LivePreviewContext, setextMark: Syntax
         replaceFrom,
         prefixTo: setextMark.to + 1,
         depth,
-        leadingIsWhitespace,
+        canSetListDepth: canHideIndent,
         isOrdered: false,
       });
     }
@@ -592,6 +641,99 @@ function findAncestorNode(node: SyntaxNode, name: string): SyntaxNode | null {
   return null;
 }
 
+function findOutermostListNode(node: SyntaxNode): SyntaxNode | null {
+  let outermost: SyntaxNode | null = null;
+  let cursor = node.parent;
+  while (cursor) {
+    if (cursor.name === "BulletList" || cursor.name === "OrderedList") {
+      outermost = cursor;
+    }
+    cursor = cursor.parent;
+  }
+  return outermost;
+}
+
+function getListItemContentColumn(
+  doc: Text,
+  listItem: SyntaxNode,
+  isInsideBlockquote: boolean,
+): number {
+  const mark = listItem.getChild("ListMark");
+  if (!mark) return 0;
+  const line = doc.lineAt(mark.from);
+  const { indentText } = parseListLeadingIndent(
+    line.text,
+    mark.from - line.from,
+    isInsideBlockquote,
+  );
+  const indentCol = measureCommonMarkIndent(indentText);
+  return indentCol + (mark.to - mark.from) + 1;
+}
+
+function resolveListItemDepth(
+  doc: Text,
+  listItemNode: SyntaxNode,
+  indentText: string,
+  canHideIndent: boolean,
+  isInsideBlockquote: boolean,
+): number {
+  const ancestorDepth = Math.max(0, countListAncestors(listItemNode) - 1);
+  if (ancestorDepth === 0) {
+    const indentDepth = canHideIndent ? Math.floor(measureVisualIndent(indentText) / 2) : 0;
+    return Math.min(MAX_LIST_DEPTH, indentDepth);
+  }
+
+  let rootBaseDepth = 0;
+  const outermostList = findOutermostListNode(listItemNode);
+  const rootItem = outermostList?.getChild("ListItem") ?? null;
+  const rootMark = rootItem?.getChild("ListMark") ?? null;
+  if (rootMark) {
+    const rootLine = doc.lineAt(rootMark.from);
+    const rootLeading = parseListLeadingIndent(
+      rootLine.text,
+      rootMark.from - rootLine.from,
+      isInsideBlockquote,
+    );
+    if (rootLeading.canHideIndent) {
+      rootBaseDepth = Math.floor(measureVisualIndent(rootLeading.indentText) / 2);
+    }
+  }
+  return Math.min(MAX_LIST_DEPTH, rootBaseDepth + ancestorDepth);
+}
+
+function resolvePendingNestedListDepth(
+  doc: Text,
+  parentListItem: SyntaxNode | null,
+  indentText: string,
+  isInsideBlockquote: boolean,
+): number {
+  if (parentListItem) {
+    const parentContentColumn = getListItemContentColumn(doc, parentListItem, isInsideBlockquote);
+    const indentColumn = measureCommonMarkIndent(indentText);
+    if (indentColumn >= parentContentColumn) {
+      const parentMark = parentListItem.getChild("ListMark");
+      const parentLine = parentMark ? doc.lineAt(parentMark.from) : null;
+      const parentLeading =
+        parentMark && parentLine
+          ? parseListLeadingIndent(
+              parentLine.text,
+              parentMark.from - parentLine.from,
+              isInsideBlockquote,
+            )
+          : { indentText: "", canHideIndent: true };
+      const parentDepth = resolveListItemDepth(
+        doc,
+        parentListItem,
+        parentLeading.indentText,
+        parentLeading.canHideIndent,
+        isInsideBlockquote,
+      );
+      return Math.min(MAX_LIST_DEPTH, parentDepth + 1);
+    }
+  }
+  return Math.min(MAX_LIST_DEPTH, Math.floor(measureVisualIndent(indentText) / 2));
+}
+
 function decorateListPrefixLine(
   ctx: LivePreviewContext,
   options: {
@@ -602,7 +744,7 @@ function decorateListPrefixLine(
     replaceFrom: number;
     prefixTo: number;
     depth: number;
-    leadingIsWhitespace: boolean;
+    canSetListDepth: boolean;
     isOrdered: boolean;
   },
 ): void {
@@ -614,7 +756,7 @@ function decorateListPrefixLine(
     replaceFrom,
     prefixTo,
     depth,
-    leadingIsWhitespace,
+    canSetListDepth,
     isOrdered,
   } = options;
   ctx.decoratedListLines.add(lineNumber);
@@ -625,7 +767,7 @@ function decorateListPrefixLine(
     ctx.markRanges.push(
       Decoration.line({
         class: "cm-md-list-line cm-md-ordered-line",
-        attributes: leadingIsWhitespace
+        attributes: canSetListDepth
           ? { style: `--cm-list-depth: ${depth}; --cm-ol-width: ${olWidth};` }
           : { style: `--cm-ol-width: ${olWidth};` },
       }).range(lineFrom),
@@ -646,7 +788,7 @@ function decorateListPrefixLine(
   ctx.markRanges.push(
     Decoration.line({
       class: "cm-md-list-line cm-md-bullet-line",
-      attributes: leadingIsWhitespace ? { style: `--cm-list-depth: ${depth};` } : undefined,
+      attributes: canSetListDepth ? { style: `--cm-list-depth: ${depth};` } : undefined,
     }).range(lineFrom),
   );
   if (!ctx.shouldRevealBlockPrefix(replaceFrom, prefixTo)) {
@@ -679,20 +821,10 @@ function decoratePendingParagraphListLines(
 
   const isInsideBlockquote = findAncestorNode(node.node, "Blockquote") !== null;
   const parentListItem = findAncestorNode(node.node, "ListItem");
-  let parentContentColumn = 0;
-  if (parentListItem) {
-    const parentMark = parentListItem.getChild("ListMark");
-    if (parentMark) {
-      const parentLine = ctx.doc.lineAt(parentMark.from);
-      const parentQuoteMatch = isInsideBlockquote
-        ? BLOCKQUOTE_PREFIX_RE.exec(parentLine.text)
-        : null;
-      const parentQuoteLen = parentQuoteMatch ? parentQuoteMatch[1].length : 0;
-      parentContentColumn = Math.max(0, parentMark.to - parentLine.from - parentQuoteLen + 1);
-    }
-  }
+  const parentContentColumn = parentListItem
+    ? getListItemContentColumn(ctx.doc, parentListItem, isInsideBlockquote)
+    : 0;
   const maxIndent = parentContentColumn + 3;
-  const ancestorListCount = parentListItem ? countListAncestors(node.node) : 0;
 
   forEachBlockLine(
     ctx.view,
@@ -703,27 +835,25 @@ function decoratePendingParagraphListLines(
     (lineFrom, lineTo, lineNumber, isFirst) => {
       if (isFirst || ctx.decoratedListLines.has(lineNumber)) return;
       const lineText = ctx.doc.sliceString(lineFrom, lineTo);
-      const quoteMatch = isInsideBlockquote ? BLOCKQUOTE_PREFIX_RE.exec(lineText) : null;
-      const quotePrefixLen = quoteMatch ? quoteMatch[1].length : 0;
+      const quotePrefixLen = getBlockquotePrefixLength(lineText, isInsideBlockquote);
       const rest = lineText.slice(quotePrefixLen);
       const match = PENDING_PARAGRAPH_LIST_PREFIX_RE.exec(rest);
       if (!match) return;
 
-      const [, indentSpaces, marker] = match;
-      if (indentSpaces.length > maxIndent) return;
+      const [, indentWhitespace, marker] = match;
+      const indentColumn = measureCommonMarkIndent(indentWhitespace);
+      if (indentColumn > maxIndent) return;
 
-      const markFrom = lineFrom + quotePrefixLen + indentSpaces.length;
+      const markFrom = lineFrom + quotePrefixLen + indentWhitespace.length;
       const markTo = markFrom + marker.length;
       const prefixTo = markTo + 1;
-      const leadingText = lineText.slice(0, markFrom - lineFrom);
-      const leadingIsWhitespace = LEADING_WHITESPACE_ONLY_RE.test(leadingText);
-      const indentDepth = leadingIsWhitespace
-        ? Math.floor(measureVisualIndent(leadingText) / 2)
-        : 0;
-      const nestedDepth =
-        parentListItem && indentSpaces.length >= parentContentColumn ? ancestorListCount : 0;
-      const depth = Math.min(MAX_LIST_DEPTH, Math.max(nestedDepth, indentDepth));
-      const replaceFrom = leadingIsWhitespace ? lineFrom : markFrom;
+      const depth = resolvePendingNestedListDepth(
+        ctx.doc,
+        parentListItem,
+        indentWhitespace,
+        isInsideBlockquote,
+      );
+      const replaceFrom = lineFrom + quotePrefixLen;
 
       decorateListPrefixLine(ctx, {
         lineFrom,
@@ -733,7 +863,7 @@ function decoratePendingParagraphListLines(
         replaceFrom,
         prefixTo,
         depth,
-        leadingIsWhitespace,
+        canSetListDepth: true,
         isOrdered: marker[0] === "1",
       });
     },
@@ -749,7 +879,7 @@ function decorateTaskListItem(
   lineNumber: number,
   replaceFrom: number,
   depth: number,
-  leadingIsWhitespace: boolean,
+  canSetListDepth: boolean,
 ): boolean {
   const hasSpaceAfterTask =
     taskMarker.to < lineTo &&
@@ -766,7 +896,7 @@ function decorateTaskListItem(
   ctx.markRanges.push(
     Decoration.line({
       class: lineClass,
-      attributes: leadingIsWhitespace ? { style: `--cm-list-depth: ${depth};` } : undefined,
+      attributes: canSetListDepth ? { style: `--cm-list-depth: ${depth};` } : undefined,
     }).range(lineFrom),
   );
   if (!ctx.shouldRevealBlockPrefix(replaceFrom, prefixTo)) {
@@ -791,11 +921,20 @@ function decorateListItemNode(ctx: LivePreviewContext, node: SyntaxNodeRef): voi
   const line = ctx.doc.lineAt(listMark.from);
   if (ctx.decoratedListLines.has(line.number)) return;
 
-  const leadingText = line.text.slice(0, listMark.from - line.from);
-  const leadingIsWhitespace = LEADING_WHITESPACE_ONLY_RE.test(leadingText);
-  const indentDepth = leadingIsWhitespace ? Math.floor(measureVisualIndent(leadingText) / 2) : 0;
-  const depth = Math.min(MAX_LIST_DEPTH, Math.max(countListAncestors(node.node) - 1, indentDepth));
-  const replaceFrom = leadingIsWhitespace ? line.from : listMark.from;
+  const isInsideBlockquote = findAncestorNode(node.node, "Blockquote") !== null;
+  const { quotePrefixLen, indentText, canHideIndent } = parseListLeadingIndent(
+    line.text,
+    listMark.from - line.from,
+    isInsideBlockquote,
+  );
+  const depth = resolveListItemDepth(
+    ctx.doc,
+    node.node,
+    indentText,
+    canHideIndent,
+    isInsideBlockquote,
+  );
+  const replaceFrom = canHideIndent ? line.from + quotePrefixLen : listMark.from;
 
   const taskMarker = node.node.getChild("Task")?.getChild("TaskMarker") ?? null;
   if (
@@ -810,7 +949,7 @@ function decorateListItemNode(ctx: LivePreviewContext, node: SyntaxNodeRef): voi
       line.number,
       replaceFrom,
       depth,
-      leadingIsWhitespace,
+      canHideIndent,
     )
   ) {
     return;
@@ -831,7 +970,7 @@ function decorateListItemNode(ctx: LivePreviewContext, node: SyntaxNodeRef): voi
     replaceFrom,
     prefixTo: listMark.to + 1,
     depth,
-    leadingIsWhitespace,
+    canSetListDepth: canHideIndent,
     isOrdered: node.node.parent?.name === "OrderedList",
   });
 }
@@ -1677,50 +1816,342 @@ export interface MarkdownLineEdit {
 
 export type MarkdownNewlineContinuation = MarkdownLineEdit;
 
-const TASK_LIST_LINE_RE = /^([ \t]*)([-*+][ \t]+)\[[ xX]\]([ \t]+)(.*)$/;
-const BULLET_LIST_LINE_RE = /^([ \t]*)([-*+][ \t]+)(.*)$/;
-const ORDERED_LIST_LINE_RE = /^([ \t]*)(\d+)([.)][ \t]+)(.*)$/;
+export type MarkdownListItemKind = "bullet" | "ordered" | "task";
+
+export interface MarkdownListAncestor {
+  indent: string;
+  indentColumn: number;
+  contentColumn: number;
+  kind: MarkdownListItemKind;
+  bulletChar?: string;
+  orderedNumber?: number;
+  orderedDelim?: string;
+}
+
+export interface MarkdownListEditContext {
+  /** Active enclosing list ancestors from outermost to innermost. */
+  ancestors: readonly MarkdownListAncestor[];
+  /** Preceding list items in the same list block from nearest to farthest. */
+  precedingItems: readonly MarkdownListAncestor[];
+}
+
+interface ParsedMarkdownListLine {
+  quotePrefix: string;
+  indent: string;
+  indentColumn: number;
+  kind: MarkdownListItemKind;
+  markerStart: number;
+  prefixEnd: number;
+  contentColumn: number;
+  bulletChar?: string;
+  bulletSpace?: string;
+  orderedNumber?: number;
+  orderedDelim?: string;
+  orderedSpace?: string;
+  taskSpace?: string;
+  body: string;
+}
+
+const TASK_LIST_LINE_RE = /^([ \t]*)([-*+])([ \t]+)\[[ xX]\]([ \t]+)(.*)$/;
+const BULLET_LIST_LINE_RE = /^([ \t]*)([-*+])([ \t]+)(.*)$/;
+const ORDERED_LIST_LINE_RE = /^([ \t]*)(\d+)([.)])([ \t]+)(.*)$/;
 const BLOCKQUOTE_LINE_RE = /^([ \t]*(?:>[ \t]?)+)(.*)$/;
 const HEADING_PREFIX_RE = /^([ \t]{0,3}#{1,6}[ \t]+)(.*)$/;
 const LAST_BLOCKQUOTE_LEVEL_RE = /^([ \t]*(?:>[ \t]?)*)(>[ \t]+)$/;
 
+function splitBlockquotePrefix(lineText: string): { quotePrefix: string; rest: string } {
+  const match = BLOCKQUOTE_PREFIX_RE.exec(lineText);
+  if (!match) return { quotePrefix: "", rest: lineText };
+  return { quotePrefix: match[1], rest: lineText.slice(match[1].length) };
+}
+
+function parseMarkdownListLine(lineText: string): ParsedMarkdownListLine | null {
+  const { quotePrefix, rest } = splitBlockquotePrefix(lineText);
+
+  const taskMatch = TASK_LIST_LINE_RE.exec(rest);
+  if (taskMatch) {
+    const [, indent, bulletChar, bulletSpace, taskSpace, body] = taskMatch;
+    const indentColumn = measureCommonMarkIndent(indent);
+    const markerStart = quotePrefix.length + indent.length;
+    const prefixEnd = lineText.length - body.length;
+    return {
+      quotePrefix,
+      indent,
+      indentColumn,
+      kind: "task",
+      markerStart,
+      prefixEnd,
+      // CommonMark measures nesting against the list marker (`- `), not `[ ] `.
+      contentColumn: indentColumn + bulletChar.length + 1,
+      bulletChar,
+      bulletSpace,
+      taskSpace,
+      body,
+    };
+  }
+
+  const bulletMatch = BULLET_LIST_LINE_RE.exec(rest);
+  if (bulletMatch) {
+    const [, indent, bulletChar, bulletSpace, body] = bulletMatch;
+    const indentColumn = measureCommonMarkIndent(indent);
+    const markerStart = quotePrefix.length + indent.length;
+    const prefixEnd = lineText.length - body.length;
+    const padWidth =
+      body.length === 0 ? 1 : Math.min(4, Math.max(1, measureCommonMarkIndent(bulletSpace)));
+    return {
+      quotePrefix,
+      indent,
+      indentColumn,
+      kind: "bullet",
+      markerStart,
+      prefixEnd,
+      contentColumn: indentColumn + bulletChar.length + padWidth,
+      bulletChar,
+      bulletSpace,
+      body,
+    };
+  }
+
+  const orderedMatch = ORDERED_LIST_LINE_RE.exec(rest);
+  if (orderedMatch) {
+    const [, indent, numStr, orderedDelim, orderedSpace, body] = orderedMatch;
+    const indentColumn = measureCommonMarkIndent(indent);
+    const markerStart = quotePrefix.length + indent.length;
+    const prefixEnd = lineText.length - body.length;
+    const padWidth =
+      body.length === 0 ? 1 : Math.min(4, Math.max(1, measureCommonMarkIndent(orderedSpace)));
+    return {
+      quotePrefix,
+      indent,
+      indentColumn,
+      kind: "ordered",
+      markerStart,
+      prefixEnd,
+      contentColumn: indentColumn + numStr.length + orderedDelim.length + padWidth,
+      orderedNumber: Number.parseInt(numStr, 10),
+      orderedDelim,
+      orderedSpace,
+      body,
+    };
+  }
+
+  return null;
+}
+
+function toListAncestor(parsed: ParsedMarkdownListLine): MarkdownListAncestor {
+  return {
+    indent: parsed.indent,
+    indentColumn: parsed.indentColumn,
+    contentColumn: parsed.contentColumn,
+    kind: parsed.kind,
+    bulletChar: parsed.bulletChar,
+    orderedNumber: parsed.orderedNumber,
+    orderedDelim: parsed.orderedDelim,
+  };
+}
+
+function countQuoteDepth(quotePrefix: string): number {
+  return quotePrefix.match(/>/g)?.length ?? 0;
+}
+
+function collectMarkdownListContext(
+  doc: Text,
+  lineNumber: number,
+  quotePrefix: string,
+  isLineInsideFencedCode?: (lineFrom: number) => boolean,
+): MarkdownListEditContext {
+  const targetQuoteDepth = countQuoteDepth(quotePrefix);
+  const ancestorsReversed: MarkdownListAncestor[] = [];
+  const precedingItems: MarkdownListAncestor[] = [];
+
+  for (let num = lineNumber - 1; num >= 1; num -= 1) {
+    const prevLine = doc.line(num);
+    const prevText = prevLine.text;
+    const { quotePrefix: prevQuote, rest } = splitBlockquotePrefix(prevText);
+    if (countQuoteDepth(prevQuote) !== targetQuoteDepth) break;
+    if (rest.trim().length === 0) continue;
+
+    if (isLineInsideFencedCode?.(prevLine.from)) {
+      const restLeading = rest.match(/^[ \t]*/)?.[0] ?? "";
+      if (measureCommonMarkIndent(restLeading) === 0) break;
+      continue;
+    }
+
+    const parsed = parseMarkdownListLine(prevText);
+    if (parsed) {
+      const item = toListAncestor(parsed);
+      precedingItems.push(item);
+      if (
+        ancestorsReversed.length === 0 ||
+        item.indentColumn < ancestorsReversed[ancestorsReversed.length - 1].indentColumn
+      ) {
+        ancestorsReversed.push(item);
+      }
+      if (item.indentColumn === 0) break;
+      continue;
+    }
+
+    // Indented continuation lines stay inside the enclosing list; a column-0 non-list line ends it.
+    const restLeading = rest.match(/^[ \t]*/)?.[0] ?? "";
+    if (measureCommonMarkIndent(restLeading) === 0) break;
+  }
+
+  return {
+    ancestors: ancestorsReversed.toReversed(),
+    precedingItems,
+  };
+}
+
+function computeIndentStops(context: MarkdownListEditContext): number[] {
+  const { ancestors } = context;
+  if (ancestors.length === 0) {
+    // Allow one 2-space indent on a standalone line without crossing CommonMark's 4-space code block threshold.
+    return [0, 2];
+  }
+  const stops: number[] = [];
+  if (ancestors[0].indentColumn > 0) {
+    stops.push(0);
+  }
+  for (const ancestor of ancestors) {
+    if (stops.length === 0 || ancestor.indentColumn > stops[stops.length - 1]) {
+      stops.push(ancestor.indentColumn);
+    }
+  }
+  if (ancestors.length < MAX_LIST_DEPTH) {
+    const deepest = ancestors[ancestors.length - 1];
+    if (deepest.contentColumn > stops[stops.length - 1]) {
+      stops.push(deepest.contentColumn);
+    }
+  }
+  return stops;
+}
+
+function findNextIndentStop(stops: readonly number[], currentIndent: number): number | null {
+  for (const stop of stops) {
+    if (stop > currentIndent) return stop;
+  }
+  return null;
+}
+
+function findPrevIndentStop(stops: readonly number[], currentIndent: number): number {
+  let prev = 0;
+  for (const stop of stops) {
+    if (stop < currentIndent) prev = stop;
+    else break;
+  }
+  return prev;
+}
+
+function findNearestPrecedingAtIndent(
+  precedingItems: readonly MarkdownListAncestor[],
+  targetIndent: number,
+): MarkdownListAncestor | null {
+  for (const item of precedingItems) {
+    if (item.indentColumn < targetIndent) return null;
+    if (item.indentColumn === targetIndent) return item;
+  }
+  return null;
+}
+
+function formatContinuationPrefix(item: MarkdownListAncestor, indentSpaces: string): string {
+  if (item.kind === "task") {
+    return `${indentSpaces}${item.bulletChar ?? "-"} [ ] `;
+  }
+  if (item.kind === "ordered") {
+    const nextNumber = (item.orderedNumber ?? 0) + 1;
+    return `${indentSpaces}${nextNumber}${item.orderedDelim ?? "."} `;
+  }
+  return `${indentSpaces}${item.bulletChar ?? "-"} `;
+}
+
+function formatOwnMarker(parsed: ParsedMarkdownListLine, orderedNumberOverride?: number): string {
+  if (parsed.kind === "task") {
+    return `${parsed.bulletChar ?? "-"}${parsed.bulletSpace ?? " "}[ ]${parsed.taskSpace ?? " "}`;
+  }
+  if (parsed.kind === "ordered") {
+    const num = orderedNumberOverride ?? parsed.orderedNumber ?? 1;
+    return `${num}${parsed.orderedDelim ?? "."}${parsed.orderedSpace ?? " "}`;
+  }
+  return `${parsed.bulletChar ?? "-"}${parsed.bulletSpace ?? " "}`;
+}
+
+function computeNextOrderedNumberAtIndent(
+  context: MarkdownListEditContext,
+  targetIndent: number,
+): number {
+  const sibling = findNearestPrecedingAtIndent(context.precedingItems, targetIndent);
+  if (sibling?.kind === "ordered" && sibling.orderedNumber !== undefined) {
+    return sibling.orderedNumber + 1;
+  }
+  return 1;
+}
+
 /**
  * Computes a Markdown list/blockquote continuation for a collapsed caret newline.
+ * Outdents empty nested list items one level before exiting the list.
  * Returns null for ordinary lines so CodeMirror falls back to standard newline insertion.
  */
 export function computeMarkdownNewlineContinuation(
   lineText: string,
   column: number,
+  context?: MarkdownListEditContext,
 ): MarkdownNewlineContinuation | null {
   const beforeCaret = lineText.slice(0, column);
   const afterCaret = lineText.slice(column);
 
-  const taskMatch = TASK_LIST_LINE_RE.exec(beforeCaret);
-  if (taskMatch) {
-    const [, indent, bullet, space, body] = taskMatch;
-    if (body.length === 0 && afterCaret.length === 0) {
-      return { replaceFrom: 0, replaceTo: column, insert: "" };
+  const parsed = parseMarkdownListLine(beforeCaret);
+  if (parsed) {
+    if (parsed.body.length === 0 && afterCaret.length === 0) {
+      if (parsed.indent.length > 0) {
+        if (context) {
+          const stops = computeIndentStops(context);
+          const targetIndent = findPrevIndentStop(stops, parsed.indentColumn);
+          const targetIndentStr = " ".repeat(targetIndent);
+          const targetSibling = findNearestPrecedingAtIndent(context.precedingItems, targetIndent);
+          const nextPrefix = targetSibling
+            ? formatContinuationPrefix(targetSibling, targetIndentStr)
+            : `${targetIndentStr}${formatOwnMarker(parsed)}`;
+          return {
+            replaceFrom: parsed.quotePrefix.length,
+            replaceTo: column,
+            insert: nextPrefix,
+          };
+        }
+        const removeCount = parsed.indent.endsWith("\t") ? 1 : Math.min(2, parsed.indent.length);
+        const reducedIndent = parsed.indent.slice(0, parsed.indent.length - removeCount);
+        return {
+          replaceFrom: parsed.quotePrefix.length,
+          replaceTo: column,
+          insert: `${reducedIndent}${formatOwnMarker(parsed)}`,
+        };
+      }
+      return { replaceFrom: parsed.quotePrefix.length, replaceTo: column, insert: "" };
     }
-    return { replaceFrom: column, replaceTo: column, insert: `\n${indent}${bullet}[ ]${space}` };
-  }
 
-  const bulletMatch = BULLET_LIST_LINE_RE.exec(beforeCaret);
-  if (bulletMatch) {
-    const [, indent, marker, body] = bulletMatch;
-    if (body.length === 0 && afterCaret.length === 0) {
-      return { replaceFrom: 0, replaceTo: column, insert: "" };
+    const quotePrefix =
+      parsed.quotePrefix.length > 0 && !parsed.quotePrefix.endsWith(" ")
+        ? `${parsed.quotePrefix} `
+        : parsed.quotePrefix;
+    if (parsed.kind === "task") {
+      return {
+        replaceFrom: column,
+        replaceTo: column,
+        insert: `\n${quotePrefix}${parsed.indent}${parsed.bulletChar}${parsed.bulletSpace}[ ]${parsed.taskSpace}`,
+      };
     }
-    return { replaceFrom: column, replaceTo: column, insert: `\n${indent}${marker}` };
-  }
-
-  const orderedMatch = ORDERED_LIST_LINE_RE.exec(beforeCaret);
-  if (orderedMatch) {
-    const [, indent, num, delim, body] = orderedMatch;
-    if (body.length === 0 && afterCaret.length === 0) {
-      return { replaceFrom: 0, replaceTo: column, insert: "" };
+    if (parsed.kind === "ordered") {
+      const nextNumber = (parsed.orderedNumber ?? 0) + 1;
+      return {
+        replaceFrom: column,
+        replaceTo: column,
+        insert: `\n${quotePrefix}${parsed.indent}${nextNumber}${parsed.orderedDelim}${parsed.orderedSpace}`,
+      };
     }
-    const nextNumber = Number.parseInt(num, 10) + 1;
-    return { replaceFrom: column, replaceTo: column, insert: `\n${indent}${nextNumber}${delim}` };
+    return {
+      replaceFrom: column,
+      replaceTo: column,
+      insert: `\n${quotePrefix}${parsed.indent}${parsed.bulletChar}${parsed.bulletSpace}`,
+    };
   }
 
   const quoteMatch = BLOCKQUOTE_LINE_RE.exec(beforeCaret);
@@ -1744,24 +2175,44 @@ export function computeMarkdownNewlineContinuation(
 export function computeMarkdownBackspaceEdit(
   lineText: string,
   column: number,
+  context?: MarkdownListEditContext,
 ): MarkdownLineEdit | null {
   if (column <= 0) return null;
   const beforeCaret = lineText.slice(0, column);
 
-  const listMatch =
-    TASK_LIST_LINE_RE.exec(beforeCaret) ??
-    BULLET_LIST_LINE_RE.exec(beforeCaret) ??
-    ORDERED_LIST_LINE_RE.exec(beforeCaret);
-  if (listMatch) {
-    const indent = listMatch[1];
-    const body = listMatch[listMatch.length - 1];
-    if (body.length === 0) {
-      if (indent.length > 0) {
-        const removeCount = indent.endsWith("\t") ? 1 : Math.min(2, indent.length);
-        return { replaceFrom: indent.length - removeCount, replaceTo: indent.length, insert: "" };
+  const parsed = parseMarkdownListLine(beforeCaret);
+  if (parsed && parsed.body.length === 0) {
+    if (parsed.indent.length > 0) {
+      if (context) {
+        const stops = computeIndentStops(context);
+        const targetIndent = findPrevIndentStop(stops, parsed.indentColumn);
+        const targetIndentStr = " ".repeat(targetIndent);
+        if (parsed.kind === "ordered") {
+          const sibling = findNearestPrecedingAtIndent(context.precedingItems, targetIndent);
+          const nextNum =
+            sibling?.kind === "ordered" && sibling.orderedNumber !== undefined
+              ? sibling.orderedNumber + 1
+              : (parsed.orderedNumber ?? 1);
+          return {
+            replaceFrom: parsed.quotePrefix.length,
+            replaceTo: column,
+            insert: `${targetIndentStr}${nextNum}${parsed.orderedDelim}${parsed.orderedSpace}`,
+          };
+        }
+        return {
+          replaceFrom: parsed.quotePrefix.length,
+          replaceTo: parsed.markerStart,
+          insert: targetIndentStr,
+        };
       }
-      return { replaceFrom: 0, replaceTo: column, insert: "" };
+      const removeCount = parsed.indent.endsWith("\t") ? 1 : Math.min(2, parsed.indent.length);
+      return {
+        replaceFrom: parsed.quotePrefix.length + parsed.indent.length - removeCount,
+        replaceTo: parsed.quotePrefix.length + parsed.indent.length,
+        insert: "",
+      };
     }
+    return { replaceFrom: parsed.quotePrefix.length, replaceTo: column, insert: "" };
   }
 
   const headingMatch = HEADING_PREFIX_RE.exec(beforeCaret);
@@ -1779,18 +2230,45 @@ export function computeMarkdownBackspaceEdit(
 }
 
 /**
- * Indents a Markdown list item by two spaces when pressing Tab on a list line.
- * Returns null for non-list lines or once max visual nesting depth is reached.
+ * Indents a Markdown list item to the next valid CommonMark nesting level when pressing Tab.
+ * Aligns under ordered parents (e.g. 3 spaces under `1. `) and renumbers nested ordered items
+ * so the resulting Markdown parses identically in Live Preview and CommonMark renderers.
  */
-export function computeMarkdownListIndentEdit(lineText: string): MarkdownLineEdit | null {
-  const listMatch =
-    TASK_LIST_LINE_RE.exec(lineText) ??
-    BULLET_LIST_LINE_RE.exec(lineText) ??
-    ORDERED_LIST_LINE_RE.exec(lineText);
-  if (!listMatch) return null;
-  const indent = listMatch[1];
-  if (measureVisualIndent(indent) >= MAX_LIST_DEPTH * 2) return null;
-  return { replaceFrom: 0, replaceTo: 0, insert: "  " };
+export function computeMarkdownListIndentEdit(
+  lineText: string,
+  context?: MarkdownListEditContext,
+): MarkdownLineEdit | null {
+  const parsed = parseMarkdownListLine(lineText);
+  if (!parsed) return null;
+
+  if (!context) {
+    if (measureVisualIndent(parsed.indent) >= MAX_LIST_DEPTH * 2) return null;
+    return {
+      replaceFrom: parsed.quotePrefix.length,
+      replaceTo: parsed.quotePrefix.length,
+      insert: "  ",
+    };
+  }
+
+  const stops = computeIndentStops(context);
+  const targetIndent = findNextIndentStop(stops, parsed.indentColumn);
+  if (targetIndent === null) return null;
+
+  const targetIndentStr = " ".repeat(targetIndent);
+  if (parsed.kind === "ordered") {
+    const nextNum = computeNextOrderedNumberAtIndent(context, targetIndent);
+    return {
+      replaceFrom: parsed.quotePrefix.length,
+      replaceTo: parsed.prefixEnd,
+      insert: `${targetIndentStr}${nextNum}${parsed.orderedDelim}${parsed.orderedSpace}`,
+    };
+  }
+
+  return {
+    replaceFrom: parsed.quotePrefix.length,
+    replaceTo: parsed.markerStart,
+    insert: targetIndentStr,
+  };
 }
 
 export function isPositionInsideFencedCode(view: EditorView, pos: number): boolean {
@@ -1810,7 +2288,11 @@ export function insertMarkdownNewline(view: EditorView): boolean {
   if (isPositionInsideFencedCode(view, pos)) return false;
 
   const line = doc.lineAt(pos);
-  const continuation = computeMarkdownNewlineContinuation(line.text, pos - line.from);
+  const { quotePrefix } = splitBlockquotePrefix(line.text);
+  const context = collectMarkdownListContext(doc, line.number, quotePrefix, (lineFrom) =>
+    isPositionInsideFencedCode(view, lineFrom),
+  );
+  const continuation = computeMarkdownNewlineContinuation(line.text, pos - line.from, context);
   if (!continuation) return false;
 
   const from = line.from + continuation.replaceFrom;
@@ -1832,7 +2314,11 @@ export function handleMarkdownBackspace(view: EditorView): boolean {
   if (pos <= 0 || isPositionInsideFencedCode(view, pos)) return false;
 
   const line = doc.lineAt(pos);
-  const blockEdit = computeMarkdownBackspaceEdit(line.text, pos - line.from);
+  const { quotePrefix } = splitBlockquotePrefix(line.text);
+  const context = collectMarkdownListContext(doc, line.number, quotePrefix, (lineFrom) =>
+    isPositionInsideFencedCode(view, lineFrom),
+  );
+  const blockEdit = computeMarkdownBackspaceEdit(line.text, pos - line.from, context);
   if (blockEdit) {
     const from = line.from + blockEdit.replaceFrom;
     const to = line.from + blockEdit.replaceTo;
@@ -1868,26 +2354,217 @@ export function handleMarkdownBackspace(view: EditorView): boolean {
   return false;
 }
 
-export function indentMarkdownListItem(view: EditorView): boolean {
-  if (view.composing || view.state.readOnly) return false;
-  const { selection, doc } = view.state;
-  if (selection.ranges.length !== 1 || !selection.main.empty) return false;
-  const pos = selection.main.head;
-  if (isPositionInsideFencedCode(view, pos)) return false;
+function mapPositionAcrossListEdit(
+  pos: number,
+  lineFrom: number,
+  oldPrefixLen: number,
+  edit: MarkdownLineEdit,
+): number {
+  const oldPrefixEnd = lineFrom + oldPrefixLen;
+  const delta = edit.insert.length - (edit.replaceTo - edit.replaceFrom);
+  const newPrefixEnd = oldPrefixEnd + delta;
+  if (pos <= lineFrom) return pos;
+  if (pos >= oldPrefixEnd) return pos + delta;
+  return newPrefixEnd;
+}
 
-  const line = doc.lineAt(pos);
-  const edit = computeMarkdownListIndentEdit(line.text);
-  if (!edit) return false;
+function tryIndentEmptyLineAfterList(
+  view: EditorView,
+  line: { from: number; to: number; number: number; text: string },
+  pos: number,
+): boolean {
+  if (line.number <= 1) return false;
+  const { quotePrefix, rest } = splitBlockquotePrefix(line.text);
+  if (!LEADING_WHITESPACE_ONLY_RE.test(rest)) return false;
 
+  // Only capture Tab on a blank line when the immediately preceding line is non-blank
+  // and belongs to an enclosing list (e.g. right after clearing a continued list marker).
+  const prevLineText = view.state.doc.line(line.number - 1).text;
+  const { quotePrefix: prevQuote, rest: prevRest } = splitBlockquotePrefix(prevLineText);
+  if (countQuoteDepth(prevQuote) !== countQuoteDepth(quotePrefix) || prevRest.trim().length === 0) {
+    return false;
+  }
+
+  const context = collectMarkdownListContext(view.state.doc, line.number, quotePrefix, (lineFrom) =>
+    isPositionInsideFencedCode(view, lineFrom),
+  );
+  if (context.ancestors.length === 0) return false;
+
+  const stops = computeIndentStops(context);
+  const currentIndent = measureCommonMarkIndent(rest);
+  const targetIndent = findNextIndentStop(stops, currentIndent);
+  if (targetIndent === null) return true;
+
+  const from = line.from + quotePrefix.length;
+  const insert = " ".repeat(targetIndent);
+  view.dispatch({
+    changes: { from, to: line.to, insert },
+    selection: { anchor: Math.max(from + insert.length, pos + (insert.length - rest.length)) },
+    scrollIntoView: true,
+    userEvent: "input.indent",
+  });
+  return true;
+}
+
+function indentSingleListLine(
+  view: EditorView,
+  line: ReturnType<Text["line"]>,
+  range: SelectionRange,
+): boolean {
+  if (isPositionInsideFencedCode(view, line.from)) return false;
+  const parsed = parseMarkdownListLine(line.text);
+  if (!parsed) {
+    return range.empty ? tryIndentEmptyLineAfterList(view, line, range.head) : false;
+  }
+
+  const context = collectMarkdownListContext(
+    view.state.doc,
+    line.number,
+    parsed.quotePrefix,
+    (lineFrom) => isPositionInsideFencedCode(view, lineFrom),
+  );
+  const edit = computeMarkdownListIndentEdit(line.text, context);
+  // Already at the deepest valid nesting stop under the preceding list item: consume Tab
+  // so focus stays in the composer instead of corrupting the list into a code block.
+  if (!edit) return true;
+
+  const nextAnchor = mapPositionAcrossListEdit(range.anchor, line.from, parsed.prefixEnd, edit);
+  const nextHead = range.empty
+    ? nextAnchor
+    : mapPositionAcrossListEdit(range.head, line.from, parsed.prefixEnd, edit);
   view.dispatch({
     changes: {
       from: line.from + edit.replaceFrom,
       to: line.from + edit.replaceTo,
       insert: edit.insert,
     },
-    selection: { anchor: pos + edit.insert.length },
+    selection: { anchor: nextAnchor, head: nextHead },
     scrollIntoView: true,
     userEvent: "input.indent",
   });
   return true;
+}
+
+function collectSelectedListLines(
+  view: EditorView,
+  firstLineNumber: number,
+  lastLineNumber: number,
+): {
+  entries: Array<{ line: ReturnType<Text["line"]>; parsed: ParsedMarkdownListLine | null }>;
+  anchor: { line: ReturnType<Text["line"]>; parsed: ParsedMarkdownListLine };
+} | null {
+  const entries: Array<{ line: ReturnType<Text["line"]>; parsed: ParsedMarkdownListLine | null }> =
+    [];
+  let anchor: { line: ReturnType<Text["line"]>; parsed: ParsedMarkdownListLine } | null = null;
+  for (let num = firstLineNumber; num <= lastLineNumber; num += 1) {
+    const line = view.state.doc.line(num);
+    if (isPositionInsideFencedCode(view, line.from)) return null;
+    const { rest } = splitBlockquotePrefix(line.text);
+    if (rest.trim().length === 0) {
+      entries.push({ line, parsed: null });
+      continue;
+    }
+    const parsed = parseMarkdownListLine(line.text);
+    if (!parsed) return null;
+    if (!anchor) anchor = { line, parsed };
+    entries.push({ line, parsed });
+  }
+  return anchor ? { entries, anchor } : null;
+}
+
+function indentMultiLineListSelection(
+  view: EditorView,
+  firstLineNumber: number,
+  lastLineNumber: number,
+  range: SelectionRange,
+): boolean {
+  const selected = collectSelectedListLines(view, firstLineNumber, lastLineNumber);
+  if (!selected) return false;
+
+  const { entries, anchor } = selected;
+  const anchorContext = collectMarkdownListContext(
+    view.state.doc,
+    anchor.line.number,
+    anchor.parsed.quotePrefix,
+    (lineFrom) => isPositionInsideFencedCode(view, lineFrom),
+  );
+  const anchorStops = computeIndentStops(anchorContext);
+  const anchorTargetIndent = findNextIndentStop(anchorStops, anchor.parsed.indentColumn);
+  if (anchorTargetIndent === null) return true;
+
+  const anchorQuoteDepth = countQuoteDepth(anchor.parsed.quotePrefix);
+  const indentDelta = anchorTargetIndent - anchor.parsed.indentColumn;
+  const baseIndentColumn = anchor.parsed.indentColumn;
+  const changes: Array<{ from: number; to: number; insert: string }> = [];
+  let runningOrderedNumber = computeNextOrderedNumberAtIndent(anchorContext, anchorTargetIndent);
+  let orderedSequenceActive = true;
+
+  for (const entry of entries) {
+    if (!entry.parsed) continue;
+    const { line, parsed } = entry;
+    if (countQuoteDepth(parsed.quotePrefix) !== anchorQuoteDepth) continue;
+
+    const targetIndent = parsed.indentColumn + indentDelta;
+    if (targetIndent > MAX_LIST_DEPTH * 4) continue;
+
+    if (parsed.indentColumn === baseIndentColumn && parsed.kind === "ordered") {
+      const nextNum = orderedSequenceActive ? runningOrderedNumber : 1;
+      runningOrderedNumber = nextNum + 1;
+      orderedSequenceActive = true;
+      changes.push({
+        from: line.from + parsed.quotePrefix.length,
+        to: line.from + parsed.prefixEnd,
+        insert: `${" ".repeat(targetIndent)}${nextNum}${parsed.orderedDelim}${parsed.orderedSpace}`,
+      });
+      continue;
+    }
+    if (parsed.indentColumn === baseIndentColumn) {
+      orderedSequenceActive = false;
+    }
+
+    changes.push({
+      from: line.from + parsed.quotePrefix.length,
+      to: line.from + parsed.markerStart,
+      insert: " ".repeat(targetIndent),
+    });
+  }
+
+  if (changes.length === 0) return true;
+  const tr = view.state.update({
+    changes,
+    scrollIntoView: true,
+    userEvent: "input.indent",
+  });
+  view.dispatch({
+    changes,
+    selection: {
+      anchor: tr.changes.mapPos(range.anchor, 1),
+      head: tr.changes.mapPos(range.head, 1),
+    },
+    scrollIntoView: true,
+    userEvent: "input.indent",
+  });
+  return true;
+}
+
+export function indentMarkdownListItem(view: EditorView): boolean {
+  if (view.composing || view.state.readOnly) return false;
+  const { selection, doc } = view.state;
+  if (selection.ranges.length !== 1) return false;
+  const range = selection.main;
+
+  if (range.empty) {
+    return indentSingleListLine(view, doc.lineAt(range.head), range);
+  }
+
+  const firstLine = doc.lineAt(range.from);
+  const endPos =
+    range.to > range.from && doc.lineAt(range.to).from === range.to ? range.to - 1 : range.to;
+  const lastLine = doc.lineAt(endPos);
+
+  if (firstLine.number === lastLine.number) {
+    return indentSingleListLine(view, firstLine, range);
+  }
+
+  return indentMultiLineListSelection(view, firstLine.number, lastLine.number, range);
 }
