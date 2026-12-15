@@ -1389,6 +1389,7 @@ export const ru: TranslationResources = {
         updateHost: "Обновите хосты для сортировки рабочих пространств",
       },
       grouping: {
+        byLabel: "Группировать по меткам",
         label: "Группировка",
         project: "Проект",
         status: "Статус",

@@ -1374,6 +1374,7 @@ export const ar: TranslationResources = {
         updateHost: "حدّث المضيفين لترتيب مساحات العمل",
       },
       grouping: {
+        byLabel: "تجميع حسب التصنيف",
         label: "التجميع",
         project: "المشروع",
         status: "الحالة",

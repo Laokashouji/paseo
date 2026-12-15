@@ -23,6 +23,8 @@ import { useSidebarSelectedWorkspace } from "@/components/sidebar/sidebar-select
 import { type SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
+import { visibleWorkspaceGroups } from "@/components/sidebar/sidebar-projection";
+import { WorkspaceLabelDot } from "@/workspace-labels/swatch";
 import { SidebarFilterEmptyState } from "@/components/sidebar/empty-states";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { isWeb as platformIsWeb, isNative as platformIsNative } from "@/constants/platform";
@@ -248,13 +250,18 @@ export function SidebarStatusWorkspaceList({
         return keys;
       }
       if (current.workspacesCollapsed) return keys;
-      for (const group of current.groups) {
+      for (const group of visibleWorkspaceGroups(
+        current.groups,
+        current.collapsedWorkspaceGroupKeys,
+      )) {
+        const collapsed =
+          group.leading !== null && current.collapsedWorkspaceGroupKeys.has(group.key);
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
           items: group.rows,
-          selection: current.activeWorkspaceSelection,
+          selection:
+            collapsed && group.leading?.kind === "label" ? null : current.activeWorkspaceSelection,
           expanded: current.expandedGroupKeys.has(group.key),
-          // A group with no header has nothing to collapse it with.
-          collapsed: group.leading !== null && current.collapsedWorkspaceGroupKeys.has(group.key),
+          collapsed,
           policy: STATUS_GROUP_VISIBILITY,
         });
         if (leadingItem) keys.push(leadingItem.workspaceKey);
@@ -430,25 +437,72 @@ function StatusGroupList({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
+  const renderGroup = (group: SidebarWorkspaceGroup) => (
+    <StatusGroupRows
+      key={group.key}
+      group={group}
+      collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
+      workspacesExpanded={expandedGroupKeys.has(group.key)}
+      onToggleWorkspacesExpanded={onToggleGroupWorkspacesExpanded}
+      projectIconByProjectViewKey={projectIconByProjectViewKey}
+      shortcutIndex={shortcutIndex}
+      showShortcutBadges={showShortcutBadges}
+      onWorkspacePress={onWorkspacePress}
+      hostBadgeByServerId={hostBadgeByServerId}
+      supportsPinningByServerId={supportsPinningByServerId}
+      onToggleWorkspacePin={onToggleWorkspacePin}
+    />
+  );
   return (
     <>
-      {groups.map((group) => (
-        <StatusGroupRows
-          key={group.key}
-          group={group}
-          collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
-          workspacesExpanded={expandedGroupKeys.has(group.key)}
-          onToggleWorkspacesExpanded={onToggleGroupWorkspacesExpanded}
-          projectIconByProjectViewKey={projectIconByProjectViewKey}
-          shortcutIndex={shortcutIndex}
-          showShortcutBadges={showShortcutBadges}
-          onWorkspacePress={onWorkspacePress}
-          hostBadgeByServerId={hostBadgeByServerId}
-          supportsPinningByServerId={supportsPinningByServerId}
-          onToggleWorkspacePin={onToggleWorkspacePin}
-        />
-      ))}
+      {groups.map((group) =>
+        group.statusGroups ? (
+          <SidebarLabelSection
+            key={group.key}
+            group={group}
+            collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
+          >
+            {group.statusGroups.map(renderGroup)}
+          </SidebarLabelSection>
+        ) : (
+          renderGroup(group)
+        ),
+      )}
     </>
+  );
+}
+
+export function SidebarLabelSection({
+  group,
+  collapsed,
+  children,
+}: {
+  group: SidebarWorkspaceGroup;
+  collapsed: boolean;
+  children: ReactNode;
+}) {
+  const reveal = useSidebarGroupReveal();
+  return (
+    <View
+      ref={reveal.ref}
+      onLayout={reveal.onLayout}
+      collapsable={false}
+      style={collapsed ? sidebarGroupStyles.block : undefined}
+    >
+      {group.leading ? (
+        <StatusGroupHeader
+          group={group}
+          leading={group.leading}
+          collapsed={collapsed}
+          onExpand={reveal.expanding}
+        />
+      ) : null}
+      {!collapsed ? (
+        <View style={styles.nestedGroups} testID={`sidebar-status-group-rows-${group.key}`}>
+          {children}
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -498,7 +552,8 @@ function StatusGroupRows({
     hiddenCount: hiddenWorkspaceCount,
   } = useLimitedSidebarGroup({
     items: group.rows,
-    selection: activeWorkspaceSelection,
+    // 同一工作区可能在多个标签下，收起时不再重复显示当前行。
+    selection: collapsed && group.leading?.kind === "label" ? null : activeWorkspaceSelection,
     expanded: workspacesExpanded,
     collapsed,
     policy: STATUS_GROUP_VISIBILITY,
@@ -622,7 +677,11 @@ function StatusGroupHeader({
         testID={`sidebar-status-group-${group.key}`}
       >
         <View style={styles.statusGroupLeadingVisualSlot}>
-          <StatusGroupIcon bucket={leading.bucket} />
+          {leading.kind === "label" ? (
+            <WorkspaceLabelDot color={leading.color} />
+          ) : (
+            <StatusGroupIcon bucket={leading.bucket} />
+          )}
         </View>
         <Text style={sidebarGroupStyles.name} numberOfLines={1}>
           {group.label}
@@ -1228,6 +1287,7 @@ const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
   },
+  nestedGroups: { paddingStart: theme.spacing[3], paddingTop: theme.spacing[1] },
   statusWorkspaceListContainer: {},
   statusGroupLeadingVisualSlot: {
     position: "relative",

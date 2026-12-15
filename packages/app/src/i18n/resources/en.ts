@@ -1381,6 +1381,7 @@ export const en = {
         updateHost: "Update hosts to sort workspaces",
       },
       grouping: {
+        byLabel: "Group by label",
         label: "Grouping",
         project: "Project",
         status: "Status",

@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
 import { buildStatusGroups } from "@/hooks/sidebar-status-view-model";
 import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
 import {
@@ -9,6 +10,7 @@ import {
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
+  SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import {
@@ -20,7 +22,11 @@ import {
   type SidebarShortcutModel,
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
-import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
+import {
+  labelWorkspaceGroups,
+  statusWorkspaceGroups,
+  type SidebarWorkspaceGroup,
+} from "./sidebar-labels";
 import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
 const UNGROUPED_GROUP_KEY = "all";
@@ -53,6 +59,9 @@ export interface SidebarProjectionInput {
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
+  groupByLabel?: boolean;
+  labelCatalog?: readonly WorkspaceLabelDefinition[];
+  selectedLabels?: readonly string[];
   workspaceSort: SidebarSort;
   /** False when a host predates the Created and Last prompt times. */
   workspaceSortSupported: boolean;
@@ -63,6 +72,18 @@ export interface SidebarProjectionInput {
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   t: TFunction;
 }
+
+type WorkspaceGroupOptions = Pick<
+  SidebarProjectionInput,
+  | "groupMode"
+  | "groupByLabel"
+  | "labelCatalog"
+  | "selectedLabels"
+  | "projectNamesByViewKey"
+  | "workspaceSort"
+  | "workspaceSortSupported"
+  | "t"
+>;
 
 export function buildSidebarStructuralProjection(input: {
   projects: SidebarProjectEntry[];
@@ -79,26 +100,113 @@ export function buildSidebarStructuralProjection(input: {
   };
 }
 
-export function buildSidebarWorkspaceGroups(input: {
-  groupMode: SidebarGroupMode;
-  pinnedKeys: PinnedSidebarKeys;
-  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
-  projectNamesByViewKey: Map<string, string>;
-  workspaceSort: SidebarSort;
-  workspaceSortSupported: boolean;
-  t: TFunction;
-}): SidebarWorkspaceGroup[] {
-  if (input.groupMode === "project") {
+export function buildSidebarWorkspaceGroups(
+  input: WorkspaceGroupOptions & {
+    pinnedKeys: PinnedSidebarKeys;
+    workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  },
+): SidebarWorkspaceGroup[] {
+  if (input.groupMode === "project" && !input.groupByLabel) {
     return EMPTY_WORKSPACE_GROUPS;
   }
   const pinnedWorkspaceKeys = new Set(input.pinnedKeys.pinnedWorkspaceKeys);
   const unpinnedWorkspaces = Array.from(input.workspaceEntriesByKey.values()).filter(
     (workspace) => !pinnedWorkspaceKeys.has(workspace.workspaceKey),
   );
-  // One switch decides both what the list groups by and what the keyboard shortcuts walk, so the
-  // two cannot disagree and a new grouping mode is a compile error here rather than a silent
-  // fall-through to the project rows.
-  return buildWorkspaceGroups(input, unpinnedWorkspaces);
+  const rows =
+    input.groupMode === "none"
+      ? sortUngroupedWorkspaces(
+          unpinnedWorkspaces,
+          resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
+          input.projectNamesByViewKey,
+        )
+      : unpinnedWorkspaces;
+  const byStatus = (entries: SidebarWorkspaceEntry[]) =>
+    statusWorkspaceGroups(buildStatusGroups(entries, input.projectNamesByViewKey, input.t));
+  if (input.groupByLabel) {
+    const groups = labelWorkspaceGroups({
+      rows,
+      catalog: input.labelCatalog ?? [],
+      selected: input.selectedLabels ?? [],
+      unlabelled: input.t("workspaceLabels.unlabelled"),
+    });
+    if (input.groupMode !== "status") return groups;
+    for (const group of groups) {
+      group.statusGroups = byStatus(group.rows);
+      for (const status of group.statusGroups) {
+        status.key = scopedGroupKey(group.key, status.key);
+      }
+    }
+    return groups;
+  }
+  if (input.groupMode === "status") return byStatus(rows);
+  return rows.length
+    ? [{ key: UNGROUPED_GROUP_KEY, label: "", rows, leading: null }]
+    : EMPTY_WORKSPACE_GROUPS;
+}
+
+// 标签名和项目名都可能包含分隔符。
+export function scopedGroupKey(labelKey: string | undefined, key: string): string {
+  return labelKey === undefined ? key : JSON.stringify([labelKey, key]);
+}
+
+export function visibleWorkspaceGroups(
+  groups: SidebarWorkspaceGroup[],
+  collapsed: ReadonlySet<string>,
+): SidebarWorkspaceGroup[] {
+  return groups.flatMap((group) => {
+    if (!group.statusGroups) return [group];
+    return collapsed.has(group.key) ? [] : group.statusGroups;
+  });
+}
+
+export type SidebarSectionProject = SidebarProjectEntry & { groupKey?: string };
+
+export interface SidebarProjectSection {
+  label: SidebarWorkspaceGroup | null;
+  projects: SidebarSectionProject[];
+}
+
+export function sidebarProjectSections(
+  pinned: PinnedSidebarGroups,
+  labels: SidebarWorkspaceGroup[],
+): SidebarProjectSection[] {
+  if (!labels.length) {
+    return [
+      {
+        label: null,
+        projects: pinned.unpinnedProjects,
+      },
+    ];
+  }
+  const sections: SidebarProjectSection[] = labels.map((label) => ({
+    label,
+    projects: [],
+  }));
+  // 按原项目和工作区顺序分发，保留手动排序，也避免为每个标签重扫所有项目。
+  const byWorkspace = new Map<string, SidebarProjectSection[]>();
+  for (const section of sections) {
+    for (const row of section.label?.rows ?? []) {
+      const targets = byWorkspace.get(row.workspaceKey) ?? [];
+      targets.push(section);
+      byWorkspace.set(row.workspaceKey, targets);
+    }
+  }
+  for (const project of pinned.unpinnedProjects) {
+    for (const row of project.workspaces) {
+      for (const section of byWorkspace.get(row.workspaceKey) ?? []) {
+        const last = section.projects.at(-1);
+        if (last?.viewKey === project.viewKey) last.workspaces.push(row);
+        else
+          section.projects.push({
+            ...project,
+            groupKey: scopedGroupKey(section.label?.key, project.viewKey),
+            workspaces: [row],
+          });
+      }
+    }
+  }
+  return sections;
 }
 
 export function buildSidebarShortcutModel(input: {
@@ -156,53 +264,31 @@ function workspaceSections(
   workspaceGroups: SidebarWorkspaceGroup[],
 ): SidebarShortcutSection[] {
   if (input.groupMode === "project") {
-    return pinnedGroups.unpinnedProjects.map((project) => ({
-      workspaces: project.workspaces,
-      collapsed: input.collapsedProjectKeys.has(project.viewKey),
-    }));
+    return projectWorkspaceGroups(sidebarProjectSections(pinnedGroups, workspaceGroups), input);
   }
-  return workspaceGroups.map((group) => ({
-    workspaces: group.rows,
-    // A headerless group has no control to collapse it.
-    collapsed: group.leading !== null && input.collapsedWorkspaceGroupKeys.has(group.key),
-  }));
+  return visibleWorkspaceGroups(workspaceGroups, input.collapsedWorkspaceGroupKeys).map(
+    (group) => ({
+      workspaces: group.rows,
+      collapsed: group.leading !== null && input.collapsedWorkspaceGroupKeys.has(group.key),
+    }),
+  );
 }
 
-/**
- * Project mode keeps its project headers and groups nothing; status mode groups the rows; no
- * grouping puts every row in one group that has no header.
- */
-function buildWorkspaceGroups(
-  input: {
-    groupMode: SidebarGroupMode;
-    projectNamesByViewKey: Map<string, string>;
-    workspaceSort: SidebarSort;
-    workspaceSortSupported: boolean;
-    t: TFunction;
-  },
-  unpinnedWorkspaces: SidebarWorkspaceEntry[],
-): SidebarWorkspaceGroup[] {
-  switch (input.groupMode) {
-    case "project":
-      return EMPTY_WORKSPACE_GROUPS;
-    case "status":
-      return statusWorkspaceGroups(
-        buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t),
-      );
-    case "none":
-      return unpinnedWorkspaces.length === 0
-        ? EMPTY_WORKSPACE_GROUPS
-        : [
-            {
-              key: UNGROUPED_GROUP_KEY,
-              label: "",
-              rows: sortUngroupedWorkspaces(
-                unpinnedWorkspaces,
-                resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
-                input.projectNamesByViewKey,
-              ),
-              leading: null,
-            },
-          ];
+export function projectWorkspaceGroups(
+  sections: SidebarProjectSection[],
+  state: Pick<SidebarProjectionInput, "collapsedWorkspaceGroupKeys" | "collapsedProjectKeys">,
+) {
+  const groups: { key: string; workspaces: SidebarWorkspacePlacement[]; collapsed: boolean }[] = [];
+  for (const { label, projects } of sections) {
+    if (label && state.collapsedWorkspaceGroupKeys.has(label.key)) continue;
+    for (const project of projects) {
+      const key = project.groupKey ?? project.viewKey;
+      groups.push({
+        key,
+        workspaces: project.workspaces,
+        collapsed: state.collapsedProjectKeys.has(key),
+      });
+    }
   }
+  return groups;
 }

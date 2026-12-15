@@ -26,6 +26,8 @@ export interface SidebarDisplayPreferences {
   showBackground: boolean;
   toggleBackground: () => void;
   grouping: SidebarGroupMode;
+  groupByLabel: boolean;
+  toggleGroupByLabel: () => void;
   workspaceSort: SidebarSort;
   setWorkspaceSort: (sort: SidebarSort) => void;
   setGrouping: (mode: SidebarGroupMode) => void;
@@ -67,6 +69,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const toggleBackground = useSidebarViewStore((state) => state.toggleBackground);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const setWorkspaceSort = useSidebarViewStore((state) => state.setWorkspaceSort);
+  const groupByLabel = useSidebarViewStore((state) => state.groupByLabel);
+  const toggleGroupByLabel = useSidebarViewStore((state) => state.toggleGroupByLabel);
   const grouping = useSidebarViewStore((state) => state.groupMode);
   const setGrouping = useSidebarViewStore((state) => state.setGroupMode);
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
@@ -147,6 +151,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       showBackground,
       toggleBackground,
       grouping,
+      groupByLabel,
+      toggleGroupByLabel,
       workspaceSort,
       setWorkspaceSort,
       setGrouping,
@@ -175,6 +181,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       showBackground,
       toggleBackground,
       grouping,
+      groupByLabel,
+      toggleGroupByLabel,
       workspaceSort,
       setWorkspaceSort,
       setGrouping,

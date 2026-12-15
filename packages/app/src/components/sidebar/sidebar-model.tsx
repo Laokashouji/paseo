@@ -169,12 +169,13 @@ export function SidebarModelProvider({
   const modelActive = active !== false || keyboardNavigationActive;
   const list = useSidebarWorkspacesList({ enabled: modelActive });
   const showBackground = useSidebarViewStore((state) => state.showBackground);
+  const groupByLabel = useSidebarViewStore((state) => state.groupByLabel);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
   const reconcileLabelFilter = useSidebarViewStore((state) => state.reconcileLabelFilter);
-  const { hosts: labelHosts } = useWorkspaceLabelProjection();
+  const { hosts: labelHosts, labels: labelCatalog } = useWorkspaceLabelProjection();
   const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedProjectKeys,
   );
@@ -214,7 +215,7 @@ export function SidebarModelProvider({
   // live session-store subscription over every workspace on every visible host, so widening this
   // for a filter that does not need it costs a retained-but-inactive sidebar real work.
   // Hardware keyboard navigation needs the same filtered targets while the sidebar is hidden.
-  const needsWorkspaceEntries = groupMode !== "project" || hasActiveLabelFilter;
+  const needsWorkspaceEntries = groupMode !== "project" || groupByLabel || hasActiveLabelFilter;
   const workspaceEntriesByKey = useSidebarWorkspaceEntries(
     list.workspacePlacements,
     modelActive || needsWorkspaceEntries,
@@ -278,14 +279,18 @@ export function SidebarModelProvider({
       }),
     [filteredProjects, pinnedKeys, pinnedWorkspaceOrder],
   );
-  // Project mode renders rows from structural placements and reads entries per block/row, so
-  // status updates must not rebuild workspaceGroups or shortcutModel in project mode.
+  // 普通项目视图只读位置，按标签分组时还需读取每行的标签。
   const dynamicEntriesByKey =
-    groupMode === "project" ? EMPTY_WORKSPACE_ENTRIES : filteredWorkspaceEntriesByKey;
+    groupMode === "project" && !groupByLabel
+      ? EMPTY_WORKSPACE_ENTRIES
+      : filteredWorkspaceEntriesByKey;
   const workspaceGroups = useMemo(
     () =>
       buildSidebarWorkspaceGroups({
         groupMode,
+        groupByLabel,
+        labelCatalog,
+        selectedLabels: labelFilter.labels,
         pinnedKeys,
         workspaceEntriesByKey: dynamicEntriesByKey,
         projectNamesByViewKey: list.projectNamesByViewKey,
@@ -296,6 +301,9 @@ export function SidebarModelProvider({
     [
       dynamicEntriesByKey,
       groupMode,
+      groupByLabel,
+      labelCatalog,
+      labelFilter.labels,
       list.projectNamesByViewKey,
       list.workspaceSortSupported,
       pinnedKeys,

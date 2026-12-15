@@ -1,6 +1,7 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { Pressable, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import Circle from "lucide-react-native/icons/circle";
 import {
   WORKSPACE_LABEL_COLORS,
   type WorkspaceLabelColor,
@@ -22,6 +23,8 @@ import type { Theme } from "@/styles/theme";
 
 /** Matches the status dot next to it in a menu row: small enough to mark, not to rank. */
 const DOT_SIZE = 10;
+const ThemedCircle = withUnistyles(Circle);
+const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 /** Big enough to judge a color by, and the swatch grid's only unit — see `hitSlop` below. */
 const SWATCH_SIZE = 20;
@@ -46,7 +49,9 @@ export const WORKSPACE_LABEL_ICON_MAPPINGS: Record<
 ) as Record<WorkspaceLabelColor, (theme: Theme) => { color: string }>;
 
 /** The mark that stands in for a label wherever its name is already spelled out beside it. */
-export function WorkspaceLabelDot({ color }: { color: WorkspaceLabelColor }): ReactElement {
+export function WorkspaceLabelDot({ color }: { color: WorkspaceLabelColor | null }): ReactElement {
+  // lucide 的圆环内缩，图标放大 1pt 后才与色点等宽。
+  if (!color) return <ThemedCircle size={DOT_SIZE + 1} uniProps={mutedIconMapping} />;
   return <View style={[styles.dot, fillStyle(color)]} />;
 }
 

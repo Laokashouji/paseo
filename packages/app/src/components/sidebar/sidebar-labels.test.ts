@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { SIDEBAR_UNLABELLED_LABEL_KEY } from "@/stores/sidebar-view-store";
-import { filterWorkspacesByLabels } from "./sidebar-labels";
+import { filterWorkspacesByLabels, labelWorkspaceGroups } from "./sidebar-labels";
 
 function workspace(
   workspaceId: string,
@@ -40,6 +40,62 @@ function workspace(
     hasRunningScripts: false,
   };
 }
+
+describe("sidebar label groups", () => {
+  const workspaces = [
+    workspace("both", [" urgent ", "Front   End", "URGENT"]),
+    workspace("blank", [" "]),
+    workspace("one", ["front end"]),
+    workspace("offline", ["  Missing   label  "]),
+  ];
+  const group = (selected: string[]) =>
+    labelWorkspaceGroups({
+      rows: workspaces,
+      catalog: [
+        { name: "Urgent", color: "red" },
+        { name: "Front End", color: "sky" },
+        { name: "Unused", color: "pink" },
+      ],
+      selected,
+      unlabelled: "No label",
+    }).map(({ key, label, rows, leading }) => ({
+      key,
+      label,
+      ids: rows.map((row) => row.workspaceId),
+      leading,
+    }));
+
+  test("uses catalog colors and keeps sorted rows once per matching group, then unlabelled", () => {
+    expect(group([])).toEqual([
+      {
+        key: "label:front end",
+        label: "Front End",
+        ids: ["both", "one"],
+        leading: { kind: "label", color: "sky" },
+      },
+      {
+        key: "label:missing label",
+        label: "Missing label",
+        ids: ["offline"],
+        leading: { kind: "label", color: null },
+      },
+      {
+        key: "label:urgent",
+        label: "Urgent",
+        ids: ["both"],
+        leading: { kind: "label", color: "red" },
+      },
+      { key: "label:", label: "No label", ids: ["blank"], leading: { kind: "label", color: null } },
+    ]);
+  });
+
+  test("a multi-label row does not bring unselected groups back into a filtered list", () => {
+    expect(group(["urgent", SIDEBAR_UNLABELLED_LABEL_KEY]).map(({ label }) => label)).toEqual([
+      "Urgent",
+      "No label",
+    ]);
+  });
+});
 
 describe("sidebar label filtering", () => {
   const workspaces = [

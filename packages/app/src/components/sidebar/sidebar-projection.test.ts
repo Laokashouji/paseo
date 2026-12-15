@@ -1,5 +1,6 @@
 import { i18n } from "@/i18n/i18next";
 import { describe, expect, it } from "vitest";
+import { SIDEBAR_GROUP_MODES, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
@@ -10,6 +11,8 @@ import {
   buildSidebarShortcutModel,
   buildSidebarStructuralProjection,
   buildSidebarWorkspaceGroups,
+  sidebarProjectSections,
+  scopedGroupKey,
 } from "./sidebar-projection";
 import type { SidebarSort } from "./sidebar-sort";
 
@@ -76,7 +79,8 @@ function makeProject(
 }
 
 function projectionInput(options?: {
-  groupMode?: "project" | "status" | "none";
+  groupMode?: SidebarGroupMode;
+  groupByLabel?: boolean;
   workspaceSort?: SidebarSort;
   pinnedCollapsed?: boolean;
   workspacesCollapsed?: boolean;
@@ -95,6 +99,7 @@ function projectionInput(options?: {
       [unpinned.entry.workspaceKey, unpinned.entry],
     ]),
     projectNamesByViewKey: new Map([["project", "Project"]]),
+    groupByLabel: options?.groupByLabel ?? false,
     groupMode: options?.groupMode ?? ("project" as const),
     workspaceSort: options?.workspaceSort ?? ("created" as const),
     workspaceSortSupported: true,
@@ -110,7 +115,7 @@ function projectionInput(options?: {
  * Two projects, one workspace each, both labelled — so every grouping mode puts rows from more
  * than one project on screen, and a mode that asked for fewer icons than it renders would show it.
  */
-function twoProjectInput(groupMode: "project" | "status" | "none") {
+function twoProjectInput(groupMode: SidebarGroupMode) {
   const first = makeWorkspace("first", "running", ["Urgent"], "project");
   const second = makeWorkspace("second", "needs_input", ["Backend"], "other-project");
   return {
@@ -135,7 +140,7 @@ function rowIds(rows: readonly { workspaceId: string }[] | undefined): string[] 
 describe("buildSidebarProjection", () => {
   // The rule that outlived the bug it was written for: a project icon is fetched per project, so
   // whatever a mode groups by, the rows it produces can only reference projects already covered.
-  for (const groupMode of ["project", "status", "none"] as const) {
+  for (const groupMode of SIDEBAR_GROUP_MODES) {
     it(`covers every row ${groupMode} grouping renders with a project icon target`, () => {
       const projection = buildSidebarProjection(twoProjectInput(groupMode));
       const covered = new Set(projection.projectIconTargets.map((target) => target.projectViewKey));
@@ -184,6 +189,105 @@ describe("buildSidebarProjection", () => {
     ]);
   });
 
+  it("sorts each label group and numbers a shared workspace at its first expanded group only", () => {
+    const input = projectionInput({ groupMode: "none", groupByLabel: true });
+    const shared = makeWorkspace("shared", "done", ["Beta", "Alpha"]).entry;
+    const recent = makeWorkspace("recent", "done", ["Beta"]).entry;
+    recent.createdAt = new Date("2026-01-01");
+    input.workspaceEntriesByKey.set(shared.workspaceKey, shared);
+    input.workspaceEntriesByKey.set(recent.workspaceKey, recent);
+
+    const projection = buildSidebarProjection(input);
+    expect(projection.workspaceGroups.map((group) => [group.key, rowIds(group.rows)])).toEqual([
+      ["label:alpha", ["shared"]],
+      ["label:beta", ["recent", "shared"]],
+      ["label:", ["unpinned"]],
+    ]);
+    expect(rowIds(projection.shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "shared",
+      "recent",
+      "unpinned",
+    ]);
+    expect(projection.shortcutModel.shortcutIndexByWorkspaceKey.get(shared.workspaceKey)).toBe(2);
+
+    input.collapsedWorkspaceGroupKeys.add("label:alpha");
+    expect(rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "recent",
+      "shared",
+      "unpinned",
+    ]);
+    input.collapsedWorkspaceGroupKeys.add("label:beta");
+    expect(rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "unpinned",
+    ]);
+  });
+
+  it("nests each project in label order while preserving its own workspace order and folds", () => {
+    const input = projectionInput({
+      groupMode: "project",
+      groupByLabel: true,
+      workspaceSort: "manual",
+    });
+    const shared = makeWorkspace("shared", "running", ["A", "B"]);
+    const second = makeWorkspace("second", "done", ["B"]);
+    const third = makeWorkspace("third", "done", ["A"], "other-project");
+    for (const { entry } of [second, shared, third])
+      input.workspaceEntriesByKey.set(entry.workspaceKey, entry);
+    input.projects[0]!.workspaces.push(shared.placement, second.placement);
+    input.projects.unshift(makeProject([third.placement], "other-project"));
+    const projected = buildSidebarProjection(input);
+    const sections = sidebarProjectSections(projected.pinnedGroups, projected.workspaceGroups);
+    const projectRows = (p: SidebarProjectEntry) => rowIds(p.workspaces);
+    expect(sections.map((s) => [s.label?.key, s.projects.map(projectRows)])).toEqual([
+      ["label:a", [["third"], ["shared"]]],
+      ["label:b", [["shared", "second"]]],
+      ["label:", [["unpinned"]]],
+    ]);
+    const targets = () => rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets);
+    expect(targets()).toEqual(["pinned", "third", "shared", "second", "unpinned"]);
+    input.collapsedProjectKeys.add(scopedGroupKey("label:b", "project"));
+    expect(targets()).toEqual(["pinned", "third", "shared", "unpinned"]);
+    input.collapsedWorkspaceGroupKeys.add("label:a");
+    expect(targets()).toEqual(["pinned", "unpinned"]);
+    input.groupByLabel = false;
+    expect(targets()).toEqual(["pinned", "third", "unpinned", "shared", "second"]);
+  });
+
+  it("orders status buckets inside each label and scopes their folds to that label", () => {
+    const input = projectionInput({ groupMode: "status", groupByLabel: true });
+    for (const { entry } of [
+      makeWorkspace("shared", "done", ["A", "B"]),
+      makeWorkspace("work", "running", ["A"]),
+    ])
+      input.workspaceEntriesByKey.set(entry.workspaceKey, entry);
+    const { workspaceGroups } = buildSidebarProjection(input);
+    const leading = (s: (typeof workspaceGroups)[number]) => s.leading;
+    expect(workspaceGroups.map((g) => g.statusGroups?.map(leading))).toEqual([
+      [
+        { kind: "status", bucket: "running" },
+        { kind: "status", bucket: "done" },
+      ],
+      [{ kind: "status", bucket: "done" }],
+      [{ kind: "status", bucket: "needs_input" }],
+    ]);
+    input.collapsedWorkspaceGroupKeys.add(scopedGroupKey("label:a", "done"));
+    expect(rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "work",
+      "shared",
+      "unpinned",
+    ]);
+    input.collapsedWorkspaceGroupKeys.add("label:b");
+    expect(rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "work",
+      "unpinned",
+    ]);
+  });
+
   it("does not number pinned chats while the pinned section is collapsed", () => {
     const projection = buildSidebarProjection(
       projectionInput({ groupMode: "status", pinnedCollapsed: true }),
@@ -195,7 +299,7 @@ describe("buildSidebarProjection", () => {
   });
   // The open workspace's row stays under a folded header, but like every row a fold hides, it
   // takes no number: Cmd+1 to 9 walk the rows of open containers only.
-  for (const groupMode of ["project", "status", "none"] as const) {
+  for (const groupMode of SIDEBAR_GROUP_MODES) {
     it(`does not number any row under a folded Workspaces section in ${groupMode} grouping`, () => {
       const projection = buildSidebarProjection(
         projectionInput({ groupMode, workspacesCollapsed: true }),

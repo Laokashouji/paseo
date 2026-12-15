@@ -1406,6 +1406,7 @@ export const es: TranslationResources = {
         updateHost: "Actualiza los hosts para ordenar los espacios de trabajo",
       },
       grouping: {
+        byLabel: "Agrupar por etiqueta",
         label: "Agrupación",
         project: "Proyecto",
         status: "Estado",

@@ -11,7 +11,6 @@ import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { bySizing, TOUCH_TARGET, type SizingValue } from "@/components/ui/control-geometry";
 import Captions from "lucide-react-native/icons/captions";
-import Circle from "lucide-react-native/icons/circle";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleDashed from "lucide-react-native/icons/circle-dashed";
 import Clock from "lucide-react-native/icons/clock";
@@ -56,6 +55,7 @@ import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { Theme } from "@/styles/theme";
 import {
   hasActiveSidebarLabelFilter,
+  SIDEBAR_GROUP_MODES,
   SIDEBAR_UNLABELLED_LABEL_KEY,
   type SidebarGroupMode,
 } from "@/stores/sidebar-view-store";
@@ -82,21 +82,11 @@ const ThemedListFilter = withUnistyles(ListFilter);
 const ThemedSettings2 = withUnistyles(Settings2);
 /** CI's mark: the subject of the checks row, and the shape the icon-only option leaves behind. */
 const ThemedCircleCheck = withUnistyles(CircleCheck);
-const ThemedCircle = withUnistyles(Circle);
 const ThemedPluginIconView = withUnistyles(PluginIconView);
 
 /** Fits the item's 16pt leading slot with a hair of room, matching the trailing check. */
 const OPTION_ICON_SIZE = 14;
 const MENU_WIDTH = 232;
-
-/**
- * Unlabelled's stand-in for a color dot: the same circle at the same size, hollow.
- *
- * 11 rather than the dot's 10 because lucide draws a `size` box and puts a stroked r=10-of-24
- * circle inside it, so the ring's outer edge lands on the dots' edge at 11 and 1pt short at 10.
- * The glyphs are what have to agree here, not the boxes they are centred in.
- */
-const UNLABELLED_MARK = <ThemedCircle size={11} uniProps={mutedIconMapping} />;
 
 type OptionIcon = ComponentType<{
   size: number;
@@ -142,7 +132,6 @@ const TRAILING_ICONS: Record<SidebarTrailingChoice, OptionIcon> = {
   timestamp: withUnistyles(Clock),
 };
 
-const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status", "none"];
 const TITLE_SOURCES: readonly WorkspaceTitleSource[] = ["title", "branch"];
 const TRAILING_CHOICES: readonly SidebarTrailingChoice[] = ["diff", "timestamp"];
 
@@ -226,6 +215,11 @@ export function SidebarDisplayPreferencesMenu({
   const openManager = useCallback(() => setManagerOpen(true), []);
   const closeManager = useCallback(() => setManagerOpen(false), []);
 
+  const baseGroup = t(GROUPING_LABEL_KEYS[preferences.grouping]);
+  const labelGroup = t("sidebar.display.grouping.labels");
+  const labelledTitle =
+    preferences.grouping === "none" ? labelGroup : `${labelGroup} / ${baseGroup}`;
+  const groupingTitle = preferences.groupByLabel ? labelledTitle : baseGroup;
   const sortChoice = resolveSidebarSort(preferences.grouping, preferences.workspaceSort);
   const showHostFilter = hosts.length > 1;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
@@ -241,14 +235,25 @@ export function SidebarDisplayPreferencesMenu({
         id: "grouping",
         title: t("sidebar.display.grouping.label"),
         content: (
-          <OptionList
-            values={GROUPING_MODES}
-            icons={GROUPING_ICONS}
-            labelKeys={GROUPING_LABEL_KEYS}
-            selectedValue={preferences.grouping}
-            onSelect={preferences.setGrouping}
-            testIDPrefix="sidebar-grouping"
-          />
+          <>
+            <OptionList
+              values={SIDEBAR_GROUP_MODES}
+              icons={GROUPING_ICONS}
+              labelKeys={GROUPING_LABEL_KEYS}
+              selectedValue={preferences.grouping}
+              onSelect={preferences.setGrouping}
+              testIDPrefix="sidebar-grouping"
+            />
+            <MenuSeparator />
+            <MenuItem
+              testID="sidebar-group-by-label"
+              selected={preferences.groupByLabel}
+              closeOnSelect={false}
+              onSelect={preferences.toggleGroupByLabel}
+            >
+              {t("sidebar.display.grouping.byLabel")}
+            </MenuItem>
+          </>
         ),
       },
       {
@@ -380,11 +385,7 @@ export function SidebarDisplayPreferencesMenu({
           sheetTitle={t("sidebar.display.heading")}
           testID="sidebar-display-preferences-content"
         >
-          <MenuSubTrigger
-            id="grouping"
-            value={t(GROUPING_LABEL_KEYS[preferences.grouping])}
-            testID="sidebar-display-grouping"
-          >
+          <MenuSubTrigger id="grouping" value={groupingTitle} testID="sidebar-display-grouping">
             {t("sidebar.display.grouping.label")}
           </MenuSubTrigger>
           {sortChoice !== null ? (
@@ -612,10 +613,7 @@ function LabelFilterItem({
   testID: string;
 }): ReactElement {
   const handleSelect = useCallback(() => onToggle(name), [name, onToggle]);
-  const leading = useMemo(
-    () => (color ? <WorkspaceLabelDot color={color} /> : UNLABELLED_MARK),
-    [color],
-  );
+  const leading = useMemo(() => <WorkspaceLabelDot color={color} />, [color]);
 
   return (
     <MenuItem
