@@ -7,12 +7,12 @@ import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 
 /** "none" is one flat list with no group headers. */
-export const SIDEBAR_GROUP_MODES = ["project", "status", "label", "none"] as const;
+export const SIDEBAR_GROUP_MODES = ["project", "status", "none"] as const;
 export type SidebarGroupMode = (typeof SIDEBAR_GROUP_MODES)[number];
 
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
-const SIDEBAR_VIEW_STORE_VERSION = 8;
+const SIDEBAR_VIEW_STORE_VERSION = 9;
 
 /**
  * The key standing for "this workspace carries no labels at all".
@@ -50,6 +50,7 @@ function toggleFilterEntry(list: readonly string[], key: string): string[] {
 
 interface SidebarViewStoreState {
   groupMode: SidebarGroupMode;
+  groupByLabel: boolean;
   workspaceSort: SidebarSort;
   showBackground: boolean;
   // Empty means "all hosts". A non-empty list pins the sidebar to those hosts.
@@ -67,6 +68,7 @@ interface SidebarViewStoreState {
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
   toggleBackground: () => void;
+  toggleGroupByLabel: () => void;
   setGroupMode: (mode: SidebarGroupMode) => void;
   setWorkspaceSort: (sort: SidebarSort) => void;
   toggleHostFilter: (serverId: string) => void;
@@ -82,6 +84,7 @@ interface SidebarViewStoreState {
 
 interface SidebarViewPersistedState {
   groupMode: SidebarGroupMode;
+  groupByLabel: boolean;
   workspaceSort: SidebarSort;
   showBackground: boolean;
   hostFilters: string[];
@@ -98,7 +101,8 @@ const SidebarLabelFilterSchema = z.object({
 const SidebarViewPersistedStateSchema = z.object({
   workspaceSort: z.enum(SIDEBAR_SORTS).optional(),
   showBackground: z.boolean().optional(),
-  groupMode: PersistedSidebarGroupModeSchema.optional(),
+  groupMode: PersistedSidebarGroupModeSchema.or(z.literal("label")).optional(),
+  groupByLabel: z.boolean().optional(),
   hostFilters: z.array(z.string()).optional(),
   hostFilter: z.string().nullable().optional(),
   projectFilters: z.array(z.string()).optional(),
@@ -137,6 +141,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
   if (!result.success) {
     return {
       showBackground: false,
+      groupByLabel: false,
       groupMode: "project",
       workspaceSort: "created",
       hostFilters: [],
@@ -150,6 +155,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
   if (legacyGroupMode) {
     return {
       showBackground: false,
+      groupByLabel: false,
       groupMode: legacyGroupMode,
       workspaceSort: "created",
       hostFilters: [],
@@ -160,7 +166,9 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
 
   return {
     showBackground: state.showBackground ?? false,
-    groupMode: state.groupMode ?? "project",
+    // 旧版单选「标签」没有第二层分组。
+    groupMode: state.groupMode === "label" ? "none" : (state.groupMode ?? "project"),
+    groupByLabel: state.groupMode === "label" || (state.groupByLabel ?? false),
     workspaceSort: state.workspaceSort ?? "created",
     hostFilters: readHostFilters(state),
     projectFilters: state.projectFilters ?? [],
@@ -199,12 +207,14 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
   persist(
     (set) => ({
       showBackground: false,
+      groupByLabel: false,
       groupMode: "project",
       workspaceSort: "created",
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
+      toggleGroupByLabel: () => set((state) => ({ groupByLabel: !state.groupByLabel })),
       setGroupMode: (mode) => set({ groupMode: mode }),
       setWorkspaceSort: (workspaceSort) => set({ workspaceSort }),
       toggleHostFilter: (serverId) =>
@@ -257,6 +267,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       partialize: (state) => ({
         showBackground: state.showBackground ?? false,
         groupMode: state.groupMode,
+        groupByLabel: state.groupByLabel,
         workspaceSort: state.workspaceSort,
         hostFilters: state.hostFilters,
         projectFilters: state.projectFilters,

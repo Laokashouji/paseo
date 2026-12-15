@@ -167,7 +167,13 @@ test.describe("Workspace labels", () => {
         });
       }
       await gotoAppShell(page);
-      await selectSidebarGrouping(page, "label");
+      const toggleLabels = async () => {
+        await openSidebarDisplayPage(page, "sidebar-display-grouping");
+        await page.getByTestId("sidebar-group-by-label").click();
+        await closeSidebarDisplayPreferences(page);
+      };
+      await selectSidebarGrouping(page, "none");
+      await toggleLabels();
       const header = (name: string) => page.getByTestId(`sidebar-status-group-label:${name}`);
       const inGroup = (name: string, workspaceId: string) =>
         page
@@ -180,6 +186,33 @@ test.describe("Workspace labels", () => {
       await expect(inGroup("sidebar review", shared.workspaceId)).toBeVisible();
       await expect(inGroup("", other.workspaceId)).toBeVisible();
 
+      const section = (name: string) => page.getByTestId(`sidebar-status-group-rows-label:${name}`);
+      await selectSidebarGrouping(page, "project");
+      const projectHeader = (name: string) =>
+        section(name).locator('[data-testid^="sidebar-project-row-"]').first();
+      await expect(projectHeader("sidebar design")).toBeVisible();
+      await projectHeader("sidebar design").click();
+      await expect(inGroup("sidebar design", shared.workspaceId)).toBeHidden();
+      await expect(inGroup("sidebar review", shared.workspaceId)).toBeVisible();
+      await selectSidebarGrouping(page, "status");
+      const statusHeader = (name: string) =>
+        section(name).locator('[data-testid^="sidebar-status-group-"][aria-expanded]').first();
+      await expect(statusHeader("sidebar design")).toBeVisible();
+      await statusHeader("sidebar design").click();
+      await expect(inGroup("sidebar design", shared.workspaceId)).toBeHidden();
+      await expect(inGroup("sidebar review", shared.workspaceId)).toBeVisible();
+      await toggleLabels();
+      await expect(header("sidebar design")).toBeHidden();
+      await expect(
+        page.locator('[data-testid^="sidebar-status-group-"][aria-expanded]').first(),
+      ).toBeVisible();
+      await toggleLabels();
+      await expect(statusHeader("sidebar design")).toHaveAttribute("aria-expanded", "false");
+      await selectSidebarGrouping(page, "project");
+      await expect(inGroup("sidebar design", shared.workspaceId)).toBeHidden();
+      await projectHeader("sidebar design").click();
+      await expect(inGroup("sidebar design", shared.workspaceId)).toBeVisible();
+      await selectSidebarGrouping(page, "none");
       await inGroup("sidebar design", shared.workspaceId).click();
       await expect(inGroup("sidebar review", shared.workspaceId)).toHaveAttribute(
         "aria-selected",
@@ -210,6 +243,8 @@ test.describe("Workspace labels", () => {
       await expect(header("sidebar design")).toBeHidden();
       await expect(inGroup("sidebar review", shared.workspaceId)).toBeVisible();
       await selectSidebarGrouping(page, "project");
+      await toggleLabels();
+      await expect(header("sidebar review")).toBeHidden();
       await expect(
         page.getByTestId(`sidebar-workspace-row-${getServerId()}:${shared.workspaceId}`),
       ).toBeVisible();

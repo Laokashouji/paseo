@@ -13,6 +13,7 @@ export interface SidebarWorkspaceGroup {
   key: string;
   label: string;
   rows: SidebarWorkspaceEntry[];
+  statusGroups?: SidebarWorkspaceGroup[];
   /** The header's icon. Null is a group with no header, whose rows cannot be collapsed. */
   leading:
     | { kind: "status"; bucket: StatusBucket }

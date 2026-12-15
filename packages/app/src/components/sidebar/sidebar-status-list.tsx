@@ -23,6 +23,7 @@ import { useSidebarSelectedWorkspace } from "@/components/sidebar/sidebar-select
 import { type SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
+import { visibleWorkspaceGroups } from "@/components/sidebar/sidebar-projection";
 import { WorkspaceLabelDot } from "@/workspace-labels/swatch";
 import { SidebarFilterEmptyState } from "@/components/sidebar/empty-states";
 import type { HostBadgeModel } from "@/hosts/appearance";
@@ -249,7 +250,10 @@ export function SidebarStatusWorkspaceList({
         return keys;
       }
       if (current.workspacesCollapsed) return keys;
-      for (const group of current.groups) {
+      for (const group of visibleWorkspaceGroups(
+        current.groups,
+        current.collapsedWorkspaceGroupKeys,
+      )) {
         const collapsed =
           group.leading !== null && current.collapsedWorkspaceGroupKeys.has(group.key);
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
@@ -433,25 +437,72 @@ function StatusGroupList({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
+  const renderGroup = (group: SidebarWorkspaceGroup) => (
+    <StatusGroupRows
+      key={group.key}
+      group={group}
+      collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
+      workspacesExpanded={expandedGroupKeys.has(group.key)}
+      onToggleWorkspacesExpanded={onToggleGroupWorkspacesExpanded}
+      projectIconByProjectViewKey={projectIconByProjectViewKey}
+      shortcutIndex={shortcutIndex}
+      showShortcutBadges={showShortcutBadges}
+      onWorkspacePress={onWorkspacePress}
+      hostBadgeByServerId={hostBadgeByServerId}
+      supportsPinningByServerId={supportsPinningByServerId}
+      onToggleWorkspacePin={onToggleWorkspacePin}
+    />
+  );
   return (
     <>
-      {groups.map((group) => (
-        <StatusGroupRows
-          key={group.key}
-          group={group}
-          collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
-          workspacesExpanded={expandedGroupKeys.has(group.key)}
-          onToggleWorkspacesExpanded={onToggleGroupWorkspacesExpanded}
-          projectIconByProjectViewKey={projectIconByProjectViewKey}
-          shortcutIndex={shortcutIndex}
-          showShortcutBadges={showShortcutBadges}
-          onWorkspacePress={onWorkspacePress}
-          hostBadgeByServerId={hostBadgeByServerId}
-          supportsPinningByServerId={supportsPinningByServerId}
-          onToggleWorkspacePin={onToggleWorkspacePin}
-        />
-      ))}
+      {groups.map((group) =>
+        group.statusGroups ? (
+          <SidebarLabelSection
+            key={group.key}
+            group={group}
+            collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
+          >
+            {group.statusGroups.map(renderGroup)}
+          </SidebarLabelSection>
+        ) : (
+          renderGroup(group)
+        ),
+      )}
     </>
+  );
+}
+
+export function SidebarLabelSection({
+  group,
+  collapsed,
+  children,
+}: {
+  group: SidebarWorkspaceGroup;
+  collapsed: boolean;
+  children: ReactNode;
+}) {
+  const reveal = useSidebarGroupReveal();
+  return (
+    <View
+      ref={reveal.ref}
+      onLayout={reveal.onLayout}
+      collapsable={false}
+      style={collapsed ? sidebarGroupStyles.block : undefined}
+    >
+      {group.leading ? (
+        <StatusGroupHeader
+          group={group}
+          leading={group.leading}
+          collapsed={collapsed}
+          onExpand={reveal.expanding}
+        />
+      ) : null}
+      {!collapsed ? (
+        <View style={styles.nestedGroups} testID={`sidebar-status-group-rows-${group.key}`}>
+          {children}
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -1236,6 +1287,7 @@ const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
   },
+  nestedGroups: { paddingStart: theme.spacing[3], paddingTop: theme.spacing[1] },
   statusWorkspaceListContainer: {},
   statusGroupLeadingVisualSlot: {
     position: "relative",

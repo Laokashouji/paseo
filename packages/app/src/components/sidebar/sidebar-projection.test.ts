@@ -11,6 +11,8 @@ import {
   buildSidebarShortcutModel,
   buildSidebarStructuralProjection,
   buildSidebarWorkspaceGroups,
+  sidebarProjectSections,
+  scopedGroupKey,
 } from "./sidebar-projection";
 import type { SidebarSort } from "./sidebar-sort";
 
@@ -77,6 +79,7 @@ function makeProject(
 
 function projectionInput(options?: {
   groupMode?: SidebarGroupMode;
+  groupByLabel?: boolean;
   workspaceSort?: SidebarSort;
   pinnedCollapsed?: boolean;
   workspacesCollapsed?: boolean;
@@ -95,6 +98,7 @@ function projectionInput(options?: {
       [unpinned.entry.workspaceKey, unpinned.entry],
     ]),
     projectNamesByViewKey: new Map([["project", "Project"]]),
+    groupByLabel: options?.groupByLabel ?? false,
     groupMode: options?.groupMode ?? ("project" as const),
     workspaceSort: options?.workspaceSort ?? ("created" as const),
     workspaceSortSupported: true,
@@ -185,7 +189,7 @@ describe("buildSidebarProjection", () => {
   });
 
   it("sorts each label group and numbers a shared workspace at its first expanded group only", () => {
-    const input = projectionInput({ groupMode: "label" });
+    const input = projectionInput({ groupMode: "none", groupByLabel: true });
     const shared = makeWorkspace("shared", "done", ["Beta", "Alpha"]).entry;
     const recent = makeWorkspace("recent", "done", ["Beta"]).entry;
     recent.createdAt = new Date("2026-01-01");
@@ -216,6 +220,69 @@ describe("buildSidebarProjection", () => {
     input.collapsedWorkspaceGroupKeys.add("label:beta");
     expect(rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets)).toEqual([
       "pinned",
+      "unpinned",
+    ]);
+  });
+
+  it("nests each project in label order while preserving its own workspace order and folds", () => {
+    const input = projectionInput({
+      groupMode: "project",
+      groupByLabel: true,
+      workspaceSort: "manual",
+    });
+    const shared = makeWorkspace("shared", "running", ["A", "B"]);
+    const second = makeWorkspace("second", "done", ["B"]);
+    const third = makeWorkspace("third", "done", ["A"], "other-project");
+    for (const { entry } of [second, shared, third])
+      input.workspaceEntriesByKey.set(entry.workspaceKey, entry);
+    input.projects[0]!.workspaces.push(shared.placement, second.placement);
+    input.projects.unshift(makeProject([third.placement], "other-project"));
+    const projected = buildSidebarProjection(input);
+    const sections = sidebarProjectSections(projected.pinnedGroups, projected.workspaceGroups);
+    const projectRows = (p: SidebarProjectEntry) => rowIds(p.workspaces);
+    expect(sections.map((s) => [s.label?.key, s.projects.map(projectRows)])).toEqual([
+      ["label:a", [["third"], ["shared"]]],
+      ["label:b", [["shared", "second"]]],
+      ["label:", [["unpinned"]]],
+    ]);
+    const targets = () => rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets);
+    expect(targets()).toEqual(["pinned", "third", "shared", "second", "unpinned"]);
+    input.collapsedProjectKeys.add(scopedGroupKey("label:b", "project"));
+    expect(targets()).toEqual(["pinned", "third", "shared", "unpinned"]);
+    input.collapsedWorkspaceGroupKeys.add("label:a");
+    expect(targets()).toEqual(["pinned", "unpinned"]);
+    input.groupByLabel = false;
+    expect(targets()).toEqual(["pinned", "third", "unpinned", "shared", "second"]);
+  });
+
+  it("orders status buckets inside each label and scopes their folds to that label", () => {
+    const input = projectionInput({ groupMode: "status", groupByLabel: true });
+    for (const { entry } of [
+      makeWorkspace("shared", "done", ["A", "B"]),
+      makeWorkspace("work", "running", ["A"]),
+    ])
+      input.workspaceEntriesByKey.set(entry.workspaceKey, entry);
+    const { workspaceGroups } = buildSidebarProjection(input);
+    const leading = (s: (typeof workspaceGroups)[number]) => s.leading;
+    expect(workspaceGroups.map((g) => g.statusGroups?.map(leading))).toEqual([
+      [
+        { kind: "status", bucket: "running" },
+        { kind: "status", bucket: "done" },
+      ],
+      [{ kind: "status", bucket: "done" }],
+      [{ kind: "status", bucket: "needs_input" }],
+    ]);
+    input.collapsedWorkspaceGroupKeys.add(scopedGroupKey("label:a", "done"));
+    expect(rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "work",
+      "shared",
+      "unpinned",
+    ]);
+    input.collapsedWorkspaceGroupKeys.add("label:b");
+    expect(rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "work",
       "unpinned",
     ]);
   });

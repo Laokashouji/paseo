@@ -34,6 +34,7 @@ describe("sidebar view store", () => {
     useSidebarViewStore.setState({
       workspaceSort: "created",
       showBackground: false,
+      groupByLabel: false,
       groupMode: "project",
       hostFilters: [],
       projectFilters: [],
@@ -88,6 +89,7 @@ describe("sidebar view store", () => {
     ).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      groupByLabel: false,
       groupMode: "status",
       hostFilters: [],
       projectFilters: [],
@@ -104,6 +106,7 @@ describe("sidebar view store", () => {
     ).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      groupByLabel: false,
       groupMode: "status",
       hostFilters: ["host-a"],
       projectFilters: [],
@@ -120,6 +123,7 @@ describe("sidebar view store", () => {
     ).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      groupByLabel: false,
       groupMode: "status",
       hostFilters: ["host-a", "host-b"],
       projectFilters: [],
@@ -232,6 +236,7 @@ describe("sidebar view store", () => {
     ).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      groupByLabel: false,
       groupMode: "project",
       hostFilters: ["host-a"],
       projectFilters: ["project-a", "project-b"],
@@ -243,6 +248,7 @@ describe("sidebar view store", () => {
     expect(migrateSidebarViewState({ projectFilters: "project-a" })).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      groupByLabel: false,
       groupMode: "project",
       hostFilters: [],
       projectFilters: [],
@@ -256,7 +262,31 @@ describe("sidebar view store", () => {
       workspaceSort: "lastPrompt",
       labelFilter: { labels: ["work"] },
     };
-    expect(migrateSidebarViewState(state)).toMatchObject(state);
+    expect(migrateSidebarViewState(state)).toMatchObject({
+      ...state,
+      groupMode: "none",
+      groupByLabel: true,
+    });
+  });
+
+  it("keeps label grouping independent of the primary grouping and sort", () => {
+    const store = useSidebarViewStore.getState();
+    store.setWorkspaceSort("manual");
+    store.toggleGroupByLabel();
+    for (const groupMode of ["status", "none", "project"] as const) {
+      store.setGroupMode(groupMode);
+      expect(migrateSidebarViewState(useSidebarViewStore.getState())).toMatchObject({
+        groupByLabel: true,
+        groupMode,
+        workspaceSort: "manual",
+      });
+    }
+    store.toggleGroupByLabel();
+    expect(useSidebarViewStore.getState()).toMatchObject({
+      groupMode: "project",
+      groupByLabel: false,
+      workspaceSort: "manual",
+    });
   });
 
   it("carries the ungrouped arrangement and its sort through the version migration", () => {

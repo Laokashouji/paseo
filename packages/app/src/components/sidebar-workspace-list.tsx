@@ -18,6 +18,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import {
+  Fragment,
   memo,
   useCallback,
   useMemo,
@@ -85,6 +86,12 @@ import {
 } from "@/components/ui/context-menu";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
 import {
+  sidebarProjectSections,
+  projectWorkspaceGroups,
+  type SidebarProjectSection,
+  type SidebarSectionProject,
+} from "@/components/sidebar/sidebar-projection";
+import {
   SidebarGroupChevron,
   SidebarInlineChevron,
   sidebarGroupStyles,
@@ -99,7 +106,10 @@ import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { SidebarEntriesStore } from "@/components/sidebar/sidebar-model";
-import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
+import {
+  SidebarStatusWorkspaceList,
+  SidebarLabelSection,
+} from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
   SidebarWorkspaceContextMenu,
@@ -1575,6 +1585,7 @@ function WorkspaceRow({
 
 function ProjectBlock({
   project,
+  groupKey,
   entriesStore,
   collapsed,
   displayName,
@@ -1603,6 +1614,7 @@ function ProjectBlock({
   onToggleWorkspacePin,
 }: {
   project: SidebarProjectEntry;
+  groupKey: string;
   entriesStore: SidebarEntriesStore;
   collapsed: boolean;
   displayName: string;
@@ -1745,12 +1757,12 @@ function ProjectBlock({
 
   const handleToggleCollapsed = useCallback(() => {
     if (collapsed) groupReveal.expanding();
-    onToggleCollapsed(project.viewKey);
-  }, [collapsed, groupReveal, onToggleCollapsed, project.viewKey]);
+    onToggleCollapsed(groupKey);
+  }, [collapsed, groupReveal, onToggleCollapsed, groupKey]);
 
   const handleToggleWorkspacesExpanded = useCallback(() => {
-    onToggleWorkspacesExpanded(project.viewKey);
-  }, [onToggleWorkspacesExpanded, project.viewKey]);
+    onToggleWorkspacesExpanded(groupKey);
+  }, [onToggleWorkspacesExpanded, groupKey]);
 
   let projectChildren = null;
   if (collapsed) {
@@ -1858,6 +1870,7 @@ type ProjectBlockProps = Parameters<typeof ProjectBlock>[0];
 function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlockProps): boolean {
   return (
     previous.project === next.project &&
+    previous.groupKey === next.groupKey &&
     previous.entriesStore === next.entriesStore &&
     previous.collapsed === next.collapsed &&
     previous.displayName === next.displayName &&
@@ -2028,6 +2041,7 @@ export function SidebarWorkspaceList({
       />
     ) : (
       <ProjectModeList
+        workspaceGroups={workspaceGroups}
         projects={projects}
         pinnedGroups={pinnedGroups}
         entriesStore={entriesStore}
@@ -2156,6 +2170,7 @@ function resolveWorkspacesSectionLayout({
 }
 
 function ProjectModeList({
+  workspaceGroups,
   projects,
   pinnedGroups,
   entriesStore,
@@ -2179,7 +2194,6 @@ function ProjectModeList({
   leading,
 }: Omit<
   SidebarWorkspaceListProps,
-  | "workspaceGroups"
   | "workspaceEntriesByKey"
   | "projectIconTargets"
   | "groupMode"
@@ -2221,6 +2235,13 @@ function ProjectModeList({
   const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
   const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   const { pinnedChats, unpinnedProjects } = pinnedGroups;
+  const projectSections = useMemo(
+    () => sidebarProjectSections(pinnedGroups, workspaceGroups),
+    [pinnedGroups, workspaceGroups],
+  );
+  const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedWorkspaceGroupKeys,
+  );
   const [pinnedChatsExpanded, setPinnedChatsExpanded] = useState(false);
   const togglePinnedChatsExpanded = useCallback(
     () => setPinnedChatsExpanded((current) => !current),
@@ -2263,7 +2284,8 @@ function ProjectModeList({
     workspacesPeek,
     leadingPinnedChat,
     visiblePinnedChats,
-    unpinnedProjects,
+    projectSections,
+    collapsedWorkspaceGroupKeys,
     collapsedProjectKeys,
     expandedProjectKeys,
     selectionEnabled,
@@ -2275,7 +2297,8 @@ function ProjectModeList({
     workspacesPeek,
     leadingPinnedChat,
     visiblePinnedChats,
-    unpinnedProjects,
+    projectSections,
+    collapsedWorkspaceGroupKeys,
     collapsedProjectKeys,
     expandedProjectKeys,
     selectionEnabled,
@@ -2300,12 +2323,12 @@ function ProjectModeList({
         current.entriesStore.getSnapshot(),
       );
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
-      for (const project of current.unpinnedProjects) {
+      for (const group of projectWorkspaceGroups(current.projectSections, current)) {
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
-          items: project.workspaces,
+          items: group.workspaces,
+          expanded: current.expandedProjectKeys.has(group.key),
+          collapsed: group.collapsed,
           selection,
-          expanded: current.expandedProjectKeys.has(project.viewKey),
-          collapsed: current.collapsedProjectKeys.has(project.viewKey),
           policy,
         });
         if (leadingItem) keys.push(leadingItem.workspaceKey);
@@ -2436,27 +2459,22 @@ function ProjectModeList({
   }, []);
 
   const renderProjectBlock = useCallback(
-    (
-      item: SidebarProjectEntry,
-      dragState: {
-        drag: () => void;
-        isDragging: boolean;
-        dragHandleProps?: DraggableRenderItemInfo<SidebarProjectEntry>["dragHandleProps"];
-      },
-    ) => {
+    ({ item, drag, isActive, dragHandleProps }: DraggableRenderItemInfo<SidebarSectionProject>) => {
+      const groupKey = item.groupKey ?? item.viewKey;
       return (
         <MemoProjectBlock
           key={item.viewKey}
+          groupKey={groupKey}
           project={item}
           entriesStore={entriesStore}
-          collapsed={collapsedProjectKeys.has(item.viewKey)}
+          collapsed={collapsedProjectKeys.has(groupKey)}
           displayName={item.projectName}
           iconDataUri={projectIconByProjectViewKey.get(item.viewKey) ?? null}
           selectionEnabled={selectionEnabled}
           showShortcutBadges={showShortcutBadges}
           shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
           onToggleCollapsed={onToggleProjectCollapsed}
-          workspacesExpanded={expandedProjectKeys.has(item.viewKey)}
+          workspacesExpanded={expandedProjectKeys.has(groupKey)}
           onToggleWorkspacesExpanded={toggleProjectWorkspacesExpanded}
           onWorkspacePress={onWorkspacePress}
           manualSort={manualSort}
@@ -2465,9 +2483,9 @@ function ProjectModeList({
           useNestable={platformIsNative}
           dragGestureHostActive={dragGestureHostActive}
           onWorktreeCreated={handleWorktreeCreated}
-          drag={dragState.drag}
-          isDragging={dragState.isDragging}
-          dragHandleProps={dragState.dragHandleProps}
+          drag={drag}
+          isDragging={isActive}
+          dragHandleProps={dragHandleProps}
           creatingWorkspaceIds={creatingWorkspaceIds}
           activeWorkspaceSelection={activeWorkspaceSelection}
           hostBadgeByServerId={hostBadgeByServerId}
@@ -2500,12 +2518,6 @@ function ProjectModeList({
       entriesStore,
       creatingWorkspaceIds,
     ],
-  );
-
-  const renderProject = useCallback(
-    ({ item, drag, isActive, dragHandleProps }: DraggableRenderItemInfo<SidebarProjectEntry>) =>
-      renderProjectBlock(item, { drag, isDragging: isActive, dragHandleProps }),
-    [renderProjectBlock],
   );
 
   // A row that names its project, for rows with no project header above them.
@@ -2572,15 +2584,13 @@ function ProjectModeList({
     [renderLabelledRow],
   );
 
-  const projectBody =
-    projects.length === 0 ? (
-      <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
-    ) : (
+  function renderProjectSection({ label, projects: sectionProjects }: SidebarProjectSection) {
+    const content = (
       <DraggableList
         testID="sidebar-project-list"
-        data={unpinnedProjects}
+        data={sectionProjects}
         keyExtractor={projectViewKeyExtractor}
-        renderItem={renderProject}
+        renderItem={renderProjectBlock}
         onDragEnd={handleProjectDragEnd}
         extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
         scrollEnabled={false}
@@ -2590,6 +2600,25 @@ function ProjectModeList({
         gestureHostPresented={dragGestureHostActive}
         containerStyle={styles.projectListContainer}
       />
+    );
+
+    return label ? (
+      <SidebarLabelSection
+        key={label.key}
+        group={label}
+        collapsed={collapsedWorkspaceGroupKeys.has(label.key)}
+      >
+        {content}
+      </SidebarLabelSection>
+    ) : (
+      <Fragment key="projects">{content}</Fragment>
+    );
+  }
+  const projectBody =
+    projects.length === 0 ? (
+      <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
+    ) : (
+      projectSections.map(renderProjectSection)
     );
 
   // The header carries the display menu, which is the only way back out of a filter, and it

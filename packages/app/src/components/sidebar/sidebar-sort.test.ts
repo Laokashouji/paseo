@@ -11,7 +11,6 @@ describe("sidebar sort", () => {
   it("offers each grouping its own sorts", () => {
     expect(offeredSidebarSorts("project")).toEqual(["manual", "created", "lastPrompt"]);
     expect(offeredSidebarSorts("status")).toEqual([]);
-    expect(offeredSidebarSorts("label")).toEqual(offeredSidebarSorts("none"));
     expect(offeredSidebarSorts("none")).toEqual([
       "created",
       "lastPrompt",
@@ -37,8 +36,6 @@ describe("sidebar sort", () => {
   it("resolves no sort for status grouping", () => {
     expect(resolveSidebarSort("status", "lastPrompt")).toBeNull();
     expect(resolveSidebarSort("none", "manual")).toBe("created");
-    expect(resolveSidebarSort("label", "manual")).toBe("created");
-    expect(resolveSidebarSort("label", "statusChange")).toBe("statusChange");
     expect(resolveSidebarSort("project", "statusChange")).toBe("created");
     expect(resolveSidebarSort("project", "status")).toBe("created");
   });

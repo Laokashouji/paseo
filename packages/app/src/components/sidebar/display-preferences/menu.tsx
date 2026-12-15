@@ -98,7 +98,6 @@ type OptionIcon = ComponentType<{
 const GROUPING_ICONS: Record<SidebarGroupMode, OptionIcon> = {
   project: withUnistyles(Folder),
   status: withUnistyles(CircleDashed),
-  label: withUnistyles(Tag),
   none: withUnistyles(List),
 };
 
@@ -139,7 +138,6 @@ const TRAILING_CHOICES: readonly SidebarTrailingChoice[] = ["diff", "timestamp"]
 const GROUPING_LABEL_KEYS: Record<SidebarGroupMode, string> = {
   project: "sidebar.display.grouping.project",
   status: "sidebar.display.grouping.status",
-  label: "sidebar.display.grouping.labels",
   none: "sidebar.display.grouping.none",
 };
 
@@ -217,6 +215,11 @@ export function SidebarDisplayPreferencesMenu({
   const openManager = useCallback(() => setManagerOpen(true), []);
   const closeManager = useCallback(() => setManagerOpen(false), []);
 
+  const baseGroup = t(GROUPING_LABEL_KEYS[preferences.grouping]);
+  const labelGroup = t("sidebar.display.grouping.labels");
+  const labelledTitle =
+    preferences.grouping === "none" ? labelGroup : `${labelGroup} / ${baseGroup}`;
+  const groupingTitle = preferences.groupByLabel ? labelledTitle : baseGroup;
   const sortChoice = resolveSidebarSort(preferences.grouping, preferences.workspaceSort);
   const showHostFilter = hosts.length > 1;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
@@ -232,14 +235,25 @@ export function SidebarDisplayPreferencesMenu({
         id: "grouping",
         title: t("sidebar.display.grouping.label"),
         content: (
-          <OptionList
-            values={SIDEBAR_GROUP_MODES}
-            icons={GROUPING_ICONS}
-            labelKeys={GROUPING_LABEL_KEYS}
-            selectedValue={preferences.grouping}
-            onSelect={preferences.setGrouping}
-            testIDPrefix="sidebar-grouping"
-          />
+          <>
+            <OptionList
+              values={SIDEBAR_GROUP_MODES}
+              icons={GROUPING_ICONS}
+              labelKeys={GROUPING_LABEL_KEYS}
+              selectedValue={preferences.grouping}
+              onSelect={preferences.setGrouping}
+              testIDPrefix="sidebar-grouping"
+            />
+            <MenuSeparator />
+            <MenuItem
+              testID="sidebar-group-by-label"
+              selected={preferences.groupByLabel}
+              closeOnSelect={false}
+              onSelect={preferences.toggleGroupByLabel}
+            >
+              {t("sidebar.display.grouping.byLabel")}
+            </MenuItem>
+          </>
         ),
       },
       {
@@ -371,11 +385,7 @@ export function SidebarDisplayPreferencesMenu({
           sheetTitle={t("sidebar.display.heading")}
           testID="sidebar-display-preferences-content"
         >
-          <MenuSubTrigger
-            id="grouping"
-            value={t(GROUPING_LABEL_KEYS[preferences.grouping])}
-            testID="sidebar-display-grouping"
-          >
+          <MenuSubTrigger id="grouping" value={groupingTitle} testID="sidebar-display-grouping">
             {t("sidebar.display.grouping.label")}
           </MenuSubTrigger>
           {sortChoice !== null ? (

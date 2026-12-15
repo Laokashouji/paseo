@@ -1381,6 +1381,7 @@ export const fr: TranslationResources = {
         updateHost: "Mettez les hôtes à jour pour trier les espaces de travail",
       },
       grouping: {
+        byLabel: "Grouper par étiquette",
         label: "Regroupement",
         project: "Projet",
         status: "Statut",

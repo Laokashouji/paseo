@@ -1359,6 +1359,7 @@ export const ko: TranslationResources = {
         updateHost: "작업 공간을 정렬하려면 호스트를 업데이트하세요",
       },
       grouping: {
+        byLabel: "라벨별로 그룹화",
         label: "그룹화",
         project: "프로젝트",
         status: "상태",

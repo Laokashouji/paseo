@@ -1378,6 +1378,7 @@ export const ptBR: TranslationResources = {
         updateHost: "Atualize os hosts para ordenar os espaços de trabalho",
       },
       grouping: {
+        byLabel: "Agrupar por etiqueta",
         label: "Agrupamento",
         project: "Projeto",
         status: "Status",
