@@ -3,7 +3,12 @@ import { gotoAppShell } from "../support/helpers/app";
 import { getServerId } from "../support/helpers/server-id";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
-import { openWorkspaceSidebarKebab } from "../support/helpers/sidebar";
+import {
+  closeSidebarDisplayPreferences,
+  openSidebarDisplayPage,
+  openWorkspaceSidebarKebab,
+  selectSidebarGrouping,
+} from "../support/helpers/sidebar";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 
@@ -139,6 +144,83 @@ async function createLabel(
 
 test.describe("Workspace labels", () => {
   test.describe.configure({ timeout: 180_000 });
+
+  test("groups by label, restores collapsed groups and follows live assignments", async ({
+    page,
+  }) => {
+    const shared = await seedWorkspace({
+      repoPrefix: "label-groups-",
+      title: "Sidebar navigation",
+    });
+    const other = await seedWorkspace({
+      repoPrefix: "label-groups-other-",
+      title: "Review changes",
+    });
+    const design = { name: "Sidebar Design", color: "sky" } as const;
+    const review = { name: "Sidebar Review", color: "red" } as const;
+    try {
+      for (const label of [design, review]) {
+        await shared.client.setWorkspaceLabel({
+          workspaceId: shared.workspaceId,
+          label,
+          assigned: true,
+        });
+      }
+      await gotoAppShell(page);
+      await selectSidebarGrouping(page, "label");
+      const header = (name: string) => page.getByTestId(`sidebar-status-group-label:${name}`);
+      const inGroup = (name: string, workspaceId: string) =>
+        page
+          .getByTestId(`sidebar-status-group-rows-label:${name}`)
+          .getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+      await expect(header("sidebar design")).toHaveText(design.name);
+      await expect(header("sidebar review")).toHaveText(review.name);
+      await expect(header("")).toHaveText("Unlabelled");
+      await expect(inGroup("sidebar design", shared.workspaceId)).toBeVisible();
+      await expect(inGroup("sidebar review", shared.workspaceId)).toBeVisible();
+      await expect(inGroup("", other.workspaceId)).toBeVisible();
+
+      await inGroup("sidebar design", shared.workspaceId).click();
+      await expect(inGroup("sidebar review", shared.workspaceId)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      await header("sidebar design").click();
+      await expect(inGroup("sidebar design", shared.workspaceId)).toBeHidden();
+      await expect(inGroup("sidebar review", shared.workspaceId)).toBeVisible();
+      await page.reload();
+      await expect(header("sidebar design")).toHaveAttribute("aria-expanded", "false");
+      await expect(inGroup("sidebar review", shared.workspaceId)).toBeVisible();
+      await header("sidebar design").click();
+      await expect(inGroup("sidebar design", shared.workspaceId)).toBeVisible();
+
+      await openSidebarDisplayPage(page, "sidebar-display-label-filter");
+      await page.getByTestId(`sidebar-label-filter-option-${review.name}`).click();
+      await expect(header("sidebar design")).toBeHidden();
+      await expect(header("")).toBeHidden();
+      await expect(inGroup("sidebar review", shared.workspaceId)).toBeVisible();
+      await page.getByTestId("sidebar-label-filter-clear").click();
+      await closeSidebarDisplayPreferences(page);
+      await expect(inGroup("sidebar design", shared.workspaceId)).toBeVisible();
+      await shared.client.setWorkspaceLabel({
+        workspaceId: shared.workspaceId,
+        label: design,
+        assigned: false,
+      });
+      await expect(header("sidebar design")).toBeHidden();
+      await expect(inGroup("sidebar review", shared.workspaceId)).toBeVisible();
+      await selectSidebarGrouping(page, "project");
+      await expect(
+        page.getByTestId(`sidebar-workspace-row-${getServerId()}:${shared.workspaceId}`),
+      ).toBeVisible();
+    } finally {
+      // 测试共用 daemon，移除工作区后标签仍会留在目录里。
+      await shared.client.deleteWorkspaceLabel({ name: design.name });
+      await shared.client.deleteWorkspaceLabel({ name: review.name });
+      await shared.cleanup();
+      await other.cleanup();
+    }
+  });
 
   test("keeps label filters reachable when no workspaces match", async ({ page }) => {
     const seeded = await seedWorkspace({ repoPrefix: "workspace-labels-no-matches-" });

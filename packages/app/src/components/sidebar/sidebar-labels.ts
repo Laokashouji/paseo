@@ -1,4 +1,10 @@
-import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
+import {
+  normalizeWorkspaceLabelName,
+  workspaceLabelKey,
+  type WorkspaceLabelColor,
+  type WorkspaceLabelDefinition,
+} from "@getpaseo/protocol/workspace-labels";
+import { compareNames } from "@/utils/collation";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { SIDEBAR_UNLABELLED_LABEL_KEY, type SidebarLabelFilter } from "@/stores/sidebar-view-store";
 import type { StatusBucket, StatusGroup } from "@/hooks/sidebar-status-view-model";
@@ -8,7 +14,10 @@ export interface SidebarWorkspaceGroup {
   label: string;
   rows: SidebarWorkspaceEntry[];
   /** The header's icon. Null is a group with no header, whose rows cannot be collapsed. */
-  leading: { kind: "status"; bucket: StatusBucket } | null;
+  leading:
+    | { kind: "status"; bucket: StatusBucket }
+    | { kind: "label"; color: WorkspaceLabelColor | null }
+    | null;
 }
 
 export function statusWorkspaceGroups(groups: readonly StatusGroup[]): SidebarWorkspaceGroup[] {
@@ -18,6 +27,46 @@ export function statusWorkspaceGroups(groups: readonly StatusGroup[]): SidebarWo
     rows: group.rows,
     leading: { kind: "status", bucket: group.bucket },
   }));
+}
+
+export function labelWorkspaceGroups(input: {
+  rows: readonly SidebarWorkspaceEntry[];
+  catalog: readonly WorkspaceLabelDefinition[];
+  selected: readonly string[];
+  unlabelled: string;
+}): SidebarWorkspaceGroup[] {
+  const definitions = new Map(input.catalog.map((label) => [workspaceLabelKey(label.name), label]));
+  const selected = new Set(input.selected);
+  const groups = new Map<string, SidebarWorkspaceGroup>();
+  for (const row of input.rows) {
+    const names = new Map<string, string>();
+    for (const name of row.labels ?? []) {
+      const key = workspaceLabelKey(name);
+      if (key) names.set(key, name);
+    }
+    if (names.size === 0) names.set(SIDEBAR_UNLABELLED_LABEL_KEY, input.unlabelled);
+    for (const [key, name] of names) {
+      // 一个工作区可同时命中多个标签，筛选后只保留选中的组。
+      if (selected.size && !selected.has(key)) continue;
+      let group = groups.get(key);
+      if (!group) {
+        const definition = definitions.get(key);
+        group = {
+          key: `label:${key}`,
+          label: definition?.name ?? normalizeWorkspaceLabelName(name),
+          leading: { kind: "label", color: definition?.color ?? null },
+          rows: [],
+        };
+        groups.set(key, group);
+      }
+      group.rows.push(row);
+    }
+  }
+  const unlabelled = groups.get(SIDEBAR_UNLABELLED_LABEL_KEY);
+  groups.delete(SIDEBAR_UNLABELLED_LABEL_KEY);
+  const sorted = [...groups.values()].sort((a, b) => compareNames(a.label, b.label));
+  if (unlabelled) sorted.push(unlabelled);
+  return sorted;
 }
 
 /**

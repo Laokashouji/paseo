@@ -33,6 +33,7 @@ const OFFERED_SORTS: Record<SidebarGroupMode, readonly SidebarSort[]> = {
   project: PROJECT_SORTS,
   // Status grouping has one fixed order, so it offers no choice.
   status: [],
+  label: UNGROUPED_SORTS,
   none: UNGROUPED_SORTS,
 };
 
@@ -58,7 +59,7 @@ export function resolveSidebarSort(
   stored: SidebarSort,
 ): SidebarSort | null {
   if (mode === "project") return resolveProjectSort(stored);
-  if (mode === "none") return resolveUngroupedSort(stored);
+  if (mode === "none" || mode === "label") return resolveUngroupedSort(stored);
   return null;
 }
 

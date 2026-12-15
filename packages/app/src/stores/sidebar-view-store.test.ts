@@ -250,6 +250,15 @@ describe("sidebar view store", () => {
     });
   });
 
+  it("restores label grouping with its sort and separate label filter", () => {
+    const state = {
+      groupMode: "label",
+      workspaceSort: "lastPrompt",
+      labelFilter: { labels: ["work"] },
+    };
+    expect(migrateSidebarViewState(state)).toMatchObject(state);
+  });
+
   it("carries the ungrouped arrangement and its sort through the version migration", () => {
     expect(
       migrateSidebarViewState({ groupMode: "none", workspaceSort: "statusChange" }),

@@ -23,6 +23,7 @@ import { useSidebarSelectedWorkspace } from "@/components/sidebar/sidebar-select
 import { type SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
+import { WorkspaceLabelDot } from "@/workspace-labels/swatch";
 import { SidebarFilterEmptyState } from "@/components/sidebar/empty-states";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { isWeb as platformIsWeb, isNative as platformIsNative } from "@/constants/platform";
@@ -249,12 +250,14 @@ export function SidebarStatusWorkspaceList({
       }
       if (current.workspacesCollapsed) return keys;
       for (const group of current.groups) {
+        const collapsed =
+          group.leading !== null && current.collapsedWorkspaceGroupKeys.has(group.key);
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
           items: group.rows,
-          selection: current.activeWorkspaceSelection,
+          selection:
+            collapsed && group.leading?.kind === "label" ? null : current.activeWorkspaceSelection,
           expanded: current.expandedGroupKeys.has(group.key),
-          // A group with no header has nothing to collapse it with.
-          collapsed: group.leading !== null && current.collapsedWorkspaceGroupKeys.has(group.key),
+          collapsed,
           policy: STATUS_GROUP_VISIBILITY,
         });
         if (leadingItem) keys.push(leadingItem.workspaceKey);
@@ -498,7 +501,8 @@ function StatusGroupRows({
     hiddenCount: hiddenWorkspaceCount,
   } = useLimitedSidebarGroup({
     items: group.rows,
-    selection: activeWorkspaceSelection,
+    // 同一工作区可能在多个标签下，收起时不再重复显示当前行。
+    selection: collapsed && group.leading?.kind === "label" ? null : activeWorkspaceSelection,
     expanded: workspacesExpanded,
     collapsed,
     policy: STATUS_GROUP_VISIBILITY,
@@ -622,7 +626,11 @@ function StatusGroupHeader({
         testID={`sidebar-status-group-${group.key}`}
       >
         <View style={styles.statusGroupLeadingVisualSlot}>
-          <StatusGroupIcon bucket={leading.bucket} />
+          {leading.kind === "label" ? (
+            <WorkspaceLabelDot color={leading.color} />
+          ) : (
+            <StatusGroupIcon bucket={leading.bucket} />
+          )}
         </View>
         <Text style={sidebarGroupStyles.name} numberOfLines={1}>
           {group.label}

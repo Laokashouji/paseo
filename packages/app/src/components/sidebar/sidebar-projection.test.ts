@@ -1,5 +1,6 @@
 import { i18n } from "@/i18n/i18next";
 import { describe, expect, it } from "vitest";
+import { SIDEBAR_GROUP_MODES, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
@@ -75,7 +76,7 @@ function makeProject(
 }
 
 function projectionInput(options?: {
-  groupMode?: "project" | "status" | "none";
+  groupMode?: SidebarGroupMode;
   workspaceSort?: SidebarSort;
   pinnedCollapsed?: boolean;
   workspacesCollapsed?: boolean;
@@ -109,7 +110,7 @@ function projectionInput(options?: {
  * Two projects, one workspace each, both labelled — so every grouping mode puts rows from more
  * than one project on screen, and a mode that asked for fewer icons than it renders would show it.
  */
-function twoProjectInput(groupMode: "project" | "status" | "none") {
+function twoProjectInput(groupMode: SidebarGroupMode) {
   const first = makeWorkspace("first", "running", ["Urgent"], "project");
   const second = makeWorkspace("second", "needs_input", ["Backend"], "other-project");
   return {
@@ -134,7 +135,7 @@ function rowIds(rows: readonly { workspaceId: string }[] | undefined): string[] 
 describe("buildSidebarProjection", () => {
   // The rule that outlived the bug it was written for: a project icon is fetched per project, so
   // whatever a mode groups by, the rows it produces can only reference projects already covered.
-  for (const groupMode of ["project", "status", "none"] as const) {
+  for (const groupMode of SIDEBAR_GROUP_MODES) {
     it(`covers every row ${groupMode} grouping renders with a project icon target`, () => {
       const projection = buildSidebarProjection(twoProjectInput(groupMode));
       const covered = new Set(projection.projectIconTargets.map((target) => target.projectViewKey));
@@ -183,6 +184,42 @@ describe("buildSidebarProjection", () => {
     ]);
   });
 
+  it("sorts each label group and numbers a shared workspace at its first expanded group only", () => {
+    const input = projectionInput({ groupMode: "label" });
+    const shared = makeWorkspace("shared", "done", ["Beta", "Alpha"]).entry;
+    const recent = makeWorkspace("recent", "done", ["Beta"]).entry;
+    recent.createdAt = new Date("2026-01-01");
+    input.workspaceEntriesByKey.set(shared.workspaceKey, shared);
+    input.workspaceEntriesByKey.set(recent.workspaceKey, recent);
+
+    const projection = buildSidebarProjection(input);
+    expect(projection.workspaceGroups.map((group) => [group.key, rowIds(group.rows)])).toEqual([
+      ["label:alpha", ["shared"]],
+      ["label:beta", ["recent", "shared"]],
+      ["label:", ["unpinned"]],
+    ]);
+    expect(rowIds(projection.shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "shared",
+      "recent",
+      "unpinned",
+    ]);
+    expect(projection.shortcutModel.shortcutIndexByWorkspaceKey.get(shared.workspaceKey)).toBe(2);
+
+    input.collapsedWorkspaceGroupKeys.add("label:alpha");
+    expect(rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "recent",
+      "shared",
+      "unpinned",
+    ]);
+    input.collapsedWorkspaceGroupKeys.add("label:beta");
+    expect(rowIds(buildSidebarProjection(input).shortcutModel.shortcutTargets)).toEqual([
+      "pinned",
+      "unpinned",
+    ]);
+  });
+
   it("does not number pinned chats while the pinned section is collapsed", () => {
     const projection = buildSidebarProjection(
       projectionInput({ groupMode: "status", pinnedCollapsed: true }),
@@ -194,7 +231,7 @@ describe("buildSidebarProjection", () => {
   });
   // The open workspace's row stays under a folded header, but like every row a fold hides, it
   // takes no number: Cmd+1 to 9 walk the rows of open containers only.
-  for (const groupMode of ["project", "status", "none"] as const) {
+  for (const groupMode of SIDEBAR_GROUP_MODES) {
     it(`does not number any row under a folded Workspaces section in ${groupMode} grouping`, () => {
       const projection = buildSidebarProjection(
         projectionInput({ groupMode, workspacesCollapsed: true }),

@@ -174,7 +174,7 @@ export function SidebarModelProvider({
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
   const reconcileLabelFilter = useSidebarViewStore((state) => state.reconcileLabelFilter);
-  const { hosts: labelHosts } = useWorkspaceLabelProjection();
+  const { hosts: labelHosts, labels: labelCatalog } = useWorkspaceLabelProjection();
   const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedProjectKeys,
   );
@@ -286,6 +286,8 @@ export function SidebarModelProvider({
     () =>
       buildSidebarWorkspaceGroups({
         groupMode,
+        labelCatalog,
+        selectedLabels: labelFilter.labels,
         pinnedKeys,
         workspaceEntriesByKey: dynamicEntriesByKey,
         projectNamesByViewKey: list.projectNamesByViewKey,
@@ -296,6 +298,8 @@ export function SidebarModelProvider({
     [
       dynamicEntriesByKey,
       groupMode,
+      labelCatalog,
+      labelFilter.labels,
       list.projectNamesByViewKey,
       list.workspaceSortSupported,
       pinnedKeys,

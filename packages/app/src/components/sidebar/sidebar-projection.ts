@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
 import { buildStatusGroups } from "@/hooks/sidebar-status-view-model";
 import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
 import {
@@ -20,7 +21,11 @@ import {
   type SidebarShortcutModel,
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
-import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
+import {
+  labelWorkspaceGroups,
+  statusWorkspaceGroups,
+  type SidebarWorkspaceGroup,
+} from "./sidebar-labels";
 import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
 const UNGROUPED_GROUP_KEY = "all";
@@ -53,6 +58,8 @@ export interface SidebarProjectionInput {
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
+  labelCatalog?: readonly WorkspaceLabelDefinition[];
+  selectedLabels?: readonly string[];
   workspaceSort: SidebarSort;
   /** False when a host predates the Created and Last prompt times. */
   workspaceSortSupported: boolean;
@@ -63,6 +70,17 @@ export interface SidebarProjectionInput {
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   t: TFunction;
 }
+
+type WorkspaceGroupOptions = Pick<
+  SidebarProjectionInput,
+  | "groupMode"
+  | "labelCatalog"
+  | "selectedLabels"
+  | "projectNamesByViewKey"
+  | "workspaceSort"
+  | "workspaceSortSupported"
+  | "t"
+>;
 
 export function buildSidebarStructuralProjection(input: {
   projects: SidebarProjectEntry[];
@@ -79,15 +97,12 @@ export function buildSidebarStructuralProjection(input: {
   };
 }
 
-export function buildSidebarWorkspaceGroups(input: {
-  groupMode: SidebarGroupMode;
-  pinnedKeys: PinnedSidebarKeys;
-  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
-  projectNamesByViewKey: Map<string, string>;
-  workspaceSort: SidebarSort;
-  workspaceSortSupported: boolean;
-  t: TFunction;
-}): SidebarWorkspaceGroup[] {
+export function buildSidebarWorkspaceGroups(
+  input: WorkspaceGroupOptions & {
+    pinnedKeys: PinnedSidebarKeys;
+    workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  },
+): SidebarWorkspaceGroup[] {
   if (input.groupMode === "project") {
     return EMPTY_WORKSPACE_GROUPS;
   }
@@ -168,18 +183,8 @@ function workspaceSections(
   }));
 }
 
-/**
- * Project mode keeps its project headers and groups nothing; status mode groups the rows; no
- * grouping puts every row in one group that has no header.
- */
 function buildWorkspaceGroups(
-  input: {
-    groupMode: SidebarGroupMode;
-    projectNamesByViewKey: Map<string, string>;
-    workspaceSort: SidebarSort;
-    workspaceSortSupported: boolean;
-    t: TFunction;
-  },
+  input: WorkspaceGroupOptions,
   unpinnedWorkspaces: SidebarWorkspaceEntry[],
 ): SidebarWorkspaceGroup[] {
   switch (input.groupMode) {
@@ -189,20 +194,23 @@ function buildWorkspaceGroups(
       return statusWorkspaceGroups(
         buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t),
       );
-    case "none":
-      return unpinnedWorkspaces.length === 0
-        ? EMPTY_WORKSPACE_GROUPS
-        : [
-            {
-              key: UNGROUPED_GROUP_KEY,
-              label: "",
-              rows: sortUngroupedWorkspaces(
-                unpinnedWorkspaces,
-                resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
-                input.projectNamesByViewKey,
-              ),
-              leading: null,
-            },
-          ];
+    case "label":
+    case "none": {
+      if (unpinnedWorkspaces.length === 0) return EMPTY_WORKSPACE_GROUPS;
+      const rows = sortUngroupedWorkspaces(
+        unpinnedWorkspaces,
+        resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
+        input.projectNamesByViewKey,
+      );
+      if (input.groupMode === "none") {
+        return [{ key: UNGROUPED_GROUP_KEY, label: "", rows, leading: null }];
+      }
+      return labelWorkspaceGroups({
+        rows,
+        catalog: input.labelCatalog ?? [],
+        selected: input.selectedLabels ?? [],
+        unlabelled: input.t("workspaceLabels.unlabelled"),
+      });
+    }
   }
 }
