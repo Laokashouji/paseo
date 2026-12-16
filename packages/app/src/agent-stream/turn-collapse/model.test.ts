@@ -405,4 +405,26 @@ describe("collapseTurns", () => {
     expect(ids(cardOnly.tail)).toEqual(["u2", "antigravity-artifact-1", "r2"]);
     expect(cardOnly.summaryRowsByHostId.size).toBe(0);
   });
+
+  it("keeps Antigravity Swarm launcher cards visible when a completed turn collapses", () => {
+    const swarmCard: StreamItem = {
+      kind: "plugin",
+      id: "antigravity-swarm-1",
+      source: shell("swarm-title"),
+      timestamp: at,
+      pluginId: "antigravity-provider",
+      pluginItemId: "swarm-title/0",
+      itemKind: "antigravity-swarm",
+      version: 1,
+      data: {
+        action: "title",
+        title: "OnePage Swarm",
+      },
+    };
+
+    const withOtherWork = collapse([user("u1"), shell("c1"), swarmCard, reply("r1")]);
+    expect(ids(withOtherWork.tail)).toEqual(["u1", "turn-summary:u1", "antigravity-swarm-1", "r1"]);
+    expect(withOtherWork.summaryRowsByHostId.get("u1")?.tools).toMatchObject({ commandCount: 1 });
+    expect(withOtherWork.hostIdByHiddenRowId.has("antigravity-swarm-1")).toBe(false);
+  });
 });

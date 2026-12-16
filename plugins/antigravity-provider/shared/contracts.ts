@@ -5,6 +5,7 @@ export const ANTIGRAVITY_PLUGIN_ID = "antigravity-provider";
 export const SWARM_PANEL_ID = "swarm";
 export const ARTIFACTS_PANEL_ID = "artifacts";
 export const ARTIFACT_TIMELINE_KIND = "antigravity-artifact";
+export const SWARM_TIMELINE_KIND = "antigravity-swarm";
 
 export const SwarmMemberStateSchema = z.enum(["working", "waiting", "killed", "stopped"]);
 export type SwarmMemberState = z.infer<typeof SwarmMemberStateSchema>;
@@ -19,6 +20,10 @@ export const SwarmMemberSchema = z.object({
   lastPostSeq: z.number().int().nonnegative().nullable(),
   lastPostPreview: z.string().nullable(),
   taskSummary: z.string().nullable(),
+  stepCount: z.number().int().nonnegative().nullable().optional(),
+  activity: z.string().nullable().optional(),
+  unreadCount: z.number().int().nonnegative().optional(),
+  isSupportRole: z.boolean().optional(),
 });
 export type SwarmMember = z.infer<typeof SwarmMemberSchema>;
 
@@ -28,6 +33,7 @@ export const SwarmPostSchema = z.object({
   mentions: z.array(z.string()),
   text: z.string(),
   time: z.string().nullable(),
+  kind: z.string().nullable().optional(),
 });
 export type SwarmPost = z.infer<typeof SwarmPostSchema>;
 
@@ -107,6 +113,12 @@ export const ArtifactCardDataSchema = z.object({
   toolName: z.enum(["write_file", "edit_file"]),
 });
 export type ArtifactCardData = z.infer<typeof ArtifactCardDataSchema>;
+
+export const SwarmCardDataSchema = z.object({
+  action: z.string(),
+  title: z.string().nullable(),
+});
+export type SwarmCardData = z.infer<typeof SwarmCardDataSchema>;
 
 export const watchSwarmStateSubscription = defineSubscription({
   name: "antigravity.swarm.watch",

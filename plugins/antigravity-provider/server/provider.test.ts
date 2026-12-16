@@ -2006,6 +2006,153 @@ describe("Antigravity Phase 1 & 2 enhancements", () => {
     }
   });
 
+  it("derives Swarm member live states from wake_mode/transcript and filters noisy brief/body mentions", async () => {
+    const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-swarm-live-"));
+    directories.push(appDataDir);
+    const coordId = "44444444-4444-4444-8444-444444444444";
+    const activeWorkerId = "55555555-5555-4555-8555-555555555555";
+    const parkedWorkerId = "66666666-6666-4666-8666-666666666666";
+    const swarmDir = path.join(appDataDir, "brain", coordId, ".system_generated", "swarm");
+    await mkdir(swarmDir, { recursive: true });
+
+    await writeFile(
+      path.join(swarmDir, "members.json"),
+      JSON.stringify({
+        title: "OnePage Swarm",
+        members: {
+          coordinator: {
+            conversation_id: coordId,
+            role: "coordinator",
+            phase: "RUNNING",
+            wake_mode: "mentions",
+            wait_since: 2,
+            last_read_seq: 2,
+          },
+          "portal-arch": {
+            conversation_id: activeWorkerId,
+            role: "worker",
+            phase: "RUNNING",
+            wake_mode: "working",
+            wait_since: 1,
+            last_read_seq: 1,
+          },
+          "ui-proto": {
+            conversation_id: parkedWorkerId,
+            role: "worker",
+            phase: "RUNNING",
+            wake_mode: "mentions",
+            wait_since: 2,
+            last_read_seq: 2,
+          },
+          monitor: {
+            role: "worker",
+            phase: "RUNNING",
+            wake_mode: "mentions",
+            wait_since: 2,
+          },
+        },
+      }),
+    );
+
+    // Active worker has an in-progress planner tool batch; parked worker ended on swarm_wait.
+    await mkdir(path.join(appDataDir, "brain", activeWorkerId, ".system_generated", "logs"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(
+        appDataDir,
+        "brain",
+        activeWorkerId,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+      ),
+      [
+        JSON.stringify({
+          step_index: 9,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "run_command" }],
+        }),
+      ].join("\n") + "\n",
+    );
+
+    await mkdir(path.join(appDataDir, "brain", parkedWorkerId, ".system_generated", "logs"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(
+        appDataDir,
+        "brain",
+        parkedWorkerId,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+      ),
+      [
+        JSON.stringify({
+          step_index: 4,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "swarm_wait" }],
+        }),
+        JSON.stringify({
+          step_index: 5,
+          type: "GENERIC",
+          status: "DONE",
+          content: "Waiting for a message",
+        }),
+      ].join("\n") + "\n",
+    );
+
+    await writeFile(
+      path.join(swarmDir, "board.jsonl"),
+      [
+        JSON.stringify({
+          seq: 1,
+          agent: "coordinator",
+          kind: "brief",
+          text: "@portal-arch 构建骨架，不要调用 @needlogin，完成后 @ui-proto 联调并 @coordinator [done]",
+          time: "2026-12-16 15:00:22",
+        }),
+        JSON.stringify({
+          seq: 2,
+          agent: "ui-proto",
+          text: "@coordinator [done] 忽略邮箱 foo@bar.com 和 @needlogin，同步 @ui-proto 自己也不应计入",
+          time: "2026-12-16 15:10:00",
+        }),
+      ].join("\n") + "\n",
+    );
+
+    const snapshot = await readSwarmSnapshot({
+      agentId: "agent-live",
+      conversationId: coordId,
+      appDataDir,
+    });
+
+    expect(snapshot.members.map((m) => [m.name, m.state, Boolean(m.isSupportRole)])).toEqual([
+      ["coordinator", "waiting", false],
+      ["portal-arch", "working", false],
+      ["ui-proto", "waiting", false],
+      ["monitor", "waiting", true],
+    ]);
+    const portal = snapshot.members.find((m) => m.name === "portal-arch");
+    expect(portal?.stepCount).toBe(10);
+    expect(portal?.activity).toBe("执行 run_command");
+    expect(portal?.unreadCount).toBe(1);
+
+    expect(snapshot.posts[0]).toMatchObject({
+      seq: 1,
+      kind: "brief",
+      mentions: ["portal-arch"],
+    });
+    expect(snapshot.posts[1]).toMatchObject({
+      seq: 2,
+      kind: null,
+      mentions: ["coordinator"],
+    });
+  });
+
   it("watches Artifacts with runtime RequestFeedback hints and blocks path traversal", async () => {
     const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-artifacts-"));
     directories.push(appDataDir);

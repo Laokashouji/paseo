@@ -2,6 +2,15 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.21.508 - 2026-12-16
+
+- **Antigravity 输入框胶囊与快捷键**：将 Swarm 与 Artifacts 入口移出底部 StatusLine，统一改为输入框上方胶囊展示；新增 `Alt+S` 快捷键、Command Center 入口与对话时间线内的 Swarm 启动卡片。
+- **Swarm 看板改版**：消息板改为 780px 居中阅读列与下划线标签页，改用原生 Markdown 渲染消息正文，派工（`brief`）与超长消息默认折叠可一键展开，并支持「仅看进展」与排序切换。
+
+### 修复
+
+- 修复 Swarm 成员运行态误报为全员待命的问题（结合子会话日志与 `wake_mode` 准确识别运行中状态，并展示步数与当前活动），同时按花名册过滤 `@mention` 噪点与发帖人自引用。
+
 ## 0.21.507 - 2026-12-16
 
 - 同步上游 0.21.5。外部应用可经主机所有者授权使用 Paseo MCP 工具。

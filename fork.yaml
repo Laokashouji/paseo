@@ -110,7 +110,7 @@ def:
 
     - title: "8. Antigravity 深度适配（MCP 预算、Swarm/Artifact 面板、子会话与原生分叉）"
       description: |
-        针对 Antigravity CLI 做全链路适配：在 `tools/list` 对 Antigravity 调用方启用 32 KiB MCP 预算压缩；扩展内置 `antigravity-provider` 插件支持 `agy usage --json`、`swarm` 内置命令、`edit_file`/`invoke_subagent`/`run_workflow`/`swarm` 卡片映射、纯事件驱动 Swarm 实时看板、Artifact 侧栏审阅与一键批准、`.system_generated/subagents` 子会话原生轨道桥接；并在插件 ACP 协议层打通标准 `session/fork`（接入 `/branch` 原生分叉）与 `_meta.antigravity.autoReview` 审批升级原因透传。
+        针对 Antigravity CLI 做全链路适配：在 `tools/list` 对 Antigravity 调用方启用 32 KiB MCP 预算压缩；扩展内置 `antigravity-provider` 插件支持 `agy usage --json`、`swarm` 内置命令、`edit_file`/`invoke_subagent`/`run_workflow`/`swarm` 卡片映射、输入框上方 Swarm/Artifacts 胶囊、Alt+S 快捷键与 Command Center 入口、纯事件驱动 Swarm 实时看板（原生 Markdown、长消息折叠与准确运行态解析）、Artifact 侧栏审阅与一键批准、`.system_generated/subagents` 子会话原生轨道桥接；并在插件 ACP 协议层打通标准 `session/fork`（接入 `/branch` 原生分叉）与 `_meta.antigravity.autoReview` 审批升级原因透传。
       globs:
         - "packages/server/src/server/agent/antigravity-mcp-compaction*"
         - "packages/server/src/server/agent/mcp-server*"

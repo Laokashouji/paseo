@@ -4,6 +4,17 @@ import { describe, expect, it, vi } from "vitest";
 import type { PluginLayoutTab } from "@getpaseo/plugin/client";
 import { compilePlugin } from "../../../server/src/server/plugins/compiler";
 import { isMarkdownArtifact } from "../../../../plugins/antigravity-provider/client/artifacts-panel";
+import {
+  formatArtifactsPillLabel,
+  formatSwarmPillLabel,
+} from "../../../../plugins/antigravity-provider/client/composer-pills";
+import {
+  buildPostDisplayModel,
+  detectPostStatusTag,
+  formatPostClock,
+  stripLeadingHeaderTokens,
+} from "../../../../plugins/antigravity-provider/client/swarm-format";
+import { transformAntigravitySwarmToolCall } from "../../../../plugins/antigravity-provider/client/swarm-timeline-card";
 import { DEFAULT_TRUSTED_PLUGIN_IDS } from "./execution-approval/defaults";
 import { runPluginClientBundle, type PluginClientRuntime } from "./evaluate";
 
@@ -146,7 +157,7 @@ describe("session-archive builtin client bundle", () => {
 });
 
 describe("antigravity-provider builtin client bundle", () => {
-  it("is trusted by default and registers Swarm/Artifacts panels, status items, and timeline card without extra slash commands", async () => {
+  it("is trusted by default and registers Swarm/Artifacts panels, composer pills, Alt+S shortcut, and timeline cards without StatusLine items", async () => {
     expect(DEFAULT_TRUSTED_PLUGIN_IDS.has("antigravity-provider")).toBe(true);
 
     const pluginDir = path.join(repoRoot, "plugins", "antigravity-provider");
@@ -165,19 +176,178 @@ describe("antigravity-provider builtin client bundle", () => {
     );
 
     expect(evaluated.workspacePanels.map((panel) => panel.id)).toEqual(["swarm", "artifacts"]);
-    expect(evaluated.composerStatusItems.map((item) => item.id)).toEqual([
+    expect(evaluated.composerStatusItems).toEqual([]);
+    expect(evaluated.composerPillItems.map((item) => item.id)).toEqual([
       "antigravity-swarm",
       "antigravity-artifacts",
+    ]);
+    expect(evaluated.actions.map((action) => action.id)).toEqual(["swarm.open", "artifacts.open"]);
+    expect(evaluated.keybindings).toEqual([
+      { id: "swarm.open", action: "swarm.open", combo: "Alt+S" },
+    ]);
+    expect(evaluated.commandCenterItems.map((item) => item.id)).toEqual([
+      "open-swarm",
+      "open-artifacts",
     ]);
     expect(evaluated.clientSlashCommands).toEqual([]);
     expect(evaluated.timelineTransformers.map((item) => item.id)).toEqual([
       "antigravity-artifact-card",
+      "antigravity-swarm-card",
     ]);
-    expect(evaluated.timelineRenderers.map((item) => item.kind)).toEqual(["antigravity-artifact"]);
+    expect(evaluated.timelineRenderers.map((item) => item.kind)).toEqual([
+      "antigravity-artifact",
+      "antigravity-swarm",
+    ]);
 
     await evaluated.cleanup();
     expect(evaluated.workspacePanels).toEqual([]);
-    expect(evaluated.composerStatusItems).toEqual([]);
+    expect(evaluated.composerPillItems).toEqual([]);
+    expect(evaluated.actions).toEqual([]);
+    expect(evaluated.keybindings).toEqual([]);
+    expect(evaluated.commandCenterItems).toEqual([]);
+  });
+
+  it("formats Swarm and Artifacts composer pills and transforms only swarm title launches", () => {
+    expect(
+      formatSwarmPillLabel({
+        agentId: "a1",
+        conversationId: "c1",
+        active: true,
+        title: "OnePage",
+        plan: null,
+        members: [
+          {
+            name: "coordinator",
+            conversationId: "c1",
+            model: null,
+            role: "coordinator",
+            state: "waiting",
+            waitSince: "#5",
+            lastPostSeq: 1,
+            lastPostPreview: null,
+            taskSummary: null,
+          },
+          {
+            name: "ui-proto",
+            conversationId: "c2",
+            model: null,
+            role: "worker",
+            state: "working",
+            waitSince: "#5",
+            lastPostSeq: 2,
+            lastPostPreview: null,
+            taskSummary: null,
+          },
+          {
+            name: "monitor",
+            conversationId: "c3",
+            model: null,
+            role: "worker",
+            state: "waiting",
+            waitSince: "#5",
+            lastPostSeq: null,
+            lastPostPreview: null,
+            taskSummary: null,
+            isSupportRole: true,
+          },
+        ],
+        posts: [],
+        edges: [],
+        totalPosts: 6,
+        updatedAt: null,
+      }),
+    ).toBe("Swarm · 1/2 运行中");
+
+    expect(
+      formatArtifactsPillLabel({
+        agentId: "a1",
+        conversationId: "c1",
+        artifacts: [
+          {
+            fileName: "plan.md",
+            path: "/brain/c1/plan.md",
+            summary: "Plan",
+            userFacing: true,
+            requestFeedback: true,
+            updatedAt: null,
+            sizeBytes: 42,
+          },
+        ],
+        pendingFeedbackCount: 1,
+        teamworkDir: null,
+        updatedAt: null,
+      }),
+    ).toBe("Artifacts · 1 待确认");
+
+    const titleCard = transformAntigravitySwarmToolCall({
+      item: {
+        type: "tool_call",
+        callId: "t1",
+        name: "swarm",
+        status: "completed",
+        error: null,
+        detail: { type: "unknown", input: null, output: null },
+        metadata: { antigravitySwarm: { action: "title", title: "OnePage Swarm" } },
+      },
+      phase: "complete",
+    });
+    expect(titleCard?.items).toEqual([
+      {
+        type: "plugin",
+        kind: "antigravity-swarm",
+        version: 1,
+        data: { action: "title", title: "OnePage Swarm" },
+      },
+    ]);
+
+    expect(
+      transformAntigravitySwarmToolCall({
+        item: {
+          type: "tool_call",
+          callId: "t2",
+          name: "swarm",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+          metadata: { antigravitySwarm: { action: "status" } },
+        },
+        phase: "complete",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("formats Swarm posts with folded briefs, stripped leading mentions, status badges, and clock", () => {
+    expect(detectPostStatusTag("@coordinator [done] finished build")).toBe("done");
+    expect(detectPostStatusTag("@coordinator [stall] blocked on quota")).toBe("stall");
+    expect(stripLeadingHeaderTokens("@coordinator [done] @logic-verify 完成交付", true)).toBe(
+      "完成交付",
+    );
+    expect(formatPostClock("2026-12-16 15:00:22")).toBe("15:00");
+
+    const briefModel = buildPostDisplayModel({
+      seq: 1,
+      agent: "coordinator",
+      mentions: ["ui-proto"],
+      text: `@ui-proto **任务说明**\n${"详细需求与规范内容\n".repeat(20)}`,
+      time: "2026-12-16 15:00:22",
+      kind: "brief",
+    });
+    expect(briefModel.isBrief).toBe(true);
+    expect(briefModel.collapsible).toBe(true);
+    expect(briefModel.previewText).toContain("任务说明");
+    expect(briefModel.previewText).not.toContain("**");
+    expect(briefModel.bodyMarkdown.startsWith("@ui-proto")).toBe(false);
+
+    const shortPost = buildPostDisplayModel({
+      seq: 12,
+      agent: "logic-verify",
+      mentions: ["ui-proto"],
+      text: "@ui-proto 原型复核通过，无阻塞项。",
+      time: "2026-12-16 15:14:00",
+      kind: null,
+    });
+    expect(shortPost.collapsible).toBe(false);
+    expect(shortPost.bodyMarkdown).toBe("原型复核通过，无阻塞项。");
   });
 
   it("detects markdown artifacts by file extension so ArtifactsPanel renders rich Markdown by default", () => {

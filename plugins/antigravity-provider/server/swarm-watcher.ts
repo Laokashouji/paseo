@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
   SwarmEdge,
@@ -13,9 +13,24 @@ import type {
 import { watchDirectoryWithPromotion } from "./dir-watcher.js";
 import { isUuidLike, resolveBrainDir } from "./session-registry.js";
 
-const MENTION_PATTERN = /@([a-z0-9][a-z0-9_-]{0,23})/gi;
+const MENTION_PATTERN = /(^|[^\p{L}\p{N}_-])@([a-z0-9][a-z0-9_-]{0,23})(?![\p{L}\p{N}_-])/giu;
+const LEADING_MENTION_PREFIX = /^(?:\s*@[a-z0-9][a-z0-9_-]{0,23}(?![\p{L}\p{N}_-]))+/iu;
+const SUPPORT_ROLE_NAME = /^(?:narrator|monitor)(?:-\d+)?$/i;
 const MAX_BOARD_POSTS = 300;
 const DEBOUNCE_MS = 120;
+const TRANSCRIPT_TAIL_BYTES = 24 * 1024;
+
+export interface ExtractMentionsOptions {
+  knownNames?: ReadonlySet<string>;
+  selfAgent?: string;
+  leadingOnly?: boolean;
+}
+
+interface WorkerLiveSummary {
+  state: "working" | "waiting" | null;
+  stepCount: number | null;
+  activity: string | null;
+}
 
 export function emptySwarmSnapshot(agentId: string, conversationId: string | null): SwarmSnapshot {
   return {
@@ -32,16 +47,50 @@ export function emptySwarmSnapshot(agentId: string, conversationId: string | nul
   };
 }
 
-export function extractMentions(text: string): string[] {
+function buildAllowedMentionTargets(knownNames: ReadonlySet<string>): ReadonlySet<string> {
+  const allowed = new Set<string>(["all"]);
+  for (const name of knownNames) {
+    const lower = name.toLowerCase();
+    allowed.add(lower);
+    const groupMatch = /^(.+)-\d+$/.exec(lower);
+    if (groupMatch?.[1]) allowed.add(groupMatch[1]);
+  }
+  return allowed;
+}
+
+function scanMentions(
+  source: string,
+  selfLower: string | null,
+  allowed: ReadonlySet<string> | null,
+): string[] {
   const mentions: string[] = [];
   const seen = new Set<string>();
-  for (const match of text.matchAll(MENTION_PATTERN)) {
-    const raw = match[1]?.toLowerCase();
+  for (const match of source.matchAll(MENTION_PATTERN)) {
+    const raw = match[2]?.toLowerCase();
     if (!raw || seen.has(raw)) continue;
+    if (selfLower && raw === selfLower) continue;
+    if (allowed && !allowed.has(raw)) continue;
     seen.add(raw);
     mentions.push(raw);
   }
   return mentions;
+}
+
+export function extractMentions(text: string, options?: ExtractMentionsOptions): string[] {
+  const selfLower = options?.selfAgent?.trim().toLowerCase() || null;
+  const allowed =
+    options?.knownNames && options.knownNames.size > 0
+      ? buildAllowedMentionTargets(options.knownNames)
+      : null;
+
+  if (options?.leadingOnly) {
+    const leadingChunk = LEADING_MENTION_PREFIX.exec(text)?.[0];
+    if (leadingChunk) {
+      const leadingMentions = scanMentions(leadingChunk, selfLower, allowed);
+      if (leadingMentions.length > 0) return leadingMentions;
+    }
+  }
+  return scanMentions(text, selfLower, allowed);
 }
 
 export async function readSwarmSnapshot(input: {
@@ -69,15 +118,26 @@ export async function readSwarmSnapshot(input: {
   }
 
   const plan = planRaw ? parseSwarmPlan(planRaw) : null;
-  const allPosts = boardRaw ? parseBoardPosts(boardRaw) : [];
+  const rawRoster = membersRaw ? parseRawRoster(membersRaw) : null;
+  const knownNames = new Set(
+    Object.keys(rawRoster?.members ?? {}).map((name) => name.toLowerCase()),
+  );
+  const allPosts = boardRaw ? parseBoardPosts(boardRaw, knownNames) : [];
+  const boardHead = allPosts.reduce((max, post) => (post.seq > max ? post.seq : max), 0);
   const latestPostByAgent = new Map<string, SwarmPost>();
   for (const post of allPosts) {
     latestPostByAgent.set(post.agent, post);
   }
 
-  const parsedRoster = membersRaw ? parseMembersRoster(membersRaw, plan, latestPostByAgent) : null;
-  const members = parsedRoster?.members ?? [];
-  const title = parsedRoster?.title ?? plan?.goalTitle ?? null;
+  const members = rawRoster
+    ? await resolveMembers(rawRoster.members, {
+        appDataDir: input.appDataDir,
+        plan,
+        latestPostByAgent,
+        boardHead,
+      })
+    : [];
+  const title = rawRoster?.title ?? plan?.goalTitle ?? null;
   const edges = buildMentionEdges(allPosts, members);
   const posts = allPosts.length > MAX_BOARD_POSTS ? allPosts.slice(-MAX_BOARD_POSTS) : allPosts;
   const updatedAt = await resolveLatestMtimeIso([
@@ -225,14 +285,8 @@ function parsePlannerStep(
       summary: truncateText(summary, 500),
     };
   }
-  if (Array.isArray(record.tool_calls) && record.tool_calls.length > 0) {
-    const names = record.tool_calls
-      .map((tc) =>
-        tc && typeof tc === "object" && typeof (tc as Record<string, unknown>).name === "string"
-          ? ((tc as Record<string, unknown>).name as string)
-          : "tool",
-      )
-      .slice(0, 4);
+  const names = extractToolCallNames(record.tool_calls).slice(0, 4);
+  if (names.length > 0) {
     return {
       ...meta,
       kind: "tool",
@@ -276,7 +330,7 @@ function parseSystemStep(
   };
 }
 
-function parseBoardPosts(raw: string): SwarmPost[] {
+function parseBoardPosts(raw: string, knownNames: ReadonlySet<string>): SwarmPost[] {
   const posts: SwarmPost[] = [];
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
@@ -288,12 +342,18 @@ function parseBoardPosts(raw: string): SwarmPost[] {
         typeof item.agent === "string" && item.agent.trim() ? item.agent.trim() : "unknown";
       const text = typeof item.text === "string" ? item.text : "";
       const time = typeof item.time === "string" ? item.time : null;
+      const kind = readStr(item.kind);
       posts.push({
         seq,
         agent,
-        mentions: extractMentions(text),
+        mentions: extractMentions(text, {
+          knownNames,
+          selfAgent: agent,
+          leadingOnly: kind === "brief",
+        }),
         text,
         time,
+        kind,
       });
     } catch {
       // Skip incomplete trailing line mid-write.
@@ -302,48 +362,209 @@ function parseBoardPosts(raw: string): SwarmPost[] {
   return posts;
 }
 
-function parseMembersRoster(
+function parseRawRoster(
   raw: string,
-  plan: SwarmPlan | null,
-  latestPostByAgent: ReadonlyMap<string, SwarmPost>,
-): { title: string | null; members: SwarmMember[] } | null {
+): { title: string | null; members: Record<string, Record<string, unknown>> } | null {
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const title =
-      typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : null;
-    const membersObj = parsed.members;
-    if (!membersObj || typeof membersObj !== "object" || Array.isArray(membersObj)) {
-      return { title, members: [] };
+    const title = readStr(parsed.title);
+    const membersObj = asRecord(parsed.members);
+    if (!membersObj) return { title, members: {} };
+    const members: Record<string, Record<string, unknown>> = {};
+    for (const [name, value] of Object.entries(membersObj)) {
+      const entry = asRecord(value);
+      if (entry) members[name] = entry;
     }
-    const members: SwarmMember[] = [];
-    for (const [name, value] of Object.entries(membersObj as Record<string, unknown>)) {
-      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-      const entry = value as Record<string, unknown>;
-      const latestPost = latestPostByAgent.get(name);
-      const waitSince = readWaitSince(entry);
-      const state = deriveMemberState(entry, waitSince);
-      members.push({
-        name,
-        conversationId: readStr(entry.conversation_id) ?? readStr(entry.conversationId),
-        model: readStr(entry.model),
-        role: readStr(entry.role),
-        state,
-        waitSince,
-        lastPostSeq: latestPost?.seq ?? null,
-        lastPostPreview: latestPost ? truncateText(latestPost.text, 140) : null,
-        taskSummary: plan?.tasks[name] ?? null,
-      });
-    }
-    members.sort((left, right) => {
-      if (left.name === "coordinator") return -1;
-      if (right.name === "coordinator") return 1;
-      const diff = memberStateRank(left.state) - memberStateRank(right.state);
-      return diff !== 0 ? diff : left.name.localeCompare(right.name);
-    });
     return { title, members };
   } catch {
     return null;
   }
+}
+
+async function resolveMembers(
+  rawMembers: Record<string, Record<string, unknown>>,
+  context: {
+    appDataDir: string;
+    plan: SwarmPlan | null;
+    latestPostByAgent: ReadonlyMap<string, SwarmPost>;
+    boardHead: number;
+  },
+): Promise<SwarmMember[]> {
+  const entries = Object.entries(rawMembers);
+  const resolved = await Promise.all(
+    entries.map(async ([name, entry]) => {
+      const conversationId = readStr(entry.conversation_id) ?? readStr(entry.conversationId);
+      const liveSummary =
+        conversationId && entry.killed !== true
+          ? await readWorkerLiveSummary(context.appDataDir, conversationId)
+          : null;
+      const latestPost = context.latestPostByAgent.get(name);
+      const waitSince = readWaitSince(entry);
+      const state = deriveMemberState(entry, waitSince, liveSummary?.state ?? null);
+      const role = readStr(entry.role);
+      const lastReadSeq = readNonNegInt(entry.last_read_seq ?? entry.lastReadSeq);
+      const unreadCount =
+        lastReadSeq !== null && context.boardHead > lastReadSeq
+          ? context.boardHead - lastReadSeq
+          : 0;
+      const member: SwarmMember = {
+        name,
+        conversationId,
+        model: readStr(entry.model) ?? readStr(entry.applied_model),
+        role,
+        state,
+        waitSince,
+        lastPostSeq: latestPost?.seq ?? null,
+        lastPostPreview: latestPost ? truncateText(latestPost.text, 140) : null,
+        taskSummary: context.plan?.tasks[name] ?? null,
+        stepCount: liveSummary?.stepCount ?? null,
+        activity: state === "working" ? (liveSummary?.activity ?? null) : null,
+        unreadCount,
+        isSupportRole: isSupportRoleMember(name, role),
+      };
+      return member;
+    }),
+  );
+
+  resolved.sort((left, right) => {
+    if (left.name === "coordinator") return -1;
+    if (right.name === "coordinator") return 1;
+    if (Boolean(left.isSupportRole) !== Boolean(right.isSupportRole)) {
+      return left.isSupportRole ? 1 : -1;
+    }
+    const diff = memberStateRank(left.state) - memberStateRank(right.state);
+    return diff !== 0 ? diff : left.name.localeCompare(right.name);
+  });
+  return resolved;
+}
+
+function isSupportRoleMember(name: string, role: string | null): boolean {
+  const lowerRole = role?.toLowerCase();
+  if (lowerRole === "monitor" || lowerRole === "narrator") return true;
+  return SUPPORT_ROLE_NAME.test(name);
+}
+
+async function readWorkerLiveSummary(
+  appDataDir: string,
+  conversationId: string,
+): Promise<WorkerLiveSummary | null> {
+  if (!isUuidLike(conversationId)) return null;
+  const transcriptPath = path.join(
+    resolveBrainDir(appDataDir, conversationId),
+    ".system_generated",
+    "logs",
+    "transcript.jsonl",
+  );
+  const tail = await readOptionalTailText(transcriptPath, TRANSCRIPT_TAIL_BYTES);
+  if (!tail) return null;
+  const records = parseJsonLines(tail);
+  if (records.length === 0) return null;
+  return summarizeTranscriptRecords(records);
+}
+
+function parseJsonLines(raw: string): Record<string, unknown>[] {
+  const records: Record<string, unknown>[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      const record = asRecord(parsed);
+      if (record) records.push(record);
+    } catch {
+      // Tail slice may start mid-line or end mid-write; skip partial lines.
+    }
+  }
+  return records;
+}
+
+export function summarizeTranscriptRecords(
+  records: readonly Record<string, unknown>[],
+): WorkerLiveSummary {
+  const lastRecord = records.at(-1);
+  const stepCount =
+    lastRecord &&
+    typeof lastRecord.step_index === "number" &&
+    Number.isFinite(lastRecord.step_index)
+      ? Math.max(0, Math.floor(lastRecord.step_index) + 1)
+      : records.length;
+
+  const state = deriveTranscriptRunState(records);
+  const activity = state === "working" ? extractCurrentTurnActivity(records) : null;
+  return { state, stepCount, activity };
+}
+
+function deriveTranscriptRunState(
+  records: readonly Record<string, unknown>[],
+): "working" | "waiting" | null {
+  const lastPlannerIndex = findLastRecordIndex(records, "PLANNER_RESPONSE");
+  if (lastPlannerIndex < 0) return null;
+
+  const trailing = records.slice(lastPlannerIndex + 1);
+  // A new prompt or wakeup envelope arrived after the last planner turn.
+  if (trailing.some((step) => step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE")) {
+    return "working";
+  }
+
+  const planner = records[lastPlannerIndex]!;
+  const toolNames = extractToolCallNames(planner.tool_calls);
+  if (toolNames.length === 0) {
+    // Turn ended on a plain reply with no tool calls.
+    return "waiting";
+  }
+
+  const parkedBySwarmWait =
+    toolNames.includes("swarm_wait") &&
+    trailing.length >= toolNames.length &&
+    trailing.some((step) => step.status === "DONE");
+  return parkedBySwarmWait ? "waiting" : "working";
+}
+
+function extractCurrentTurnActivity(records: readonly Record<string, unknown>[]): string | null {
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const step = records[i]!;
+    if (step.type === "USER_INPUT") break;
+    if (step.type !== "PLANNER_RESPONSE") continue;
+    const toolNames = extractToolCallNames(step.tool_calls);
+    if (toolNames.includes("swarm_wait")) break;
+    const nonBoardTool = toolNames
+      .toReversed()
+      .find((name) => name !== "read_board" && name !== "post_message");
+    if (nonBoardTool) return `执行 ${nonBoardTool}`;
+    if (toolNames.length > 0) return `执行 ${toolNames.at(-1)}`;
+    const heading = extractThinkingHeading(readStr(step.thinking));
+    if (heading) return heading;
+  }
+  return null;
+}
+
+function extractThinkingHeading(thinking: string | null): string | null {
+  if (!thinking) return null;
+  const boldMatch = /\*\*([^*\n]{2,60})\*\*/.exec(thinking);
+  if (boldMatch?.[1]) return boldMatch[1].trim();
+  const firstLine = thinking
+    .split("\n")
+    .map((line) => line.replace(/^#+\s*/, "").trim())
+    .find((line) => line.length > 0);
+  return firstLine ? truncateText(firstLine, 60) : null;
+}
+
+function findLastRecordIndex(records: readonly Record<string, unknown>[], type: string): number {
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    if (records[i]?.type === type) return i;
+  }
+  return -1;
+}
+
+function extractToolCallNames(rawToolCalls: unknown): string[] {
+  if (!Array.isArray(rawToolCalls)) return [];
+  const names: string[] = [];
+  for (const tc of rawToolCalls) {
+    const rec = asRecord(tc);
+    const name = rec ? readStr(rec.name) : null;
+    if (name) names.push(name);
+  }
+  return names;
 }
 
 function memberStateRank(state: SwarmMemberState): number {
@@ -367,11 +588,28 @@ function readWaitSince(entry: Record<string, unknown>): string | null {
   return readStr(raw);
 }
 
-function deriveMemberState(
+function readNonNegInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : null;
+}
+
+export function deriveMemberState(
   entry: Record<string, unknown>,
   waitSince: string | null,
+  transcriptState: "working" | "waiting" | null = null,
 ): SwarmMemberState {
   if (entry.killed === true) return "killed";
+  const explicit = parseExplicitMemberState(entry);
+  if (explicit) return explicit;
+  if (transcriptState) return transcriptState;
+  const wakeState = parseWakeModeState(entry);
+  if (wakeState) return wakeState;
+  if (waitSince) return "waiting";
+  return "working";
+}
+
+function parseExplicitMemberState(entry: Record<string, unknown>): SwarmMemberState | null {
   const rawState = readStr(entry.state)?.toLowerCase();
   if (rawState === "working" || rawState === "active") return "working";
   if (rawState === "waiting" || rawState === "idle") return "waiting";
@@ -380,8 +618,14 @@ function deriveMemberState(
   const rawPhase = readStr(entry.phase)?.toLowerCase();
   if (rawPhase === "stopped") return "stopped";
   if (rawPhase === "killed") return "killed";
-  if (waitSince) return "waiting";
-  return "working";
+  return null;
+}
+
+function parseWakeModeState(entry: Record<string, unknown>): "working" | "waiting" | null {
+  const wakeMode = readStr(entry.wake_mode ?? entry.wakeMode)?.toLowerCase();
+  if (wakeMode === "working") return "working";
+  if (wakeMode === "mentions" || wakeMode === "any" || wakeMode === "none") return "waiting";
+  return null;
 }
 
 function parseSwarmPlan(raw: string): SwarmPlan | null {
@@ -458,6 +702,23 @@ function buildMentionEdges(
 async function readOptionalText(filePath: string): Promise<string | null> {
   try {
     return await readFile(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+async function readOptionalTailText(filePath: string, maxBytes: number): Promise<string | null> {
+  try {
+    const info = await stat(filePath);
+    if (info.size <= maxBytes) return await readFile(filePath, "utf8");
+    const handle = await open(filePath, "r");
+    try {
+      const buf = Buffer.allocUnsafe(maxBytes);
+      const { bytesRead } = await handle.read(buf, 0, maxBytes, info.size - maxBytes);
+      return buf.subarray(0, bytesRead).toString("utf8");
+    } finally {
+      await handle.close();
+    }
   } catch {
     return null;
   }
