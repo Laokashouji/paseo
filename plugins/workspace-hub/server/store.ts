@@ -51,6 +51,7 @@ export function createEmptyStoredHub(rootWorkspaceId: string, title?: string): S
     nextTaskNumber: 1,
     attachedWorkspaceIds: [],
     detachedWorkspaceIds: [],
+    linkedAgentIds: [],
     lastInjectedRevisionByAgent: {},
     updatedAt: new Date().toISOString(),
   };

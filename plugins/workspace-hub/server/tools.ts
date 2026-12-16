@@ -6,7 +6,11 @@ import {
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { TaskStatusSchema, type TaskStatus } from "../shared/schema.js";
-import { formatSingleTaskDetail, formatTasksForTool } from "./context-builder.js";
+import {
+  COORDINATOR_SYSTEM_INSTRUCTIONS,
+  formatSingleTaskDetail,
+  formatTasksForTool,
+} from "./context-builder.js";
 import type { WorkspaceHubService } from "./hub-service.js";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -20,11 +24,11 @@ interface ToolTaskUpdateInput {
   branch?: string;
   deliverables?: string[];
   update?: string;
+  agentId?: string | null;
 }
 
-function hasTaskMutationFields(input: ToolTaskUpdateInput): boolean {
+function hasTaskFieldPatch(input: ToolTaskUpdateInput): boolean {
   return Boolean(
-    input.task ||
     input.title ||
     input.status ||
     input.blockedBy ||
@@ -35,27 +39,39 @@ function hasTaskMutationFields(input: ToolTaskUpdateInput): boolean {
   );
 }
 
-async function applyToolTaskUpdate(
+function hasTaskMutationFields(input: ToolTaskUpdateInput): boolean {
+  return Boolean(input.task || input.agentId !== undefined || hasTaskFieldPatch(input));
+}
+
+async function resolveAgentHubRoot(
   service: WorkspaceHubService,
   paseo: PaseoApi,
-  agent: { id: string; workspaceId: string | null; title?: string | null },
-  author: string,
-  input: ToolTaskUpdateInput,
-): Promise<{ isError?: boolean; text?: string; message?: string }> {
-  if (!hasTaskMutationFields(input) || !agent.workspaceId) return {};
+  agent: { id: string; workspaceId: string | null },
+): Promise<string | null> {
+  const resolved = await service.resolveHubRootForAgent(paseo, {
+    agentId: agent.id,
+    workspaceId: agent.workspaceId,
+  });
+  return resolved?.rootId ?? null;
+}
 
-  const snap = await service.buildSnapshot(paseo, agent.workspaceId, { readOnly: true });
-  const needle = input.task?.trim();
-  const targetTask = needle
-    ? snap.tasks.find((t) => t.code.toLowerCase() === needle.toLowerCase() || t.id === needle)
-    : snap.tasks.find((t) => t.agent?.id === agent.id);
-
-  if (targetTask) {
+async function patchExistingToolTask(params: {
+  service: WorkspaceHubService;
+  paseo: PaseoApi;
+  rootId: string;
+  taskId: string;
+  taskCode: string;
+  agentId: string;
+  author: string;
+  input: ToolTaskUpdateInput;
+}): Promise<{ message: string }> {
+  const { service, paseo, rootId, taskId, taskCode, agentId, author, input } = params;
+  if (hasTaskFieldPatch(input)) {
     await service.updateTask(
       paseo,
       {
-        workspaceId: agent.workspaceId,
-        taskId: targetTask.id,
+        workspaceId: rootId,
+        taskId,
         title: input.title,
         status: input.status,
         blockedBy: input.blockedBy,
@@ -66,9 +82,46 @@ async function applyToolTaskUpdate(
         updateAuthor: author,
         updateSource: "agent",
       },
-      agent.id,
+      agentId,
     );
-    return { message: `已更新任务 [${targetTask.code}] 并同步版本号。` };
+  }
+  if (input.agentId !== undefined) {
+    await service.assignTaskAgent(
+      paseo,
+      { workspaceId: rootId, taskId, agentId: input.agentId },
+      agentId,
+    );
+  }
+  return { message: `已更新任务 [${taskCode}] 并同步版本号。` };
+}
+
+async function applyToolTaskUpdate(
+  service: WorkspaceHubService,
+  paseo: PaseoApi,
+  rootId: string,
+  agent: { id: string; workspaceId: string | null; title?: string | null },
+  author: string,
+  input: ToolTaskUpdateInput,
+): Promise<{ isError?: boolean; text?: string; message?: string }> {
+  if (!hasTaskMutationFields(input)) return {};
+
+  const snap = await service.buildSnapshot(paseo, rootId, { readOnly: true });
+  const needle = input.task?.trim();
+  const targetTask = needle
+    ? snap.tasks.find((t) => t.code.toLowerCase() === needle.toLowerCase() || t.id === needle)
+    : snap.tasks.find((t) => t.agent?.id === agent.id);
+
+  if (targetTask) {
+    return patchExistingToolTask({
+      service,
+      paseo,
+      rootId,
+      taskId: targetTask.id,
+      taskCode: targetTask.code,
+      agentId: agent.id,
+      author,
+      input,
+    });
   }
 
   if (!input.title && !input.update) {
@@ -81,13 +134,13 @@ async function applyToolTaskUpdate(
   const created = await service.createTask(
     paseo,
     {
-      workspaceId: agent.workspaceId,
+      workspaceId: rootId,
       title: input.title?.trim() || agent.title?.trim() || "新任务",
       status: input.status ?? "in_progress",
       blockedBy: input.blockedBy,
       blockerNote: input.blockerNote,
       branch: input.branch,
-      agentId: agent.id,
+      agentId: input.agentId === undefined ? agent.id : (input.agentId ?? undefined),
     },
     agent.id,
   );
@@ -95,7 +148,7 @@ async function applyToolTaskUpdate(
     await service.updateTask(
       paseo,
       {
-        workspaceId: agent.workspaceId,
+        workspaceId: rootId,
         taskId: created.taskId,
         deliverables: input.deliverables,
         addUpdateText: input.update.trim(),
@@ -116,10 +169,11 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
       "Read the current workspace's goal, pinned shared constraints, coordinator conclusion, all tasks (codes, statuses, blockedBy dependencies, branches, latest updates), and overlapping dirty files.",
     input: z.object({}),
     async execute(_input, { agent, paseo }) {
-      if (!agent.workspaceId) {
-        return { text: "当前对话未绑定到任何 Paseo Workspace。", isError: true };
+      const rootId = await resolveAgentHubRoot(service, paseo, agent);
+      if (!rootId) {
+        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
       }
-      const snapshot = await service.buildSnapshot(paseo, agent.workspaceId);
+      const snapshot = await service.buildSnapshot(paseo, rootId);
       return { text: formatTasksForTool(snapshot, agent.id) };
     },
   });
@@ -137,10 +191,11 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe("Also fetch the latest replies from linked conversations (default: true)"),
     }),
     async execute({ task, includeConversation }, { agent, paseo }) {
-      if (!agent.workspaceId) {
-        return { text: "当前对话未绑定到任何 Paseo Workspace。", isError: true };
+      const rootId = await resolveAgentHubRoot(service, paseo, agent);
+      if (!rootId) {
+        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
       }
-      const snapshot = await service.buildSnapshot(paseo, agent.workspaceId, { readOnly: true });
+      const snapshot = await service.buildSnapshot(paseo, rootId, { readOnly: true });
       const found = snapshot.tasks.find(
         (t) => t.code.toLowerCase() === task.trim().toLowerCase() || t.id === task.trim(),
       );
@@ -149,11 +204,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
       }
       const replies: Array<{ title: string; reply: string }> = [];
       if (includeConversation !== false && found.agent) {
-        const latest = await service.readConversationLatest(
-          paseo,
-          agent.workspaceId,
-          found.agent.id,
-        );
+        const latest = await service.readConversationLatest(paseo, rootId, found.agent.id);
         replies.push({ title: found.agent.title, reply: latest.latestReply });
       }
       return { text: formatSingleTaskDetail(found, replies) };
@@ -162,9 +213,9 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
 
   const hubUpdateTask = defineAgentTool({
     name: "hub_update_task",
-    title: "Workspace Hub: Update task or shared constraint",
+    title: "Workspace Hub: Update task, constraint, or linked agent",
     description:
-      "Update a task's status, blocking dependencies, branch, deliverables, or append a concise progress conclusion; can also add a workspace-wide pinned constraint visible to all sibling conversations.",
+      "Update a task's status, owner agent, blocking dependencies, branch, deliverables, or append a concise progress conclusion; can also add a workspace-wide pinned constraint or link/unlink a conversation from another workspace into this hub.",
     input: z.object({
       task: z
         .string()
@@ -176,6 +227,13 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
       status: TaskStatusSchema.optional().describe(
         "todo | in_progress | needs_decision | blocked | done",
       ),
+      agentId: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "Assign or transfer this task to a conversation by full ID or unique prefix (cross-workspace conversations are linked automatically); pass null to unassign.",
+        ),
       blockedBy: z.array(z.string()).optional().describe("Task codes/IDs that block this task"),
       blockerNote: z.string().optional().describe("Short blocker or decision note"),
       branch: z.string().optional().describe("Actual working git branch"),
@@ -187,10 +245,21 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe(
           "Add a workspace-wide pinned constraint (e.g. merge order or shared-file freeze)",
         ),
+      linkAgent: z
+        .string()
+        .optional()
+        .describe(
+          "Pull an existing conversation from another workspace into this hub by full agentId or unique prefix so it shares task sync and hub tools.",
+        ),
+      unlinkAgent: z
+        .string()
+        .optional()
+        .describe("Remove an externally linked conversation from this hub by agentId or prefix."),
     }),
     async execute(input, { agent, paseo }) {
-      if (!agent.workspaceId) {
-        return { text: "当前对话未绑定到任何 Paseo Workspace。", isError: true };
+      const rootId = await resolveAgentHubRoot(service, paseo, agent);
+      if (!rootId) {
+        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
       }
       const author = agent.title?.trim() || agent.id.slice(0, 7);
       const messages: string[] = [];
@@ -198,13 +267,25 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
       if (input.addConstraint?.trim()) {
         await service.addConstraint(
           paseo,
-          { workspaceId: agent.workspaceId, text: input.addConstraint.trim(), author },
+          { workspaceId: rootId, text: input.addConstraint.trim(), author },
           agent.id,
         );
         messages.push("已新增工作空间置顶约束。");
       }
 
-      const taskUpdateRes = await applyToolTaskUpdate(service, paseo, agent, author, input);
+      if (input.linkAgent?.trim()) {
+        const linked = await service.linkAgent(paseo, rootId, input.linkAgent.trim(), agent.id);
+        messages.push(
+          `已将跨区对话「${linked.agent.title?.trim() || linked.agent.id.slice(0, 8)}」拉入当前任务组统筹。`,
+        );
+      }
+
+      if (input.unlinkAgent?.trim()) {
+        await service.unlinkAgent(paseo, rootId, input.unlinkAgent.trim(), agent.id);
+        messages.push("已移出指定的跨区关联对话。");
+      }
+
+      const taskUpdateRes = await applyToolTaskUpdate(service, paseo, rootId, agent, author, input);
       if (taskUpdateRes.isError) return taskUpdateRes;
       if (taskUpdateRes.message) messages.push(taskUpdateRes.message);
 
@@ -216,7 +297,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     name: "hub_create_task",
     title: "Workspace Hub: Create or dispatch task",
     description:
-      "Create a task (or sub-task via parentTask) on the workspace board. Set spawnAgent=true to immediately launch a child conversation (isolated git worktree by default) that reports back automatically.",
+      "Create a task (or sub-task via parentTask) on the workspace board. Set spawnAgent=true to immediately launch a child conversation that reports back automatically, or pass agentId to bind an existing same-workspace or cross-workspace conversation.",
     input: z.object({
       title: z.string().min(1).describe("Concise task title"),
       description: z.string().optional().describe("Goal or implementation brief"),
@@ -226,6 +307,12 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe("Optional parent task code (e.g. T1) to create a sub-task"),
       blockedBy: z.array(z.string()).optional().describe("Optional blocking task codes"),
       blockerNote: z.string().optional().describe("Optional blocker note"),
+      agentId: z
+        .string()
+        .optional()
+        .describe(
+          "Optional existing conversation ID (or unique prefix) to assign to this task; cross-workspace conversations are linked into the hub automatically.",
+        ),
       spawnAgent: z
         .boolean()
         .optional()
@@ -241,18 +328,20 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe("Optional initial prompt for the spawned conversation"),
     }),
     async execute(input, { agent, paseo }) {
-      if (!agent.workspaceId) {
-        return { text: "当前对话未绑定到任何 Paseo Workspace。", isError: true };
+      const rootId = await resolveAgentHubRoot(service, paseo, agent);
+      if (!rootId) {
+        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
       }
       const res = await service.createTask(
         paseo,
         {
-          workspaceId: agent.workspaceId,
+          workspaceId: rootId,
           title: input.title,
           description: input.description,
           parentTaskId: input.parentTask ?? null,
           blockedBy: input.blockedBy,
           blockerNote: input.blockerNote,
+          agentId: input.agentId,
           spawnAgent: input.spawnAgent,
           isolateWorktree: input.isolateWorktree,
           branch: input.branch,
@@ -294,11 +383,12 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe("Candidate todo items for the user to select"),
     }),
     async execute({ items }, { agent, paseo }) {
-      if (!agent.workspaceId) {
-        return { text: "当前对话未绑定工作空间。", isError: true };
+      const rootId = await resolveAgentHubRoot(service, paseo, agent);
+      if (!rootId) {
+        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
       }
       const proposal = await service.proposeTasks(paseo, {
-        workspaceId: agent.workspaceId,
+        workspaceId: rootId,
         agentId: agent.id,
         items,
       });
@@ -322,7 +412,8 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
       target: z.string().min(1).describe("Task code (e.g. T1) or agentId"),
     }),
     async execute({ target }, { agent, paseo }) {
-      const res = await service.readConversationLatest(paseo, agent.workspaceId, target);
+      const rootId = await resolveAgentHubRoot(service, paseo, agent);
+      const res = await service.readConversationLatest(paseo, rootId ?? agent.workspaceId, target);
       return {
         text: `${res.title}（${res.status}）\n\n最近回复：\n${res.latestReply}`,
       };
@@ -346,18 +437,37 @@ export function attachHubHooks(
   const tools = createHubAgentTools(service);
 
   const removeOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
-    if (request.background || !request.workspaceId) return;
-    const enabled = await service.isWorkspaceEnabled(paseo, request.workspaceId);
-    if (!enabled) return;
+    if (request.background) return;
+    const access = await service.resolveHubAccessForOpen(paseo, {
+      agentId: request.agentId,
+      workspaceId: request.workspaceId,
+      labels: request.labels,
+      metadata: request.metadata,
+    });
+    if (!access.enabled) return;
+
+    const shouldAppendCoordinatorPrompt =
+      access.isCoordinator &&
+      request.purpose === "interactive" &&
+      request.capabilities.appendSystemPrompt;
+
     return {
       ...request,
       tools: [...request.tools, ...tools],
+      ...(shouldAppendCoordinatorPrompt
+        ? {
+            appendSystemPrompt: [
+              ...(request.appendSystemPrompt ?? []),
+              COORDINATOR_SYSTEM_INSTRUCTIONS,
+            ],
+          }
+        : {}),
     };
   });
 
   // 通用按轮次增量上下文注入：零 Prompt Cache 破坏、零聊天记录污染
   const removePrompt = server.addHook("agent.prompt.before", async ({ request }, { paseo }) => {
-    if (request.background || !request.workspaceId) return;
+    if (request.background) return;
     // 不干扰原生斜杠命令（如 /compact、/clear）
     if (request.userText.trim().startsWith("/")) return;
     const reminder = await service.buildIncrementalPromptReminder(paseo, {

@@ -430,9 +430,13 @@ function PopoverTaskRow({
       </Text>
     );
   } else if (ownedByOther && primaryOwner) {
+    const ownerLabel =
+      primaryOwner.isExternal && primaryOwner.workspaceTitle
+        ? `跨区 · ${primaryOwner.workspaceTitle} · ${primaryOwner.title}`
+        : `来自 · ${primaryOwner.title}`;
     subline = (
       <Text numberOfLines={1} style={themed.taskOwnerNote}>
-        来自 · {primaryOwner.title}
+        {ownerLabel}
       </Text>
     );
   }
@@ -527,7 +531,7 @@ function CurrentAgentStrip({
         <Icon name="Compass" size={14} color={statusColor(theme, "in_progress")} />
         <View style={styles.rowTextCol}>
           <Text style={themed.currentTitle}>当前为主对话</Text>
-          <Text style={themed.currentLabel}>负责统筹该工作空间下的并行任务</Text>
+          <Text style={themed.currentLabel}>默认拆派耗时执行，轻活直接处理</Text>
         </View>
       </View>
     );
@@ -870,7 +874,7 @@ function HubComposerPopover({
   const workspaceLayout = useWorkspaceLayout(workspaceId);
   const composerSelector = useMemo(() => ({ agentId }), [agentId]);
   const composers = useComposers(composerSelector);
-  const snapshot = useHubSnapshot(workspaceId);
+  const snapshot = useHubSnapshot(workspaceId, true, agentId);
 
   const updateTask = useRpc(updateTaskRpc);
   const createTask = useRpc(createTaskRpc);
@@ -1262,8 +1266,8 @@ export function HubComposerPill({
   agentId,
   openPopover,
 }: PluginComposerPillItemProps): ReactElement | null {
-  const badge = useHubBadge(workspaceId);
-  const snapshot = useHubSnapshot(workspaceId, Boolean(badge?.enabled));
+  const badge = useHubBadge(workspaceId, agentId);
+  const snapshot = useHubSnapshot(workspaceId, Boolean(badge?.enabled), agentId);
 
   const handlePress = useCallback(() => {
     openPopover(HubComposerPopover);

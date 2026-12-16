@@ -54,6 +54,7 @@ interface MockAgent {
   cwd: string;
   background: boolean;
   updatedAt: string;
+  labels?: Record<string, string>;
   metadata?: Record<string, unknown>;
 }
 
@@ -63,6 +64,7 @@ function createMockPaseoApi(initial: {
   nativeForkSupported?: boolean;
   onForkSend?: (agentId: string, prompt: string) => void;
   onCreateAgent?: (input: Record<string, unknown>) => void;
+  onReloadAgent?: (agentId: string) => void;
 }): PaseoApi {
   const workspaces = [...initial.workspaces];
   const agents = [...initial.agents];
@@ -127,6 +129,7 @@ function createMockPaseoApi(initial: {
           entries: agents.map((agent) => ({
             agent: {
               ...agent,
+              labels: agent.labels ?? {},
               metadata: agent.metadata ?? {},
             },
           })),
@@ -134,6 +137,9 @@ function createMockPaseoApi(initial: {
       },
       ref(id: string) {
         return {
+          async reload() {
+            initial.onReloadAgent?.(id);
+          },
           async setMetadata(patch: Record<string, unknown>) {
             const ag = agents.find((item) => item.id === id);
             if (!ag) return;
@@ -709,5 +715,243 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     });
     expect(afterUnassign.tasks.find((t) => t.code === "T1")?.agent).toBeNull();
     expect(afterUnassign.tasks.find((t) => t.code === "T3")?.agent?.id).toBe("agent_2");
+  });
+
+  test("links cross-workspace conversations individually without attaching whole workspace, reloads only when idle, and syncs badge & reminders", async () => {
+    const dirE2e = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-e2e-"));
+    const dirRel = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-rel-"));
+    tempDirs.push(dirE2e, dirRel);
+
+    const reloaded: string[] = [];
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_e2e",
+          projectId: "proj_kmp",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dirE2e,
+          title: "【E2E】改进",
+          branch: null,
+        },
+        {
+          id: "wks_release",
+          projectId: "proj_kmp",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dirRel,
+          title: "【团队】发版助手",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "3385e865-aa21-4e69-8e7b-e2ca4f47b01e",
+          workspaceId: "wks_e2e",
+          provider: "antigravity",
+          status: "idle",
+          model: "gemini-4-neon",
+          title: "主对话 · 【E2E】改进",
+          cwd: dirE2e,
+          background: false,
+          updatedAt: "2026-12-16T07:00:00.000Z",
+          metadata: { "workspaceHub.role": "coordinator" },
+        },
+        {
+          id: "53104393-f107-40f6-ae34-0618a7bdc2f4",
+          workspaceId: "wks_release",
+          provider: "codex",
+          status: "idle",
+          model: "gpt-6.3-astra",
+          title: "1.3.5回归与优化待办盘点",
+          cwd: dirRel,
+          background: false,
+          updatedAt: "2026-12-16T06:45:00.000Z",
+        },
+        {
+          id: "99990000-0000-4000-8000-000000000001",
+          workspaceId: "wks_release",
+          provider: "codex",
+          status: "running",
+          model: "gpt-6.3-astra",
+          title: "无关发版通知对话",
+          cwd: dirRel,
+          background: false,
+          updatedAt: "2026-12-16T06:50:00.000Z",
+        },
+      ],
+      onReloadAgent: (agentId) => reloaded.push(agentId),
+    });
+
+    const service = new WorkspaceHubService();
+    await service.setHubEnabled(paseo, {
+      workspaceId: "wks_e2e",
+      enabled: true,
+      goal: "打通 1.3.5 双端回归与自动化优化",
+    });
+
+    // 遗留 metadata（workspaceHub.role）自动自愈为 coordinatorAgentId，并收到偏紧版 A 主对话引导
+    const coordReminder = await service.buildIncrementalPromptReminder(paseo, {
+      workspaceId: "wks_e2e",
+      agentId: "3385e865-aa21-4e69-8e7b-e2ca4f47b01e",
+    });
+    expect(coordReminder).toContain("默认拆派、轻活例外");
+    expect(coordReminder).toContain("hub_create_task(spawnAgent=true)");
+    const healedState = await readStoredHub("wks_e2e");
+    expect(healedState?.coordinatorAgentId).toBe("3385e865-aa21-4e69-8e7b-e2ca4f47b01e");
+
+    // 检索其他工作区可拉入对话
+    const linkable = await service.listLinkableAgents(paseo, "wks_e2e", "1.3.5");
+    expect(linkable).toHaveLength(1);
+    expect(linkable[0]?.id).toBe("53104393-f107-40f6-ae34-0618a7bdc2f4");
+    expect(linkable[0]?.workspaceTitle).toBe("【团队】发版助手");
+
+    // 用短前缀拉入单个跨区对话（idle 状态会安全 reload 以加载 hub_* 工具），且不混入同区其他对话
+    const linkedRes = await service.linkAgent(paseo, "wks_e2e", "53104393");
+    expect(reloaded).toEqual(["53104393-f107-40f6-ae34-0618a7bdc2f4"]);
+    const extInfo = linkedRes.snapshot.activeAgents.find(
+      (a) => a.id === "53104393-f107-40f6-ae34-0618a7bdc2f4",
+    );
+    expect(extInfo?.isExternal).toBe(true);
+    expect(extInfo?.workspaceTitle).toBe("【团队】发版助手");
+    expect(
+      linkedRes.snapshot.activeAgents.some((a) => a.id === "99990000-0000-4000-8000-000000000001"),
+    ).toBe(false);
+
+    // 被拉入的跨区对话拥有工具权限、能看到胶囊 badge 与增量同步；同区未拉入的无关对话不受影响
+    const extAccess = await service.resolveHubAccessForOpen(paseo, {
+      agentId: "53104393-f107-40f6-ae34-0618a7bdc2f4",
+      workspaceId: "wks_release",
+    });
+    expect(extAccess).toEqual({ enabled: true, isCoordinator: false, rootId: "wks_e2e" });
+
+    const unrelatedAccess = await service.resolveHubAccessForOpen(paseo, {
+      agentId: "99990000-0000-4000-8000-000000000001",
+      workspaceId: "wks_release",
+    });
+    expect(unrelatedAccess.enabled).toBe(false);
+
+    const extBadge = await service.getBadge(
+      paseo,
+      "wks_release",
+      "53104393-f107-40f6-ae34-0618a7bdc2f4",
+    );
+    expect(extBadge?.enabled).toBe(true);
+    expect(
+      await service.getBadge(paseo, "wks_release", "99990000-0000-4000-8000-000000000001"),
+    ).toBeNull();
+
+    const extReminder = await service.buildIncrementalPromptReminder(paseo, {
+      workspaceId: "wks_release",
+      agentId: "53104393-f107-40f6-ae34-0618a7bdc2f4",
+    });
+    expect(extReminder).toContain("【E2E】改进（跨区关联）");
+    expect(extReminder).toContain("打通 1.3.5 双端回归与自动化优化");
+
+    // 拉入正在运行中的对话绝不触发 reload，避免打断运行中轮次
+    await service.linkAgent(paseo, "wks_e2e", "99990000");
+    expect(reloaded).toEqual(["53104393-f107-40f6-ae34-0618a7bdc2f4"]);
+
+    // 移出跨区对话后不再收到同步
+    await service.unlinkAgent(paseo, "wks_e2e", "53104393");
+    const afterUnlink = await service.resolveHubAccessForOpen(paseo, {
+      agentId: "53104393-f107-40f6-ae34-0618a7bdc2f4",
+      workspaceId: "wks_release",
+    });
+    expect(afterUnlink.enabled).toBe(false);
+  });
+
+  test("auto-captures native create_agent child conversations onto the task board without duplicating hub_create_task", async () => {
+    const dirMain = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-child-"));
+    const dirOther = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-other-"));
+    tempDirs.push(dirMain, dirOther);
+
+    const agents: MockAgent[] = [
+      {
+        id: "coord_1",
+        workspaceId: "wks_main",
+        provider: "antigravity",
+        status: "idle",
+        model: "gemini-4-neon",
+        title: "主对话",
+        cwd: dirMain,
+        background: false,
+        updatedAt: "2026-12-16T07:00:00.000Z",
+        metadata: { "workspace-hub.role": "coordinator" },
+      },
+      {
+        id: "child_native_1",
+        workspaceId: "wks_other",
+        provider: "codex",
+        status: "running",
+        model: "gpt-6.3-astra",
+        title: "1.3.5 双端 PPE 百科驳回补测",
+        cwd: dirOther,
+        background: false,
+        updatedAt: "2026-12-16T07:05:00.000Z",
+        labels: { "paseo.parent-agent-id": "coord_1" },
+      },
+    ];
+
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_main",
+          projectId: "proj_1",
+          projectDisplayName: "Demo",
+          workspaceDirectory: dirMain,
+          title: "【E2E】改进",
+          branch: null,
+        },
+        {
+          id: "wks_other",
+          projectId: "proj_1",
+          projectDisplayName: "Demo",
+          workspaceDirectory: dirOther,
+          title: "临时工作区",
+          branch: null,
+        },
+      ],
+      agents,
+    });
+
+    const service = new WorkspaceHubService();
+    await service.setHubEnabled(paseo, { workspaceId: "wks_main", enabled: true });
+
+    // 原生 create_agent 派出的跨区子对话在 agent.open.before 即获得 hub_* 工具权限
+    const childAccess = await service.resolveHubAccessForOpen(paseo, {
+      agentId: "child_native_1",
+      workspaceId: "wks_other",
+      labels: { "paseo.parent-agent-id": "coord_1" },
+      metadata: {},
+    });
+    expect(childAccess).toEqual({ enabled: true, isCoordinator: false, rootId: "wks_main" });
+
+    // agent.create.after 自动建任务并挂入任务板
+    await service.handleAgentCreateAfter(paseo, {
+      id: "child_native_1",
+      workspaceId: "wks_other",
+      parentAgentId: "coord_1",
+      title: "1.3.5 双端 PPE 百科驳回补测",
+      background: false,
+      metadata: {},
+    });
+
+    const snap1 = await service.buildSnapshot(paseo, "wks_main");
+    expect(snap1.tasks).toHaveLength(1);
+    expect(snap1.tasks[0]?.code).toBe("T1");
+    expect(snap1.tasks[0]?.status).toBe("in_progress");
+    expect(snap1.tasks[0]?.agent?.id).toBe("child_native_1");
+    expect(snap1.tasks[0]?.agent?.isExternal).toBe(true);
+
+    // 已经由 hub_create_task 打标（workspace-hub.taskId）的子对话不会重复建任务
+    await service.handleAgentCreateAfter(paseo, {
+      id: "child_from_hub",
+      workspaceId: "wks_main",
+      parentAgentId: "coord_1",
+      title: "已有任务的子对话",
+      background: false,
+      metadata: { "workspace-hub.taskId": "tsk_existing" },
+    });
+    const snap2 = await service.buildSnapshot(paseo, "wks_main");
+    expect(snap2.tasks).toHaveLength(1);
   });
 });

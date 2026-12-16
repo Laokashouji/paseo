@@ -7,8 +7,11 @@ import {
   attachWorkspaceRpc,
   createTaskRpc,
   detachWorkspaceRpc,
+  linkAgentRpc,
+  listLinkableAgentsRpc,
   listLinkableWorkspacesRpc,
   setHubEnabledRpc,
+  unlinkAgentRpc,
   updateBriefRpc,
 } from "../shared/rpc.js";
 import {
@@ -16,7 +19,9 @@ import {
   type HubSnapshot,
   type HubTaskItem,
   type HubWorkspaceMember,
+  type LinkableAgent,
   type LinkableWorkspace,
+  type LinkedAgentInfo,
   type TaskStatus,
 } from "../shared/schema.js";
 import { statusColor, withAlpha } from "./theme.js";
@@ -389,6 +394,222 @@ function LinkableRow({
       >
         <Text style={themed.styles.miniBtnTextAccent}>关联</Text>
       </Pressable>
+    </View>
+  );
+}
+
+function LinkedExternalAgentRow({
+  agent,
+  busy,
+  themed,
+  onUnlink,
+}: {
+  agent: LinkedAgentInfo;
+  busy: boolean;
+  themed: ThemedBundle;
+  onUnlink: (agentId: string) => void;
+}): ReactElement {
+  const handlePress = useCallback(() => onUnlink(agent.id), [agent.id, onUnlink]);
+  return (
+    <View style={themed.styles.memberRow}>
+      <View style={styles.flexCol}>
+        <Text numberOfLines={1} style={themed.styles.toggleTitle}>
+          {agent.title}
+        </Text>
+        <Text numberOfLines={1} style={themed.styles.toggleHint}>
+          {agent.workspaceTitle ? `${agent.workspaceTitle} · ` : ""}
+          {agent.provider}
+        </Text>
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={handlePress}
+        style={themed.styles.miniBtnMuted}
+      >
+        <Text style={themed.styles.miniBtnTextMuted}>移出</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function LinkableAgentRow({
+  agent,
+  busy,
+  themed,
+  onLink,
+}: {
+  agent: LinkableAgent;
+  busy: boolean;
+  themed: ThemedBundle;
+  onLink: (agentId: string) => void;
+}): ReactElement {
+  const handlePress = useCallback(() => onLink(agent.id), [agent.id, onLink]);
+  return (
+    <View style={themed.styles.memberRow}>
+      <View style={styles.flexCol}>
+        <Text numberOfLines={1} style={themed.styles.toggleTitle}>
+          {agent.title}
+        </Text>
+        <Text numberOfLines={1} style={themed.styles.toggleHint}>
+          {agent.workspaceTitle} · {agent.provider}
+        </Text>
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={handlePress}
+        style={themed.styles.miniBtnAccent}
+      >
+        <Text style={themed.styles.miniBtnTextAccent}>拉入</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function LinkedAgentsSettingsSection({
+  active,
+  snapshot,
+  busy,
+  theme,
+  themed,
+  onUpdated,
+}: {
+  active: boolean;
+  snapshot: HubSnapshot;
+  busy: boolean;
+  theme: PluginTheme;
+  themed: ThemedBundle;
+  onUpdated: (snapshot: HubSnapshot) => void;
+}): ReactElement {
+  const toast = useToast();
+  const listLinkableAgents = useRpc(listLinkableAgentsRpc);
+  const linkAgent = useRpc(linkAgentRpc);
+  const unlinkAgent = useRpc(unlinkAgentRpc);
+
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [candidates, setCandidates] = useState<LinkableAgent[]>([]);
+  const [mutating, setMutating] = useState(false);
+
+  const linkedExternals = useMemo(
+    () => snapshot.activeAgents.filter((a) => a.isExternal),
+    [snapshot.activeAgents],
+  );
+
+  useEffect(() => {
+    if (!active) return;
+    let mounted = true;
+    setLoading(true);
+    const timer = setTimeout(() => {
+      const load = async () => {
+        try {
+          const res = await listLinkableAgents({
+            rootWorkspaceId: snapshot.rootWorkspaceId,
+            query: query.trim() || undefined,
+          });
+          if (mounted) setCandidates(res.agents);
+        } catch {
+          if (mounted) setCandidates([]);
+        } finally {
+          if (mounted) setLoading(false);
+        }
+      };
+      void load();
+    }, 120);
+    return () => {
+      mounted = false;
+      clearTimeout(timer);
+    };
+  }, [active, listLinkableAgents, query, snapshot.rootWorkspaceId, linkedExternals.length]);
+
+  const handleLink = useCallback(
+    (agentId: string) => {
+      const run = async () => {
+        setMutating(true);
+        try {
+          const next = await linkAgent({ rootWorkspaceId: snapshot.rootWorkspaceId, agentId });
+          onUpdated(next);
+          setCandidates((prev) => prev.filter((item) => item.id !== agentId));
+          toast.show("已拉入跨区对话，后续自动同步任务状态", { variant: "success" });
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          setMutating(false);
+        }
+      };
+      void run();
+    },
+    [linkAgent, onUpdated, snapshot.rootWorkspaceId, toast],
+  );
+
+  const handleUnlink = useCallback(
+    (agentId: string) => {
+      const run = async () => {
+        setMutating(true);
+        try {
+          const next = await unlinkAgent({ rootWorkspaceId: snapshot.rootWorkspaceId, agentId });
+          onUpdated(next);
+          toast.show("已移出跨区对话", { variant: "info" });
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          setMutating(false);
+        }
+      };
+      void run();
+    },
+    [onUpdated, snapshot.rootWorkspaceId, toast, unlinkAgent],
+  );
+
+  const disabled = busy || mutating;
+  let candidateList: ReactElement | null = null;
+  if (loading) {
+    candidateList = <Text style={themed.styles.toggleHint}>正在查找其他工作区活跃对话…</Text>;
+  } else if (candidates.length > 0) {
+    candidateList = (
+      <View style={styles.linkableBlock}>
+        {candidates.slice(0, 8).map((cand) => (
+          <LinkableAgentRow
+            key={cand.id}
+            agent={cand}
+            busy={disabled}
+            themed={themed}
+            onLink={handleLink}
+          />
+        ))}
+      </View>
+    );
+  } else if (query.trim()) {
+    candidateList = <Text style={themed.styles.toggleHint}>没有匹配的其他工作区对话</Text>;
+  }
+
+  return (
+    <View style={themed.styles.sectionBox}>
+      <Text style={themed.styles.sectionTitle}>跨区关联对话</Text>
+      {linkedExternals.length === 0 ? (
+        <Text style={themed.styles.toggleHint}>
+          可从其他工作区单独拉入相关对话一起统筹，不会混入对方的其余对话。
+        </Text>
+      ) : (
+        linkedExternals.map((agent) => (
+          <LinkedExternalAgentRow
+            key={agent.id}
+            agent={agent}
+            busy={disabled}
+            themed={themed}
+            onUnlink={handleUnlink}
+          />
+        ))
+      )}
+      <TextInput
+        value={query}
+        onChangeText={setQuery}
+        placeholder="搜索其他工作区对话名、工作区或编号拉入…"
+        placeholderTextColor={theme.colors.foregroundMuted}
+        style={themed.styles.inputSpaced}
+      />
+      {candidateList}
     </View>
   );
 }
@@ -969,6 +1190,15 @@ export function WorkspaceSettingsBody({
           />
         </View>
       ) : null}
+
+      <LinkedAgentsSettingsSection
+        active={active}
+        snapshot={snapshot}
+        busy={busy}
+        theme={theme}
+        themed={themed}
+        onUpdated={onUpdated}
+      />
 
       <View style={themed.styles.sectionBox}>
         <Text style={themed.styles.sectionTitle}>已关联子工作空间</Text>

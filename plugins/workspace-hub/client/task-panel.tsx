@@ -670,7 +670,7 @@ function CoordinatorRow({
 }): ReactElement {
   const activeColor = statusColor(theme, "in_progress");
   const subtitle = snapshot.coordinatorAgentId
-    ? "点击进入主对话，统筹全局上下文与任务拆解"
+    ? "默认拆派耗时执行，保持全局统筹与验收"
     : "尚未开启主对话，点击立即创建";
 
   return (
@@ -763,12 +763,25 @@ function TaskRowMeta({
   themed: PanelThemed;
 }): ReactElement | null {
   const showBranch = Boolean(task.branch && task.branch !== task.title);
-  if (!isFocused && task.blockedByCodes.length === 0 && task.conflictCount === 0 && !showBranch) {
+  const externalSource =
+    task.agent?.isExternal && task.agent.workspaceTitle ? task.agent.workspaceTitle : null;
+  if (
+    !isFocused &&
+    !externalSource &&
+    task.blockedByCodes.length === 0 &&
+    task.conflictCount === 0 &&
+    !showBranch
+  ) {
     return null;
   }
   return (
     <View style={styles.rowMetaLine}>
       {isFocused ? <Text style={themed.activeTag}>当前对话</Text> : null}
+      {externalSource ? (
+        <Text numberOfLines={1} style={themed.branchMetaText}>
+          跨区·{truncateText(externalSource, 16)}
+        </Text>
+      ) : null}
       {task.blockedByCodes.length > 0 ? (
         <Text style={themed.dangerTag}>等 {task.blockedByCodes.join(",")}</Text>
       ) : null}
@@ -976,6 +989,8 @@ function UnassignedAgentRow({
           {agent.title}
         </Text>
         <Text numberOfLines={1} style={themed.agentCaption}>
+          {agent.isExternal && agent.workspaceTitle ? `跨区 · ${agent.workspaceTitle} · ` : ""}
+          {agent.parentAgentId ? "子对话 · " : ""}
           {agent.provider}
           {agent.branch ? ` · ${agent.branch}` : ""}
           {isFocused ? " · 当前" : ""}

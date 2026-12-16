@@ -13,12 +13,15 @@ import {
   getHubBadgeRpc,
   getHubSnapshotRpc,
   integrateBranchRpc,
+  linkAgentRpc,
+  listLinkableAgentsRpc,
   listLinkableWorkspacesRpc,
   openOrCreateCoordinatorRpc,
   removeConstraintRpc,
   setCoordinatorRpc,
   setHubEnabledRpc,
   spawnTaskAgentRpc,
+  unlinkAgentRpc,
   updateBriefRpc,
   updateTaskRpc,
   watchHubSubscription,
@@ -32,11 +35,11 @@ export default function contribute(server: PluginServerContext) {
   const service = new WorkspaceHubService(settings);
 
   server.handle(setHubEnabledRpc, (input, { paseo }) => service.setHubEnabled(paseo, input));
-  server.handle(getHubSnapshotRpc, ({ workspaceId }, { paseo }) =>
-    service.buildSnapshot(paseo, workspaceId),
+  server.handle(getHubSnapshotRpc, ({ workspaceId, agentId }, { paseo }) =>
+    service.buildSnapshot(paseo, workspaceId, { agentId }),
   );
-  server.handle(getHubBadgeRpc, ({ workspaceId }, { paseo }) =>
-    service.getBadge(paseo, workspaceId),
+  server.handle(getHubBadgeRpc, ({ workspaceId, agentId }, { paseo }) =>
+    service.getBadge(paseo, workspaceId, agentId),
   );
   server.handle(updateBriefRpc, (input, { paseo }) => service.updateBrief(paseo, input));
   server.handle(addConstraintRpc, (input, { paseo }) => service.addConstraint(paseo, input));
@@ -66,11 +69,21 @@ export default function contribute(server: PluginServerContext) {
   server.handle(detachWorkspaceRpc, ({ rootWorkspaceId, targetWorkspaceId, force }, { paseo }) =>
     service.detachWorkspace(paseo, rootWorkspaceId, targetWorkspaceId, force),
   );
+  server.handle(listLinkableAgentsRpc, async ({ rootWorkspaceId, query }, { paseo }) => ({
+    agents: await service.listLinkableAgents(paseo, rootWorkspaceId, query),
+  }));
+  server.handle(linkAgentRpc, async ({ rootWorkspaceId, agentId }, { paseo }) => {
+    const res = await service.linkAgent(paseo, rootWorkspaceId, agentId);
+    return res.snapshot;
+  });
+  server.handle(unlinkAgentRpc, ({ rootWorkspaceId, agentId }, { paseo }) =>
+    service.unlinkAgent(paseo, rootWorkspaceId, agentId),
+  );
   server.handle(commitWorkspaceRpc, (input, { paseo }) => service.commitWorkspace(paseo, input));
   server.handle(integrateBranchRpc, (input, { paseo }) => service.integrateBranch(paseo, input));
 
   // 纯事件驱动推送，绝不轮询
-  server.handle(watchHubSubscription, ({ workspaceId }, { paseo, push, signal }) => {
+  server.handle(watchHubSubscription, ({ workspaceId, agentId }, { paseo, push, signal }) => {
     let resolvedRootId: string | null = null;
     let inFlight = false;
     let dirty = false;
@@ -85,7 +98,7 @@ export default function contribute(server: PluginServerContext) {
       try {
         do {
           dirty = false;
-          const snap = await service.buildSnapshot(paseo, workspaceId);
+          const snap = await service.buildSnapshot(paseo, workspaceId, { agentId });
           resolvedRootId = snap.rootWorkspaceId;
           if (!signal.aborted) {
             await push(snap);
@@ -131,16 +144,37 @@ export default function contribute(server: PluginServerContext) {
     }
   };
 
+  const notifyForAgent = async (
+    agent: { id: string; workspaceId: string | null; background: boolean },
+    paseo: Parameters<typeof service.resolveRootWorkspaceId>[0],
+  ) => {
+    if (agent.background) return;
+    try {
+      const roots = await service.findHubRootsReferencingAgent(paseo, {
+        agentId: agent.id,
+        workspaceId: agent.workspaceId,
+      });
+      for (const rootId of roots) {
+        service.notifyChanged(rootId);
+      }
+    } catch {
+      // 未开启或瞬时异常时不广播
+    }
+  };
+
   cleanups.push(
     server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
       if (agent.background) return;
-      await notifyForWorkspace(agent.workspaceId, paseo);
+      try {
+        await service.handleAgentCreateAfter(paseo, agent);
+      } catch {
+        // 忽略守护进程瞬时异常，不影响对话创建
+      }
     }),
   );
   cleanups.push(
     server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
-      if (agent.background) return;
-      await notifyForWorkspace(agent.workspaceId, paseo);
+      await notifyForAgent(agent, paseo);
     }),
   );
   cleanups.push(
@@ -155,8 +189,7 @@ export default function contribute(server: PluginServerContext) {
   );
   cleanups.push(
     server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
-      if (agent.background) return;
-      await notifyForWorkspace(agent.workspaceId, paseo);
+      await notifyForAgent(agent, paseo);
     }),
   );
   cleanups.push(

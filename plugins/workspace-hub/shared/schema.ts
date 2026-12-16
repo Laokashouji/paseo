@@ -1,9 +1,13 @@
 import { z } from "zod";
 
 export const HUB_META_ROOT_KEY = "workspace-hub.rootWorkspaceId";
+export const HUB_META_LEGACY_ROOT_KEY = "workspaceHub.rootWorkspaceId";
 export const HUB_META_ENABLED_KEY = "workspace-hub.enabled";
+export const HUB_META_LEGACY_ENABLED_KEY = "workspaceHub.enabled";
 export const AGENT_META_ROLE_KEY = "workspace-hub.role";
+export const AGENT_META_LEGACY_ROLE_KEY = "workspaceHub.role";
 export const AGENT_META_TASK_ID_KEY = "workspace-hub.taskId";
+export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
 
 export const TaskStatusSchema = z.enum([
   "in_progress",
@@ -112,6 +116,7 @@ export const StoredHubStateSchema = z.object({
   nextTaskNumber: z.number().int().positive().default(1),
   attachedWorkspaceIds: z.array(z.string()).default([]),
   detachedWorkspaceIds: z.array(z.string()).default([]),
+  linkedAgentIds: z.array(z.string()).default([]),
   lastInjectedRevisionByAgent: z.record(z.string(), z.number().int().nonnegative()).default({}),
   updatedAt: z.string(),
 });
@@ -151,6 +156,9 @@ export const LinkedAgentInfoSchema = z.object({
   id: z.string(),
   title: z.string(),
   workspaceId: z.string(),
+  workspaceTitle: z.string().nullable().default(null),
+  isExternal: z.boolean().default(false),
+  parentAgentId: z.string().nullable().default(null),
   status: z.string(),
   provider: z.string(),
   model: z.string().nullable(),
@@ -243,3 +251,16 @@ export const LinkableWorkspaceSchema = z.object({
   aheadOfIntegration: z.number().int().nonnegative(),
 });
 export type LinkableWorkspace = z.infer<typeof LinkableWorkspaceSchema>;
+
+export const LinkableAgentSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  workspaceId: z.string(),
+  workspaceTitle: z.string(),
+  projectId: z.string().nullable(),
+  status: z.string(),
+  provider: z.string(),
+  model: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type LinkableAgent = z.infer<typeof LinkableAgentSchema>;
