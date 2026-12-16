@@ -221,7 +221,7 @@ async function buildSummaryPrompt(
   const lines: string[] = [
     "你是工作空间任务概览生成器。不要调用任何工具，不要读写任何文件，只根据下方事实直接输出工作区概览正文。",
     "写作要求：",
-    "- 用 2-4 行简洁明了的中文概括：当前主线在推进什么、关键进展到哪、以及待拍板或卡点（不强求一句话，也不要堆砌客套或任务编号 ID）。",
+    "- 用 2-4 行简洁明了的中文概括：当前主线在推进什么、关键进展到哪、以及阻塞或待拍板卡点（不强求一句话，也不要堆砌客套或任务编号 ID）。",
     "- 可用极简短句或无序要点（•），总字数控制在 40-180 字；不要输出标题、代码块或免责声明。",
   ];
   if (hostInstructions) {
@@ -243,7 +243,7 @@ async function buildSummaryPrompt(
     }
   }
 
-  lines.push("", `活跃任务（${activeTasks.length} 条）：`);
+  lines.push("", `未完成任务（${activeTasks.length} 条）：`);
   let fetchedReplies = 0;
   for (const t of activeTasks) {
     const ext =

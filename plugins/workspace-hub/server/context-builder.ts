@@ -146,12 +146,12 @@ export function buildWorkspacePromptReminder(input: {
   const doneCount = state.tasks.length - activeTasks.length;
 
   if (activeTasks.length > 0) {
-    lines.push("活跃任务：");
+    lines.push("未完成任务：");
     for (const t of activeTasks.slice(0, 12)) {
       lines.push(formatReminderTaskLine(t, agentId, taskCodeById));
     }
     if (activeTasks.length > 12) {
-      lines.push(`- …其余 ${activeTasks.length - 12} 条活跃任务可调用 hub_get_tasks 查看`);
+      lines.push(`- …其余 ${activeTasks.length - 12} 条未完成任务可调用 hub_get_tasks 查看`);
     }
   }
   if (doneCount > 0) {
@@ -159,7 +159,7 @@ export function buildWorkspacePromptReminder(input: {
   }
 
   lines.push(
-    "协作要求：以上为宿主按变更同步的客观任务板状态，请勿在回复中复读本标签。需要核对其他任务或对话细节时调用 hub_read_task / hub_read_conversation；当你列出多件待做事项让用户挑选进待办时调用 hub_propose_tasks；阶段完成或需用户拍板时调用 hub_update_task 同步状态与结论。",
+    "协作要求：以上为宿主按变更同步的客观任务板状态，请勿在回复中复读本标签。需要核对其他任务或对话细节时调用 hub_read_task / hub_read_conversation；当你列出多件待做事项让用户挑选加入任务板时调用 hub_propose_tasks；阶段完成、阻塞或需拍板时调用 hub_update_task 同步状态与结论。",
     "</system-reminder>",
   );
 

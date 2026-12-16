@@ -88,8 +88,11 @@ function normalizeLegacyTask(raw: unknown): Record<string, unknown> | null {
   const updates = rawUpdates
     .map(normalizeLegacyUpdate)
     .filter((entry): entry is Record<string, unknown> => entry !== null);
+  // 旧状态 needs_decision 统一收口为阻塞中（blocked）
+  const status = raw.status === "needs_decision" ? "blocked" : raw.status;
   return {
     ...raw,
+    status,
     titleLocked: typeof raw.titleLocked === "boolean" ? raw.titleLocked : true,
     agentId,
     updates,
@@ -99,7 +102,11 @@ function normalizeLegacyTask(raw: unknown): Record<string, unknown> | null {
 function parseStoredHub(raw: unknown): StoredHubState | null {
   const direct = StoredHubStateSchema.safeParse(raw);
   if (direct.success) return direct.data;
-  if (!isRecord(raw) || raw.version !== 3 || typeof raw.rootWorkspaceId !== "string") {
+  if (
+    !isRecord(raw) ||
+    (raw.version !== 3 && raw.version !== 4) ||
+    typeof raw.rootWorkspaceId !== "string"
+  ) {
     return null;
   }
   const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : [];

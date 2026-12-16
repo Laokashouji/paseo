@@ -9,28 +9,15 @@ export const AGENT_META_LEGACY_ROLE_KEY = "workspaceHub.role";
 export const AGENT_META_TASK_ID_KEY = "workspace-hub.taskId";
 export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
 
-export const TaskStatusSchema = z.enum([
-  "in_progress",
-  "needs_decision",
-  "blocked",
-  "todo",
-  "done",
-]);
+export const TaskStatusSchema = z.enum(["in_progress", "todo", "blocked", "done"]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
-export const TASK_STATUS_ORDER: readonly TaskStatus[] = [
-  "in_progress",
-  "needs_decision",
-  "blocked",
-  "todo",
-  "done",
-];
+export const TASK_STATUS_ORDER: readonly TaskStatus[] = ["in_progress", "todo", "blocked", "done"];
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
   in_progress: "进行中",
-  needs_decision: "待拍板",
+  todo: "待推进",
   blocked: "阻塞中",
-  todo: "待办",
   done: "已完成",
 };
 
@@ -206,7 +193,6 @@ export const HubSummaryBadgeSchema = z.object({
   enabled: z.boolean(),
   revision: z.number().int().nonnegative(),
   inProgressCount: z.number().int().nonnegative(),
-  needsDecisionCount: z.number().int().nonnegative(),
   blockedCount: z.number().int().nonnegative(),
   todoCount: z.number().int().nonnegative(),
   doneCount: z.number().int().nonnegative(),

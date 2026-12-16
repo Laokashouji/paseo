@@ -22,12 +22,7 @@ import {
 } from "../shared/schema.js";
 import { statusColor, withAlpha } from "./theme.js";
 
-const INITIAL_CREATE_STATUSES: readonly TaskStatus[] = [
-  "todo",
-  "in_progress",
-  "needs_decision",
-  "blocked",
-];
+const INITIAL_CREATE_STATUSES: readonly TaskStatus[] = ["todo", "in_progress", "blocked"];
 
 function createThemedStyles(theme: PluginTheme) {
   const border = theme.colors.border;
@@ -46,12 +41,6 @@ function createThemedStyles(theme: PluginTheme) {
       borderRadius: 4,
       backgroundColor: statusColor(theme, "in_progress"),
     },
-    needs_decision: {
-      width: 7,
-      height: 7,
-      borderRadius: 4,
-      backgroundColor: statusColor(theme, "needs_decision"),
-    },
     blocked: {
       width: 7,
       height: 7,
@@ -66,10 +55,6 @@ function createThemedStyles(theme: PluginTheme) {
     in_progress: {
       borderColor: statusColor(theme, "in_progress"),
       backgroundColor: withAlpha(statusColor(theme, "in_progress"), 0.14),
-    },
-    needs_decision: {
-      borderColor: statusColor(theme, "needs_decision"),
-      backgroundColor: withAlpha(statusColor(theme, "needs_decision"), 0.14),
     },
     blocked: {
       borderColor: statusColor(theme, "blocked"),
@@ -89,7 +74,6 @@ function createThemedStyles(theme: PluginTheme) {
     statusDots: StyleSheet.create(statusDots),
     statusActiveChips: StyleSheet.create({
       in_progress: { ...chipBase, ...statusActiveChips.in_progress },
-      needs_decision: { ...chipBase, ...statusActiveChips.needs_decision },
       blocked: { ...chipBase, ...statusActiveChips.blocked },
       todo: { ...chipBase, ...statusActiveChips.todo },
       done: { ...chipBase, ...statusActiveChips.done },

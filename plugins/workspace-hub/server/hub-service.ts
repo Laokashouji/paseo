@@ -215,25 +215,22 @@ function computeSummaryBadge(input: {
   constraintCount: number;
 }): HubSummaryBadge {
   let inProgressCount = 0;
-  let needsDecisionCount = 0;
   let blockedCount = 0;
   let todoCount = 0;
   let doneCount = 0;
   for (const t of input.tasks) {
     if (t.status === "in_progress") inProgressCount += 1;
-    else if (t.status === "needs_decision") needsDecisionCount += 1;
     else if (t.status === "blocked") blockedCount += 1;
     else if (t.status === "todo") todoCount += 1;
     else doneCount += 1;
   }
-  const activeTotal = inProgressCount + needsDecisionCount + blockedCount + todoCount;
+  const activeTotal = inProgressCount + blockedCount + todoCount;
 
   if (!input.enabled) {
     return {
       enabled: false,
       revision: input.revision,
       inProgressCount: 0,
-      needsDecisionCount: 0,
       blockedCount: 0,
       todoCount: 0,
       doneCount: 0,
@@ -247,17 +244,15 @@ function computeSummaryBadge(input: {
 
   const parts: string[] = [];
   if (inProgressCount > 0) parts.push(`${inProgressCount} 进行中`);
-  if (needsDecisionCount > 0) parts.push(`${needsDecisionCount} 待拍板`);
-  if (blockedCount > 0) parts.push(`${blockedCount} 阻塞`);
+  if (blockedCount > 0) parts.push(`${blockedCount} 阻塞中`);
+  if (todoCount > 0) parts.push(`${todoCount} 待推进`);
   if (parts.length === 0) {
-    if (todoCount > 0) parts.push(`${todoCount} 待办`);
-    else if (doneCount > 0) parts.push(`${doneCount} 已完成`);
+    if (doneCount > 0) parts.push(`${doneCount} 已完成`);
     else parts.push("任务板已开启");
   }
 
   const tone = resolveBadgeTone({
     blockedCount,
-    needsDecisionCount,
     inProgressCount,
     doneCount,
     activeTotal,
@@ -267,7 +262,6 @@ function computeSummaryBadge(input: {
     enabled: true,
     revision: input.revision,
     inProgressCount,
-    needsDecisionCount,
     blockedCount,
     todoCount,
     doneCount,
@@ -281,13 +275,11 @@ function computeSummaryBadge(input: {
 
 function resolveBadgeTone(counts: {
   blockedCount: number;
-  needsDecisionCount: number;
   inProgressCount: number;
   doneCount: number;
   activeTotal: number;
 }): HubSummaryBadge["tone"] {
   if (counts.blockedCount > 0) return "danger";
-  if (counts.needsDecisionCount > 0) return "warning";
   if (counts.inProgressCount > 0) return "accent";
   if (counts.doneCount > 0 && counts.activeTotal === 0) return "success";
   return "muted";
@@ -1392,13 +1384,15 @@ export class WorkspaceHubService {
       if (!ag) return false;
       const liveTitle = ag.title?.trim();
       if (!t.titleLocked && liveTitle && liveTitle !== t.title) return true;
-      if (
-        !t.titleLocked &&
-        t.status === "todo" &&
-        taskCountByAgent.get(t.agentId) === 1 &&
-        isAgentActiveRunning(ag.status)
-      ) {
-        return true;
+      if (!t.titleLocked && taskCountByAgent.get(t.agentId) === 1) {
+        if (t.status === "todo" && isAgentActiveRunning(ag.status)) return true;
+        if (
+          t.status === "in_progress" &&
+          t.updates.length === 0 &&
+          inferAutoTaskStatus(ag) === "todo"
+        ) {
+          return true;
+        }
       }
       return false;
     });
@@ -1428,13 +1422,16 @@ export class WorkspaceHubService {
         if (!t.titleLocked && liveTitle && liveTitle !== t.title) {
           nextTitle = liveTitle;
         }
-        if (
-          !t.titleLocked &&
-          t.status === "todo" &&
-          curCountByAgent.get(t.agentId) === 1 &&
-          isAgentActiveRunning(ag.status)
-        ) {
-          nextStatus = "in_progress";
+        if (!t.titleLocked && curCountByAgent.get(t.agentId) === 1) {
+          if (t.status === "todo" && isAgentActiveRunning(ag.status)) {
+            nextStatus = "in_progress";
+          } else if (
+            t.status === "in_progress" &&
+            t.updates.length === 0 &&
+            inferAutoTaskStatus(ag) === "todo"
+          ) {
+            nextStatus = "todo";
+          }
         }
         if (nextTitle === t.title && nextStatus === t.status) return t;
         changed = true;

@@ -225,7 +225,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         ),
       title: z.string().optional().describe("Optional updated concise title"),
       status: TaskStatusSchema.optional().describe(
-        "todo | in_progress | needs_decision | blocked | done",
+        "in_progress | todo | blocked | done (use blocked with blockerNote when waiting on user decision or external blocker)",
       ),
       agentId: z
         .string()

@@ -772,7 +772,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       workspaceId: "wks_prop",
       agentId: "agent_2",
     });
-    expect(reminderForTarget).toContain("[T5] 支持转交对话（待办 · 当前对话）");
+    expect(reminderForTarget).toContain("[T5] 支持转交对话（待推进 · 当前对话）");
 
     // 解除 T3 归属不影响其他任务
     const afterUnassign = await service.assignTaskAgent(paseoNative, {
@@ -1086,8 +1086,26 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
             createdAt: "2026-12-09T03:23:53.956Z",
             updatedAt: "2026-12-09T03:23:53.956Z",
           },
+          {
+            id: "tsk_legacy_decision",
+            code: "T2",
+            parentTaskId: null,
+            title: "等待方案拍板",
+            titleLocked: true,
+            description: "",
+            status: "needs_decision",
+            blockedBy: [],
+            blockerNote: "等待确认最终交互方案",
+            agentIds: [],
+            workspaceId: "wks_v3",
+            branch: null,
+            deliverables: [],
+            updates: [],
+            createdAt: "2026-12-09T04:00:00.000Z",
+            updatedAt: "2026-12-09T04:00:00.000Z",
+          },
         ],
-        nextTaskNumber: 2,
+        nextTaskNumber: 3,
         updatedAt: "2026-12-09T07:57:10.330Z",
       }),
       "utf8",
@@ -1159,15 +1177,20 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     });
     expect(customModel?.provider).toBe("codex/gpt-6.2-sol");
 
-    // v3 状态无损读取并自动识别新活跃对话 T2
+    // v3 状态无损读取（旧 needs_decision 收口为 blocked），并自动识别新活跃对话 T3
     const service = createService();
     const snap = await service.buildSnapshot(paseo, "wks_v3");
     expect(snap.enabled).toBe(true);
     expect(snap.goal).toBe("优化、扩展原生 paseo 体验");
     expect(snap.tasks.map((t) => `${t.code}:${t.title}:${t.status}`)).toEqual([
-      "T2:paseo适配agy能力实现:in_progress",
+      "T3:paseo适配agy能力实现:in_progress",
+      "T2:等待方案拍板:blocked",
       "T1:多对话统筹插件:done",
     ]);
+    expect(snap.summary.inProgressCount).toBe(1);
+    expect(snap.summary.blockedCount).toBe(1);
+    expect(snap.summary.todoCount).toBe(0);
+    expect(snap.summary.doneCount).toBe(1);
 
     // 刷新工作区概览：走元数据模型后台会话，生成简洁多行概览后自动归档清理
     const refreshed = await service.refreshSummary(paseo, "wks_v3");

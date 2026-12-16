@@ -18,18 +18,20 @@ import {
   setHubEnabledRpc,
 } from "../shared/rpc.js";
 import {
-  TASK_STATUS_ORDER,
   type HubSnapshot,
   type HubTaskItem,
   type LinkedAgentInfo,
   type PinnedConstraint,
+  type TaskStatus,
 } from "../shared/schema.js";
 import { publishHubSnapshot, useHubSnapshot } from "./hub-store.js";
 import { TaskDetailPane } from "./task-detail.js";
 import { CreateTaskModal, WorkspaceSettingsModal } from "./task-modals.js";
 import {
   codeColumnMinWidth,
+  formatRelativeTime,
   openAgentInMainPane,
+  pickDefaultFilterTab,
   selectFocusedAgentId,
   setLatestNavigation,
   statusColor,
@@ -38,7 +40,7 @@ import {
   withAlpha,
 } from "./theme.js";
 
-type PanelFilterTab = "active" | "todo" | "attention" | "done";
+type PanelFilterTab = TaskStatus;
 
 function createThemedStyles(theme: PluginTheme, codeMinWidth: number) {
   const border = theme.colors.border;
@@ -369,19 +371,7 @@ function filterPanelTasks(
   tasks: readonly HubTaskItem[],
   tab: PanelFilterTab,
 ): Array<{ task: HubTaskItem; isIndentedSubtask: boolean }> {
-  const sorted = [...tasks].sort(
-    (a, b) => TASK_STATUS_ORDER.indexOf(a.status) - TASK_STATUS_ORDER.indexOf(b.status),
-  );
-  let filtered: HubTaskItem[];
-  if (tab === "todo") {
-    filtered = sorted.filter((t) => t.status === "todo");
-  } else if (tab === "attention") {
-    filtered = sorted.filter((t) => t.status === "needs_decision" || t.status === "blocked");
-  } else if (tab === "done") {
-    filtered = sorted.filter((t) => t.status === "done");
-  } else {
-    filtered = sorted.filter((t) => t.status !== "done");
-  }
+  const filtered = tasks.filter((t) => t.status === tab);
   return orderTasksWithSubtasks(filtered);
 }
 
@@ -527,8 +517,7 @@ function SummaryLine({
   themed: PanelThemed;
   onToggleConstraint: () => void;
 }): ReactElement {
-  const { inProgressCount, needsDecisionCount, blockedCount, todoCount, doneCount } =
-    snapshot.summary;
+  const { inProgressCount, blockedCount, todoCount, doneCount } = snapshot.summary;
   const parts: ReactElement[] = [];
 
   if (inProgressCount > 0) {
@@ -541,21 +530,14 @@ function SummaryLine({
   if (todoCount > 0) {
     parts.push(
       <Text key="td" style={themed.summaryText}>
-        {todoCount} 待办
-      </Text>,
-    );
-  }
-  if (needsDecisionCount > 0) {
-    parts.push(
-      <Text key="nd" style={themed.summaryWarning}>
-        {needsDecisionCount} 待拍板
+        {todoCount} 待推进
       </Text>,
     );
   }
   if (blockedCount > 0) {
     parts.push(
       <Text key="bl" style={themed.summaryDanger}>
-        {blockedCount} 阻塞
+        {blockedCount} 阻塞中
       </Text>,
     );
   }
@@ -772,6 +754,24 @@ function TaskRowNote({
   return null;
 }
 
+function collectTaskRowMeta(task: HubTaskItem, isFocused: boolean) {
+  const branchText = task.branch && task.branch !== task.title ? truncateText(task.branch, 22) : "";
+  const externalSource =
+    task.agent?.isExternal && task.agent.workspaceTitle
+      ? `跨区·${truncateText(task.agent.workspaceTitle, 16)}`
+      : "";
+  const idleSince =
+    task.status === "todo" && task.agent && !task.hasRunningAgent
+      ? formatRelativeTime(task.agent.updatedAt)
+      : "";
+  const blockedText = task.blockedByCodes.length > 0 ? `等 ${task.blockedByCodes.join(",")}` : "";
+  const conflictText = task.conflictCount > 0 ? `冲突 ${task.conflictCount}` : "";
+  const hasAny = Boolean(
+    isFocused || idleSince || externalSource || blockedText || conflictText || branchText,
+  );
+  return { hasAny, branchText, externalSource, idleSince, blockedText, conflictText };
+}
+
 function TaskRowMeta({
   task,
   isFocused,
@@ -781,35 +781,22 @@ function TaskRowMeta({
   isFocused: boolean;
   themed: PanelThemed;
 }): ReactElement | null {
-  const showBranch = Boolean(task.branch && task.branch !== task.title);
-  const externalSource =
-    task.agent?.isExternal && task.agent.workspaceTitle ? task.agent.workspaceTitle : null;
-  if (
-    !isFocused &&
-    !externalSource &&
-    task.blockedByCodes.length === 0 &&
-    task.conflictCount === 0 &&
-    !showBranch
-  ) {
-    return null;
-  }
+  const meta = collectTaskRowMeta(task, isFocused);
+  if (!meta.hasAny) return null;
   return (
     <View style={styles.rowMetaLine}>
       {isFocused ? <Text style={themed.activeTag}>当前对话</Text> : null}
-      {externalSource ? (
+      {meta.idleSince ? <Text style={themed.branchMetaText}>上次活跃 {meta.idleSince}</Text> : null}
+      {meta.externalSource ? (
         <Text numberOfLines={1} style={themed.branchMetaText}>
-          跨区·{truncateText(externalSource, 16)}
+          {meta.externalSource}
         </Text>
       ) : null}
-      {task.blockedByCodes.length > 0 ? (
-        <Text style={themed.dangerTag}>等 {task.blockedByCodes.join(",")}</Text>
-      ) : null}
-      {task.conflictCount > 0 ? (
-        <Text style={themed.dangerTag}>冲突 {task.conflictCount}</Text>
-      ) : null}
-      {showBranch && task.branch ? (
+      {meta.blockedText ? <Text style={themed.dangerTag}>{meta.blockedText}</Text> : null}
+      {meta.conflictText ? <Text style={themed.dangerTag}>{meta.conflictText}</Text> : null}
+      {meta.branchText ? (
         <Text numberOfLines={1} style={themed.branchMetaText}>
-          {truncateText(task.branch, 22)}
+          {meta.branchText}
         </Text>
       ) : null}
     </View>
@@ -1110,30 +1097,29 @@ function TasksListCard({
   onAdvanceTask: (task: HubTaskItem) => void;
   onOpenDetail: (taskId: string) => void;
 }): ReactElement {
-  const { activeTotal, todoCount, needsDecisionCount, blockedCount, doneCount } = snapshot.summary;
-  const attentionCount = needsDecisionCount + blockedCount;
+  const { inProgressCount, todoCount, blockedCount, doneCount } = snapshot.summary;
 
   return (
     <View style={themed.card}>
       <View style={styles.filterHeader}>
         <PanelFilterChip
-          value="active"
-          label={activeTotal > 0 ? `活跃 ${activeTotal}` : "活跃"}
-          active={filterTab === "active"}
+          value="in_progress"
+          label={inProgressCount > 0 ? `进行中 ${inProgressCount}` : "进行中"}
+          active={filterTab === "in_progress"}
           themed={themed}
           onSelect={onSelectFilter}
         />
         <PanelFilterChip
           value="todo"
-          label={todoCount > 0 ? `待办 ${todoCount}` : "待办"}
+          label={todoCount > 0 ? `待推进 ${todoCount}` : "待推进"}
           active={filterTab === "todo"}
           themed={themed}
           onSelect={onSelectFilter}
         />
         <PanelFilterChip
-          value="attention"
-          label={attentionCount > 0 ? `待拍板 ${attentionCount}` : "待拍板"}
-          active={filterTab === "attention"}
+          value="blocked"
+          label={blockedCount > 0 ? `阻塞中 ${blockedCount}` : "阻塞中"}
+          active={filterTab === "blocked"}
           themed={themed}
           onSelect={onSelectFilter}
         />
@@ -1150,12 +1136,12 @@ function TasksListCard({
         <View style={themed.emptyCardBody}>
           <Text style={themed.emptyDesc}>
             {snapshot.tasks.length === 0
-              ? "还没有任务。新建待办，或在对话里让 AI 列出候选待办后勾选加入。"
-              : "当前筛选下暂无任务"}
+              ? "还没有任务。新建任务，或在对话里让 AI 列出候选待办后勾选加入。"
+              : "当前状态下暂无任务"}
           </Text>
           {snapshot.tasks.length === 0 ? (
             <Pressable accessibilityRole="button" onPress={onOpenNewTask} style={themed.primaryBtn}>
-              <Text style={themed.primaryBtnText}>+ 新建待办</Text>
+              <Text style={themed.primaryBtnText}>+ 新建任务</Text>
             </Pressable>
           ) : null}
         </View>
@@ -1204,7 +1190,7 @@ export function TaskPanel({
   const openCoordinator = useRpc(openOrCreateCoordinatorRpc);
   const refreshSummary = useRpc(refreshSummaryRpc);
 
-  const [filterTab, setFilterTab] = useState<PanelFilterTab>("active");
+  const [selectedFilterTab, setSelectedFilterTab] = useState<PanelFilterTab | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [unassignedExpanded, setUnassignedExpanded] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -1214,6 +1200,9 @@ export function TaskPanel({
   const [constraintDraft, setConstraintDraft] = useState("");
   const [busyAction, setBusyAction] = useState(false);
   const [refreshingSummary, setRefreshingSummary] = useState(false);
+
+  const filterTab: PanelFilterTab =
+    selectedFilterTab ?? (snapshot ? pickDefaultFilterTab(snapshot.summary) : "in_progress");
 
   const themed = useMemo(
     () => createThemedStyles(theme, codeColumnMinWidth(snapshot?.prefix ?? "T")),
@@ -1527,7 +1516,7 @@ export function TaskPanel({
             busyAction={busyAction}
             theme={theme}
             themed={themed}
-            onSelectFilter={setFilterTab}
+            onSelectFilter={setSelectedFilterTab}
             onOpenNewTask={handleOpenNewTask}
             onActivateTask={handleActivateTask}
             onAdvanceTask={handleAdvanceTask}
