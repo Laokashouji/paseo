@@ -1,0 +1,260 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DecisionBoardService, formatBoardForTool } from "../server/decision-service.js";
+import { DECISION_CUSTOM_OPTION_VALUE } from "../shared/schema.js";
+
+let tempDir: string;
+let prevStateDir: string | undefined;
+
+beforeEach(async () => {
+  tempDir = await mkdtemp(path.join(os.tmpdir(), "paseo-decision-board-test-"));
+  prevStateDir = process.env.PASEO_DECISION_BOARD_DIR;
+  process.env.PASEO_DECISION_BOARD_DIR = tempDir;
+});
+
+afterEach(async () => {
+  if (prevStateDir === undefined) {
+    delete process.env.PASEO_DECISION_BOARD_DIR;
+  } else {
+    process.env.PASEO_DECISION_BOARD_DIR = prevStateDir;
+  }
+  await rm(tempDir, { recursive: true, force: true });
+});
+
+function createMockPaseo(sendImpl?: (prompt: string) => Promise<void>): {
+  paseo: PluginHandlerContext["paseo"];
+  sendSpy: ReturnType<typeof vi.fn>;
+} {
+  const sendSpy = vi.fn(sendImpl ?? (async () => {}));
+  const paseo = {
+    agents: {
+      ref: () => ({
+        send: sendSpy,
+      }),
+    },
+  } as unknown as PluginHandlerContext["paseo"];
+  return { paseo, sendSpy };
+}
+
+describe("DecisionBoardService", () => {
+  it("supports item-level upsert, in-place mutation, sorting, safe link filtering, and removal", async () => {
+    const service = new DecisionBoardService();
+    const changedAgents: string[] = [];
+    const off = service.onChange((agentId) => changedAgents.push(agentId));
+
+    const empty = await service.getSnapshot("agent-1");
+    expect(empty.items).toEqual([]);
+    expect(empty.pendingCount).toBe(0);
+    expect(await service.buildPromptReminder("agent-1")).toBeNull();
+
+    // 新增普通项 + 紧急项，验证紧急项排在首位且非法协议链接被过滤
+    const first = await service.upsertDecision("agent-1", {
+      id: "pr-795",
+      title: "通约移动端 PR #795 放行",
+      summary: "单测全绿，仅余埋点基线误报",
+      detail: "- 后端 PR #799 已补齐 4 个 v2 埋点",
+      links: [
+        { label: "PR #795", url: "https://github.com/org/repo/pull/795" },
+        { label: "Bad", url: "javascript:alert(1)" },
+      ],
+      options: [
+        { value: "ack", label: "代发 /review-ack 合并", recommended: true },
+        { value: "rebase", label: "拉最新基线重推" },
+      ],
+    });
+    expect(first.created).toBe(true);
+    expect(first.item.revision).toBe(1);
+    expect(first.item.links).toEqual([
+      { label: "PR #795", url: "https://github.com/org/repo/pull/795" },
+    ]);
+
+    // 幂等重复 upsert 不应递增版本也不触发广播
+    const beforeCount = changedAgents.length;
+    const same = await service.upsertDecision("agent-1", {
+      id: "pr-795",
+      title: "通约移动端 PR #795 放行",
+      summary: "单测全绿，仅余埋点基线误报",
+      detail: "- 后端 PR #799 已补齐 4 个 v2 埋点",
+      links: [{ label: "PR #795", url: "https://github.com/org/repo/pull/795" }],
+      options: [
+        { value: "ack", label: "代发 /review-ack 合并", recommended: true },
+        { value: "rebase", label: "拉最新基线重推" },
+      ],
+    });
+    expect(same.changed).toBe(false);
+    expect(same.item.revision).toBe(1);
+    expect(changedAgents.length).toBe(beforeCount);
+
+    // 新增紧急项，自动排在前面
+    const urgent = await service.upsertDecision("agent-1", {
+      id: "ops-disk",
+      title: "运维机系统盘超 81%",
+      summary: "可先清 7.13 GiB 零干扰缓存",
+      priority: "urgent",
+      options: [
+        { value: "clean", label: "批准零干扰清理", recommended: true },
+        { value: "wait", label: "暂不清理" },
+      ],
+    });
+    expect(urgent.snapshot.items.map((i) => i.id)).toEqual(["ops-disk", "pr-795"]);
+    expect(urgent.snapshot.urgentCount).toBe(1);
+
+    // 原地修改 pr-795，revision 递增且不影响 ops-disk
+    const updated = await service.upsertDecision("agent-1", {
+      id: "pr-795",
+      title: "通约移动端 PR #795 放行",
+      summary: "最新发现 1 处合并冲突，需先 rebase",
+      options: [
+        { value: "fix", label: "让子 Agent 解冲突", recommended: true },
+        { value: "hold", label: "挂起等待" },
+      ],
+    });
+    expect(updated.created).toBe(false);
+    expect(updated.changed).toBe(true);
+    expect(updated.item.revision).toBe(2);
+    expect(updated.snapshot.pendingCount).toBe(2);
+
+    // 告警自愈自动移除 ops-disk
+    const removed = await service.removeDecisions("agent-1", ["ops-disk"]);
+    expect(removed.removedIds).toEqual(["ops-disk"]);
+    expect(removed.snapshot.items.map((i) => i.id)).toEqual(["pr-795"]);
+    expect(removed.snapshot.urgentCount).toBe(0);
+
+    off();
+  });
+
+  it("supports partial batch submit, stale revision guard, custom input, and send failure rollback", async () => {
+    const service = new DecisionBoardService();
+    await service.upsertDecision("agent-2", {
+      id: "item-a",
+      title: "底座发版",
+      summary: "4 个 PR 已在 staging 通过",
+      priority: "urgent",
+      options: [
+        { value: "ship", label: "立即发版", recommended: true },
+        { value: "defer", label: "暂缓" },
+      ],
+    });
+    await service.upsertDecision("agent-2", {
+      id: "item-b",
+      title: "移动端 PR 放行",
+      summary: "可走 /review-ack",
+      options: [
+        { value: "ack", label: "立即 ack", recommended: true },
+        { value: "rebase", label: "重推" },
+      ],
+    });
+    await service.upsertDecision("agent-2", {
+      id: "item-c",
+      title: "是否群里催一下",
+      summary: "仅剩 API 权限未开",
+      options: [{ value: "nudge", label: "群里提醒", recommended: true }],
+    });
+
+    // 1. 乐观并发保护：item-b 被原地更新后，用旧 expectedRevision=1 提交必须被拦截且不发送消息
+    await service.upsertDecision("agent-2", {
+      id: "item-b",
+      title: "移动端 PR 放行",
+      summary: "新发现 1 处冲突",
+      options: [{ value: "fix", label: "先解冲突", recommended: true }],
+    });
+    const staleMock = createMockPaseo();
+    const staleRes = await service.submitDecisions(staleMock.paseo, {
+      agentId: "agent-2",
+      selections: [
+        { itemId: "item-a", expectedRevision: 1, optionValue: "ship" },
+        { itemId: "item-b", expectedRevision: 1, optionValue: "ack" },
+      ],
+    });
+    expect(staleRes.ok).toBe(false);
+    expect(staleRes.staleIds).toEqual(["item-b"]);
+    expect(staleMock.sendSpy).not.toHaveBeenCalled();
+
+    // 2. 发送失败时不锁定状态，允许用户重试
+    const failMock = createMockPaseo(async () => {
+      throw new Error("daemon offline");
+    });
+    const failRes = await service.submitDecisions(failMock.paseo, {
+      agentId: "agent-2",
+      selections: [{ itemId: "item-a", expectedRevision: 1, optionValue: "ship" }],
+    });
+    expect(failRes.ok).toBe(false);
+    expect(failRes.error).toContain("daemon offline");
+    expect((await service.getSnapshot("agent-2")).pendingCount).toBe(3);
+
+    // 3. 分批提交 item-a（标准项+备注）和 item-c（自定义指令），item-b 继续保留为待拍板置顶
+    const okMock = createMockPaseo();
+    const okRes = await service.submitDecisions(okMock.paseo, {
+      agentId: "agent-2",
+      selections: [
+        { itemId: "item-a", expectedRevision: 1, optionValue: "ship", note: "发完顺手通知群里" },
+        {
+          itemId: "item-c",
+          expectedRevision: 1,
+          optionValue: DECISION_CUSTOM_OPTION_VALUE,
+          customText: "我晚点私聊沟通",
+        },
+      ],
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.submittedIds).toEqual(["item-a", "item-c"]);
+    expect(okMock.sendSpy).toHaveBeenCalledTimes(1);
+    const sentPrompt = okMock.sendSpy.mock.calls[0]![0] as string;
+    expect(sentPrompt).toContain("[item-a]");
+    expect(sentPrompt).toContain("发完顺手通知群里");
+    expect(sentPrompt).toContain("[item-c]");
+    expect(sentPrompt).toContain("自定义指令：我晚点私聊沟通");
+
+    // 排序校验：未选的 item-b 置顶，已提交的 item-a / item-c 沉底
+    expect(okRes.snapshot.pendingCount).toBe(1);
+    expect(okRes.snapshot.submittedCount).toBe(2);
+    expect(okRes.snapshot.items[0]!.id).toBe("item-b");
+    expect(okRes.snapshot.items[0]!.status).toBe("pending");
+
+    // 隐藏提醒与 tool 列表均清晰列出待拍板与执行中状态
+    const reminder = await service.buildPromptReminder("agent-2");
+    expect(reminder).toContain("[item-b]");
+    expect(reminder).toContain("[item-a]");
+    expect(reminder).toContain("已提交执行中");
+    expect(formatBoardForTool(okRes.snapshot)).toContain("待拍板 1 项，执行中 2 项");
+
+    // 对已 submitted 的 item-a 再次 upsert（进入新一轮决策）自动恢复为 pending
+    const reopened = await service.upsertDecision("agent-2", {
+      id: "item-a",
+      title: "底座发版第 2 轮确认",
+      summary: "新合并了 1 个 hotfix",
+      options: [{ value: "ship_v2", label: "继续发版", recommended: true }],
+    });
+    expect(reopened.item.status).toBe("pending");
+    expect(reopened.item.revision).toBe(2);
+    expect(reopened.snapshot.pendingCount).toBe(2);
+    expect(reopened.snapshot.submittedCount).toBe(1);
+  });
+
+  it("rejects duplicate or reserved option values", async () => {
+    const service = new DecisionBoardService();
+    await expect(
+      service.upsertDecision("agent-3", {
+        id: "dup",
+        title: "重复选项",
+        summary: "测试校验",
+        options: [
+          { value: "a", label: "一" },
+          { value: "a", label: "二" },
+        ],
+      }),
+    ).rejects.toThrow("重复");
+
+    await expect(
+      service.upsertDecision("agent-3", {
+        id: "reserved",
+        title: "保留值",
+        summary: "测试校验",
+        options: [{ value: DECISION_CUSTOM_OPTION_VALUE, label: "其他" }],
+      }),
+    ).rejects.toThrow("保留值");
+  });
+});

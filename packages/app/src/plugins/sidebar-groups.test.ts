@@ -55,6 +55,7 @@ function installed(
     timelineRenderers: [],
     notificationOpenHandlers: [],
     chatFooterItems: [],
+    chatDockedItems: [],
   };
 }
 

@@ -283,6 +283,7 @@ export class PluginRegistry {
         attachmentSources: [],
         themes: [],
         chatFooterItems: [],
+        chatDockedItems: [],
         timelineTransformers: [],
         timelineRenderers: [],
         notificationOpenHandlers: [],

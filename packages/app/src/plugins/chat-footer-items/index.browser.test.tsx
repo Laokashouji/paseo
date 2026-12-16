@@ -102,6 +102,7 @@ function makePlugin(
     attachmentSources: [],
     themes: [],
     chatFooterItems,
+    chatDockedItems: [],
     composerActionItems: [],
     composerStatusItems: [],
     timelineTransformers: [],

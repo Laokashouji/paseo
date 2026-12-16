@@ -3,4 +3,5 @@ export const DEFAULT_TRUSTED_PLUGIN_IDS: ReadonlySet<string> = new Set([
   "session-archive",
   "antigravity-provider",
   "workspace-hub",
+  "decision-board",
 ]);

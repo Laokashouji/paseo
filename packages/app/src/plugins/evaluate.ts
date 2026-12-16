@@ -216,6 +216,7 @@ export function runPluginClientBundle(
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],
+    chatDockedItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
@@ -243,6 +244,7 @@ export function runPluginClientBundle(
   const attachmentSourceIds = new Set<string>();
   const themeIds = new Set<string>();
   const chatFooterItemIds = new Set<string>();
+  const chatDockedItemIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
@@ -956,6 +958,19 @@ export function runPluginClientBundle(
         () => chatFooterItemIds.delete(normalizedId),
       );
     },
+    addChatDockedItem(contribution) {
+      const normalizedId = requireId(contribution.id, "chat docked item id");
+      if (chatDockedItemIds.has(normalizedId))
+        throw new Error(`Duplicate chat docked item: ${normalizedId}`);
+      if (!isComponentType(contribution.Component))
+        throw new Error(`Chat docked item ${normalizedId} is not a component`);
+      chatDockedItemIds.add(normalizedId);
+      return register(
+        collector.chatDockedItems,
+        { id: normalizedId, Component: contribution.Component },
+        () => chatDockedItemIds.delete(normalizedId),
+      );
+    },
     addTimelineTransformer(contribution: PluginTimelineTransformerContribution) {
       const normalizedId = requireId(contribution.id, "timeline transformer id");
       if (timelineTransformerIds.has(normalizedId)) {
@@ -1113,6 +1128,7 @@ export function runPluginClientBundle(
     attachmentSources: collector.attachmentSources,
     themes: collector.themes,
     chatFooterItems: collector.chatFooterItems,
+    chatDockedItems: collector.chatDockedItems,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,

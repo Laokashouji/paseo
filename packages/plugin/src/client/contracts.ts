@@ -443,6 +443,12 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
   addChatFooterItem(contribution: PluginChatFooterItemContribution): PluginCleanup;
+  /**
+   * Registers a per-agent collapsible surface docked right above the chat composer, outside the
+   * scrolling transcript so it stays reachable while browsing older messages. Return `null` when
+   * empty so no space is reserved.
+   */
+  addChatDockedItem(contribution: PluginChatDockedItemContribution): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
     contribution: PluginTimelineTransformerContribution<ItemType>,
   ): PluginCleanup;
@@ -584,6 +590,17 @@ export interface PluginChatFooterItemProps extends PluginHostProps {
 export interface PluginChatFooterItemContribution {
   id: string;
   Component: ComponentType<PluginChatFooterItemProps>;
+}
+
+/** A per-agent surface docked above the composer, outside the scrolling chat transcript. */
+export interface PluginChatDockedItemProps extends PluginHostProps {
+  agentId: string;
+  openScreen(input: PluginOpenScreenInput): void;
+}
+
+export interface PluginChatDockedItemContribution {
+  id: string;
+  Component: ComponentType<PluginChatDockedItemProps>;
 }
 
 export type PluginTimelineTransformerContribution<
