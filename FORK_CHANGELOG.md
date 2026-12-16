@@ -2,6 +2,11 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.21.510 - 2026-12-16
+
+- **单对话底部常驻决策卡**：前台对话出现待拍板事项时，输入框正上方会默认折叠展示单行决策栏（无待决策项时不占位），展开后可浏览详情与链接、按推荐预选、分批提交选项或填写自定义指令。
+- **原位维护与防陈旧保护**：Agent 随时更新或移除待决策项时，决策卡会实时刷新并自动拦截过期选项提交，避免把旧方案发给已变化的问题。
+
 ## 0.21.509 - 2026-12-16
 
 ### 修复
