@@ -37,7 +37,7 @@ import {
 } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useIsFocused } from "expo-router/react-navigation";
-import { BackHandler, Text, View } from "react-native";
+import { BackHandler, Text, View, type LayoutChangeEvent, type ViewProps } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
@@ -135,6 +135,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import { getDesktopHost } from "@/desktop/host";
 import { buildProviderCommand } from "@/utils/provider-command-templates";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { generateDraftId } from "@/stores/draft-keys";
 import { resolveWorkspaceRouteId } from "@/utils/workspace-identity";
 import { useOpenAgentTabLabels } from "@/subagents/use-open-agent-tab-labels";
@@ -149,6 +150,14 @@ import {
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
+import {
+  SwitchDestinationProvider,
+  useScopedSwitchDestination,
+  useSwitchDestinationReport,
+  useWorkspaceSwitchDestination,
+  type FirstContent,
+  type SwitchDestination,
+} from "@/mobile-panels/switch-cover";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
 import {
@@ -347,6 +356,105 @@ function WorkspaceDocumentTitleEffect({
   return null;
 }
 
+const SWITCH_NON_CHAT_USABLE: FirstContent = { kind: "usable", view: "other" };
+const SWITCH_ERROR_USABLE: FirstContent = { kind: "usable", view: "error" };
+const SWITCH_EMPTY_USABLE: FirstContent = { kind: "usable", view: "empty" };
+const SWITCH_RECOVERY_USABLE: FirstContent = { kind: "usable", view: "recovery" };
+
+function resolveWorkspaceGateSwitchReport(
+  hasGate: boolean,
+  routeStateKind: WorkspaceRouteState["kind"],
+): FirstContent | null {
+  if (!hasGate || routeStateKind === "loading") return null;
+  if (routeStateKind === "unreachable" || routeStateKind === "recoveryInspectionFailed") {
+    return SWITCH_ERROR_USABLE;
+  }
+  return SWITCH_RECOVERY_USABLE;
+}
+
+function resolveWorkspaceContentFallbackSwitchReport(input: {
+  hasGate: boolean;
+  isMissingWorkspaceDirectory: boolean;
+  hasActiveTab: boolean;
+  hasHydratedLayout: boolean;
+  hasHydratedAgents: boolean;
+  hasLoadedTerminals: boolean;
+}): FirstContent | null {
+  if (input.hasGate) return null;
+  if (input.isMissingWorkspaceDirectory) return SWITCH_ERROR_USABLE;
+  if (
+    !input.hasActiveTab &&
+    input.hasHydratedLayout &&
+    input.hasHydratedAgents &&
+    input.hasLoadedTerminals
+  ) {
+    return SWITCH_EMPTY_USABLE;
+  }
+  return null;
+}
+
+function useWorkspaceSwitchContentScopes(input: {
+  workspaceSwitchDestination: SwitchDestination | null;
+  hasGate: boolean;
+  routeStateKind: WorkspaceRouteState["kind"];
+  isMissingWorkspaceDirectory: boolean;
+  activeTabDescriptor: WorkspaceTabDescriptor | null;
+  hasHydratedLayout: boolean;
+  hasHydratedAgents: boolean;
+  hasLoadedTerminals: boolean;
+}) {
+  const contentSwitchDestination = input.hasGate ? null : input.workspaceSwitchDestination;
+  const activeTabSwitchScopeKey = input.activeTabDescriptor
+    ? `${input.activeTabDescriptor.tabId}:${JSON.stringify(input.activeTabDescriptor.target)}`
+    : null;
+  const scopedActiveTabSwitchDestination = useScopedSwitchDestination(
+    contentSwitchDestination,
+    activeTabSwitchScopeKey,
+  );
+  const gateSwitchReport = resolveWorkspaceGateSwitchReport(input.hasGate, input.routeStateKind);
+  useSwitchDestinationReport(input.workspaceSwitchDestination, gateSwitchReport);
+
+  const contentFallbackSwitchReport = resolveWorkspaceContentFallbackSwitchReport({
+    hasGate: input.hasGate,
+    isMissingWorkspaceDirectory: input.isMissingWorkspaceDirectory,
+    hasActiveTab: input.activeTabDescriptor !== null,
+    hasHydratedLayout: input.hasHydratedLayout,
+    hasHydratedAgents: input.hasHydratedAgents,
+    hasLoadedTerminals: input.hasLoadedTerminals,
+  });
+  useSwitchDestinationReport(contentSwitchDestination, contentFallbackSwitchReport);
+  return { contentSwitchDestination, scopedActiveTabSwitchDestination };
+}
+
+function useWorkspaceRootSwitchLayout(input: {
+  destination: SwitchDestination | null;
+  isRouteFocused: boolean;
+}) {
+  const { destination, isRouteFocused } = input;
+  const destinationRef = useRef(destination);
+  destinationRef.current = destination;
+  const hasLaidOutRef = useRef(false);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const layout = event?.nativeEvent?.layout;
+      if (layout && layout.width <= 0 && layout.height <= 0) {
+        return;
+      }
+      hasLaidOutRef.current = true;
+      if (isRouteFocused) {
+        destinationRef.current?.laidOut();
+      }
+    },
+    [isRouteFocused],
+  );
+  useLayoutEffect(() => {
+    if (destination && isRouteFocused && hasLaidOutRef.current) {
+      destination.laidOut();
+    }
+  }, [destination, isRouteFocused]);
+  return handleLayout;
+}
+
 interface MobileMountedTabSlotProps {
   tabDescriptor: WorkspaceTabDescriptor;
   isVisible: boolean;
@@ -358,6 +466,7 @@ interface MobileMountedTabSlotProps {
     paneId: string | null;
     tab: WorkspaceTabDescriptor;
   }) => WorkspacePaneContentModel;
+  switchDestination: SwitchDestination | null;
 }
 
 const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
@@ -368,7 +477,14 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
   paneId,
   onFocusPane,
   buildPaneContentModel,
+  switchDestination,
 }: MobileMountedTabSlotProps) {
+  const isConversationTab =
+    tabDescriptor.target.kind === "agent" || tabDescriptor.target.kind === "draft";
+  useSwitchDestinationReport(
+    isConversationTab ? null : switchDestination,
+    isConversationTab ? null : SWITCH_NON_CHAT_USABLE,
+  );
   const content = useMemo(
     () =>
       buildPaneContentModel({
@@ -386,11 +502,13 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
     <RenderProfile id={`MobileMountedTabSlot:${tabDescriptor.kind}:${tabDescriptor.tabId}`}>
       <RetainedPanel active={isVisible} style={styles.mobileMountedTabSlot}>
         <View style={styles.mobileMountedTabSlot} onStartShouldSetResponderCapture={handleTouch}>
-          <WorkspacePaneContent
-            content={content}
-            isWorkspaceFocused={isWorkspaceFocused}
-            isPaneFocused={isPaneFocused}
-          />
+          <SwitchDestinationProvider value={isConversationTab ? switchDestination : null}>
+            <WorkspacePaneContent
+              content={content}
+              isWorkspaceFocused={isWorkspaceFocused}
+              isPaneFocused={isPaneFocused}
+            />
+          </SwitchDestinationProvider>
         </View>
       </RetainedPanel>
     </RenderProfile>
@@ -452,7 +570,7 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
 interface WorkspaceHeaderTitleBarProps {
   isLoading: boolean;
   title: string;
-  subtitle: string;
+  subtitle: string | null;
   isSubtitleDistinct: boolean;
   currentBranchName: string | null;
   normalizedServerId: string;
@@ -583,6 +701,8 @@ interface RenderWorkspaceContentInput {
     paneId: string | null;
     tab: WorkspaceTabDescriptor;
   }) => WorkspacePaneContentModel;
+  contentSwitchDestination: SwitchDestination | null;
+  activeTabSwitchDestination: SwitchDestination | null;
 }
 
 function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.ReactNode {
@@ -599,6 +719,8 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
     paneFocusSuspended,
     onFocusPane,
     buildMobilePaneContentModel,
+    contentSwitchDestination,
+    activeTabSwitchDestination,
   } = input;
 
   if (isMissingWorkspaceDirectory) {
@@ -613,10 +735,18 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
   // The saved tabs come from local storage. Without them, the tabs wait on the host's agents
   // and terminals.
   if (!activeTabDescriptor && !hasHydratedWorkspaceLayoutStore) {
-    return <WorkspaceLoading waitingFor="cache" />;
+    return (
+      <SwitchDestinationProvider value={contentSwitchDestination}>
+        <WorkspaceLoading waitingFor="cache" />
+      </SwitchDestinationProvider>
+    );
   }
   if (!activeTabDescriptor && (!hasHydratedAgents || !hasLoadedTerminals)) {
-    return <WorkspaceLoading waitingFor="workspace" />;
+    return (
+      <SwitchDestinationProvider value={contentSwitchDestination}>
+        <WorkspaceLoading waitingFor="workspace" />
+      </SwitchDestinationProvider>
+    );
   }
   if (!activeTabDescriptor) {
     return (
@@ -632,16 +762,18 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
     if (!tabDescriptor) {
       return null;
     }
+    const isActiveTab = isRouteFocused && tabId === activeTabDescriptor.tabId;
     return (
       <MobileMountedTabSlot
         key={tabId}
         tabDescriptor={tabDescriptor}
-        isVisible={isRouteFocused && tabId === activeTabDescriptor.tabId}
+        isVisible={isActiveTab}
         isWorkspaceFocused={isRouteFocused}
         isPaneFocused={!paneFocusSuspended && tabId === activeTabDescriptor.tabId}
         paneId={focusedPaneId}
         onFocusPane={onFocusPane}
         buildPaneContentModel={buildMobilePaneContentModel}
+        switchDestination={isActiveTab ? activeTabSwitchDestination : null}
       />
     );
   });
@@ -650,7 +782,7 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
 interface WorkspaceHeaderFields {
   isWorkspaceHeaderLoading: boolean;
   workspaceHeaderTitle: string;
-  workspaceHeaderSubtitle: string;
+  workspaceHeaderSubtitle: string | null;
   isWorkspaceHeaderSubtitleDistinct: boolean;
   isGitCheckout: boolean;
   currentBranchName: string | null;
@@ -685,7 +817,7 @@ function deriveWorkspaceHeaderFields(input: {
     return {
       isWorkspaceHeaderLoading: true,
       workspaceHeaderTitle: "",
-      workspaceHeaderSubtitle: "",
+      workspaceHeaderSubtitle: null,
       isWorkspaceHeaderSubtitleDistinct: false,
       isGitCheckout: false,
       currentBranchName: null,
@@ -856,21 +988,24 @@ function WorkspacePanelSurface({
 function renderWorkspaceScreenGateShell(input: {
   gate: ReactNode;
   workspaceKey: string | null;
+  switchDestination: SwitchDestination | null;
 }): ReactElement | null {
   if (!input.gate) {
     return null;
   }
 
   return (
-    <WorkspaceFocusProvider workspaceKey={input.workspaceKey}>
-      <View style={styles.container}>
-        <View style={styles.threePaneRow}>
-          <View style={styles.centerColumn}>
-            <WorkspaceScreenGateFrame>{input.gate}</WorkspaceScreenGateFrame>
+    <SwitchDestinationProvider value={input.switchDestination}>
+      <WorkspaceFocusProvider workspaceKey={input.workspaceKey}>
+        <View style={styles.container}>
+          <View style={styles.threePaneRow}>
+            <View style={styles.centerColumn}>
+              <WorkspaceScreenGateFrame>{input.gate}</WorkspaceScreenGateFrame>
+            </View>
           </View>
         </View>
-      </View>
-    </WorkspaceFocusProvider>
+      </WorkspaceFocusProvider>
+    </SwitchDestinationProvider>
   );
 }
 
@@ -1685,22 +1820,35 @@ function WorkspaceScreenContent({
       ),
     [normalizedWorkspaceId, uiTabs],
   );
+  const workspaceSwitchDestination = useWorkspaceSwitchDestination(
+    normalizedServerId,
+    normalizedWorkspaceId,
+    isRouteFocused,
+  );
+  const switchDestinationRef = useRef(workspaceSwitchDestination);
+  switchDestinationRef.current = workspaceSwitchDestination;
+  const relinquishWorkspaceSwitch = useCallback(() => {
+    switchDestinationRef.current?.relinquish();
+  }, []);
+
   const navigateToTabId = useCallback(
     function navigateToTabId(tabId: string) {
       if (!tabId || !persistenceKey) {
         return;
       }
+      relinquishWorkspaceSwitch();
       revealWorkspaceTab(persistenceKey, tabId);
     },
-    [persistenceKey],
+    [persistenceKey, relinquishWorkspaceSwitch],
   );
   const selectTabInPane = useCallback(
     (paneId: string, tabId: string) => {
       if (persistenceKey) {
+        relinquishWorkspaceSwitch();
         selectWorkspaceTabInPane(persistenceKey, paneId, tabId);
       }
     },
-    [persistenceKey, selectWorkspaceTabInPane],
+    [persistenceKey, relinquishWorkspaceSwitch, selectWorkspaceTabInPane],
   );
   // A "Show all" import can land in another workspace entirely; that
   // agent has no tab here, so it opens its own workspace instead.
@@ -1856,12 +2004,14 @@ function WorkspaceScreenContent({
   const activeTabKey = useMemo(() => activeTabId ?? "", [activeTabId]);
   const handleCreateDraftTab = useCallback(
     (input?: { paneId?: string }) => {
+      relinquishWorkspaceSwitch();
       openWorkspaceDraftTab({ paneId: input?.paneId });
     },
-    [openWorkspaceDraftTab],
+    [openWorkspaceDraftTab, relinquishWorkspaceSwitch],
   );
 
   const handleCreateTerminal = useStableEvent((input?: { paneId?: string }) => {
+    relinquishWorkspaceSwitch();
     createTerminal({
       destination: input?.paneId ? { kind: "open", paneId: input.paneId } : { kind: "open" },
     });
@@ -1869,9 +2019,10 @@ function WorkspaceScreenContent({
 
   const handleCreateTerminalWithProfile = useCallback(
     (profile: TerminalProfile, paneId?: string) => {
+      relinquishWorkspaceSwitch();
       createTerminal({ profile, destination: { kind: "open", paneId } });
     },
-    [createTerminal],
+    [createTerminal, relinquishWorkspaceSwitch],
   );
 
   const handleCreateBrowserTab = useCallback(
@@ -1879,6 +2030,7 @@ function WorkspaceScreenContent({
       if (!persistenceKey || !getIsElectron()) {
         return;
       }
+      relinquishWorkspaceSwitch();
       const { browserId } = createWorkspaceBrowser();
       openWorkspaceTabFocused(
         persistenceKey,
@@ -1886,7 +2038,7 @@ function WorkspaceScreenContent({
         paneLocalPlacement(input?.paneId),
       );
     },
-    [openWorkspaceTabFocused, persistenceKey],
+    [openWorkspaceTabFocused, persistenceKey, relinquishWorkspaceSwitch],
   );
 
   const handleCreateNewTab = useCallback(
@@ -1894,9 +2046,10 @@ function WorkspaceScreenContent({
       if (!persistenceKey) {
         return;
       }
+      relinquishWorkspaceSwitch();
       createWorkspaceTab(persistenceKey, { kind: "new_tab" }, paneLocalPlacement(input?.paneId));
     },
-    [createWorkspaceTab, persistenceKey],
+    [createWorkspaceTab, persistenceKey, relinquishWorkspaceSwitch],
   );
 
   const launchWorkspaceTab = useCallback(
@@ -1997,11 +2150,12 @@ function WorkspaceScreenContent({
 
   const handleCloseTabById = useCallback(
     async (tabId: string) => {
+      relinquishWorkspaceSwitch();
       if (persistenceKey && (await closeWorkspaceTab(persistenceKey, tabId))) {
         clearCloseHover([tabId]);
       }
     },
-    [clearCloseHover, persistenceKey],
+    [clearCloseHover, persistenceKey, relinquishWorkspaceSwitch],
   );
 
   const handleCopyAgentId = useCallback(
@@ -2036,6 +2190,8 @@ function WorkspaceScreenContent({
     workspaceRoot: workspaceDirectory ?? "",
   });
 
+  const { config: daemonConfig } = useDaemonConfig(normalizedServerId);
+
   const handleCopyResumeCommand = useCallback(
     async (agentId: string) => {
       if (!agentId) return;
@@ -2053,6 +2209,7 @@ function WorkspaceScreenContent({
           provider: agent.provider,
           id: "resume",
           sessionId: providerSessionId,
+          providers: daemonConfig?.providers,
         }) ?? null;
       if (!command) {
         toast.error(t("workspace.tabs.toasts.resumeCommandUnavailable"));
@@ -2065,7 +2222,7 @@ function WorkspaceScreenContent({
         toast.error(t("workspace.tabs.toasts.copyFailed"));
       }
     },
-    [normalizedServerId, toast, t],
+    [daemonConfig, normalizedServerId, toast, t],
   );
 
   const handleReloadAgent = useCallback(
@@ -2836,6 +2993,36 @@ function WorkspaceScreenContent({
     }
     focusWorkspacePane(persistenceKey, paneId);
   });
+  const workspaceScreenGate = renderWorkspaceRouteGate({
+    serverId: normalizedServerId,
+    state: displayedWorkspaceRouteState,
+    isRouteFocused,
+    actions: {
+      onRetryHost: handleRetryHost,
+      onManageHost: handleManageHost,
+      onDismissMissingWorkspace: handleDismissMissingWorkspace,
+      onUnarchiveWorkspace: workspaceRecovery.unarchive,
+      onRetryRecoveryInspection: workspaceRecovery.retryInspection,
+    },
+  });
+  const gatedWorkspaceScreen = renderWorkspaceScreenGateShell({
+    gate: workspaceScreenGate,
+    workspaceKey: persistenceKey,
+    switchDestination: workspaceSwitchDestination,
+  });
+
+  const { contentSwitchDestination, scopedActiveTabSwitchDestination } =
+    useWorkspaceSwitchContentScopes({
+      workspaceSwitchDestination,
+      hasGate: gatedWorkspaceScreen !== null,
+      routeStateKind: displayedWorkspaceRouteState.kind,
+      isMissingWorkspaceDirectory,
+      activeTabDescriptor,
+      hasHydratedLayout: hasHydratedWorkspaceLayoutStore,
+      hasHydratedAgents,
+      hasLoadedTerminals: terminalsQuery.isSuccess,
+    });
+
   const content = renderWorkspaceContent({
     isMissingWorkspaceDirectory,
     activeTabDescriptor,
@@ -2849,6 +3036,8 @@ function WorkspaceScreenContent({
     paneFocusSuspended: effectivePaneFocusSuspended,
     onFocusPane: handleFocusPane,
     buildMobilePaneContentModel,
+    contentSwitchDestination,
+    activeTabSwitchDestination: scopedActiveTabSwitchDestination,
   });
 
   const buildDesktopPaneContentModel = useCallback(
@@ -2931,23 +3120,6 @@ function WorkspaceScreenContent({
   );
 
   const containerStyle = useMemo(() => [styles.container, styles.containerWorkspaceBackground], []);
-
-  const workspaceScreenGate = renderWorkspaceRouteGate({
-    serverId: normalizedServerId,
-    state: displayedWorkspaceRouteState,
-    isRouteFocused,
-    actions: {
-      onRetryHost: handleRetryHost,
-      onManageHost: handleManageHost,
-      onDismissMissingWorkspace: handleDismissMissingWorkspace,
-      onUnarchiveWorkspace: workspaceRecovery.unarchive,
-      onRetryRecoveryInspection: workspaceRecovery.retryInspection,
-    },
-  });
-  const gatedWorkspaceScreen = renderWorkspaceScreenGateShell({
-    gate: workspaceScreenGate,
-    workspaceKey: persistenceKey,
-  });
 
   const explorerControls = useWorkspaceExplorerControls({
     hasWorkspace: !!workspaceDirectory,
@@ -3554,6 +3726,10 @@ function WorkspaceScreenContent({
     },
   );
 
+  const handleWorkspaceLayout = useWorkspaceRootSwitchLayout({
+    destination: workspaceSwitchDestination,
+    isRouteFocused,
+  });
   const renderedWorkspaceScreen = (
     <RenderProfile id="WorkspaceScreenContent">
       <View style={containerStyle}>
@@ -3614,6 +3790,7 @@ function WorkspaceScreenContent({
       overlay={gatedWorkspaceScreen}
       workspaceKey={persistenceKey}
       sheetPaneHost={sheetPaneHost}
+      onLayout={handleWorkspaceLayout}
     >
       <WorkspaceMarkdownLinks
         workspace={workspaceDescriptor}
@@ -3638,6 +3815,7 @@ function PostUnarchiveOverlayShell({
   overlay,
   workspaceKey,
   sheetPaneHost,
+  onLayout,
   children,
 }: {
   isHoldingHandoff: boolean;
@@ -3645,11 +3823,12 @@ function PostUnarchiveOverlayShell({
   overlay: ReactNode;
   workspaceKey: string | null;
   sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
+  onLayout?: ViewProps["onLayout"];
   children: ReactNode;
 }) {
   const showContent = !overlay || isHoldingHandoff;
   return (
-    <View style={styles.postUnarchiveOverlayHost}>
+    <View style={styles.postUnarchiveOverlayHost} onLayout={onLayout}>
       {showContent ? (
         <View
           style={

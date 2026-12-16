@@ -301,7 +301,7 @@ export function parseDesktopSettings(raw: unknown): DesktopSettings {
   const display = isRecord(record.display) ? record.display : {};
 
   return {
-    releaseChannel: record.releaseChannel === "beta" ? "beta" : "stable",
+    releaseChannel: record.releaseChannel === "nightly" ? "nightly" : "stable",
     updates: {
       mode: parseUpdateMode(updates.mode),
     },

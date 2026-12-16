@@ -87,6 +87,29 @@ describe("prepare-ios-config.mjs", () => {
     );
   });
 
+  it("passes the Expo context through a dynamic config and keeps upstream plugins", () => {
+    const appDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-dynamic-config-"));
+    try {
+      const file = path.join(appDir, "app.config.js");
+      fs.writeFileSync(
+        file,
+        'module.exports = ({config}) => ({...config, plugins: ["expo-router"]});',
+      );
+      applyIosConfigOverlay({
+        appDir,
+        bundleId: "com.laokashouji.paseo",
+        apsEnvironment: "production",
+      });
+      const config = require(file)({ config: { slug: "upstream-slug", version: "0.21.5" } });
+      assert.equal(config.slug, "upstream-slug");
+      assert.equal(config.version, "0.21.5");
+      assert.deepEqual(config.plugins, ["expo-router"]);
+      assert.equal(config.ios.bundleIdentifier, "com.laokashouji.paseo");
+    } finally {
+      fs.rmSync(appDir, { recursive: true, force: true });
+    }
+  });
+
   it("wraps and cleanly restores an upstream export-default app.config.js file", () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-ios-config-test-"));
     try {

@@ -2,6 +2,7 @@ import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-loca
 import { composerStatusLineLocales } from "./composer-statusline-locales";
 import { desktopZoomLocales } from "./desktop-zoom-locales";
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
 
@@ -215,6 +216,8 @@ export const ru: TranslationResources = {
       changeRequestUpdate_mr: "Обновление MR",
       switchesTo: "Переключится на {{provider}}",
       attachmentCount_one: "Вложений: {{count}}",
+      attachmentCount_few: "Вложений: {{count}}",
+      attachmentCount_many: "Вложений: {{count}}",
       attachmentCount_other: "Вложений: {{count}}",
       alreadySending: "Сообщение уже отправляется",
       loadFailed: "Не удалось загрузить очередь",
@@ -240,6 +243,11 @@ export const ru: TranslationResources = {
       removeBrowserElement: "Удалить вложение с элементом браузера",
       openReview: "Открыть вложение проверки",
       removeReview: "Удалить вложение проверки",
+      kindImage_one: "Изображений: {{count}}",
+      kindImage_few: "Изображений: {{count}}",
+      kindImage_many: "Изображений: {{count}}",
+      kindImage_other: "Изображений: {{count}}",
+      untitledImage: "Изображение",
     },
     errors: {
       removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",
@@ -1442,6 +1450,10 @@ export const ru: TranslationResources = {
     pinned: {
       title: "Закреплённые",
     },
+    noProject: {
+      title: "Без проекта",
+      createWorkspace: "Создать новое рабочее пространство без проекта",
+    },
     plugins: {
       title: "Плагины",
     },
@@ -1615,6 +1627,7 @@ export const ru: TranslationResources = {
       branch: "Ветка",
       baseNotApplicable: "Неприменимо",
       host: "Хост",
+      noProject: "Без проекта",
     },
     titlePlaceholder: "Заголовок (необязательно)",
     errors: {
@@ -1626,6 +1639,7 @@ export const ru: TranslationResources = {
         "Ветка {{branch}} уже открыта в папке проекта. Выберите «Папка проекта», чтобы работать в ней, или создайте от неё новую ветку.",
       branchInWorktree:
         "Ветка {{branch}} уже открыта в {{path}}. Выберите этот worktree в «Существующий worktree» или создайте от неё новую ветку.",
+      noProjectUnsupported: "Обновите хост, чтобы начать рабочее пространство без проекта.",
     },
     tooltips: {
       project: "Выберите проект",
@@ -3219,10 +3233,17 @@ export const ru: TranslationResources = {
       versionDiffers: "Версия отличается от версии на этом устройстве",
       releaseChannel: {
         label: "Канал выпуска",
-        description:
-          "Переключитесь на бета-канал, чтобы раньше получать обновления и помогать развивать Paseo.",
+        description: "Сборки Nightly выходят в дни, когда меняется main",
+        nightlyDescription: "Собирается из main в дни, когда он меняется. Что-то может сломаться.",
+        leavingNightly: "Эта сборка Nightly останется, пока стабильный канал её не догонит",
         stable: "Стабильный",
-        beta: "Бета",
+        nightly: "Nightly",
+        reportIssue: "Сообщить о проблеме",
+        viewChanges: "Посмотреть изменения",
+        confirmTitle: "Переключиться на Nightly?",
+        confirmMessage:
+          "Новая сборка Nightly собирается из main в дни, когда он меняется. Что-то может сломаться. Выберите стабильный канал, если вы используете Paseo в повседневной работе.",
+        confirmLabel: "Использовать Nightly",
       },
       autoUpdate: {
         label: "Автообновления",
@@ -4033,4 +4054,5 @@ export const ru: TranslationResources = {
       cancel: "отмена",
     },
   },
+  mcpServer: mcpServer.ru,
 };

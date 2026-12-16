@@ -226,7 +226,9 @@ function applyForkIosOverrides(rawConfig) {
   return { ...root, expo: nextExpo };
 }
 
-module.exports = applyForkIosOverrides(upstreamConfig);
+module.exports = typeof upstreamConfig === "function"
+  ? (context) => applyForkIosOverrides(upstreamConfig(context)).expo
+  : applyForkIosOverrides(upstreamConfig);
 `;
 }
 

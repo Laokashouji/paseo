@@ -212,7 +212,7 @@ export const HubSnapshotSchema = z.object({
   revision: z.number().int().nonnegative(),
   rootWorkspaceId: z.string(),
   currentWorkspaceId: z.string(),
-  projectId: z.string(),
+  projectId: z.string().nullable(),
   title: z.string(),
   prefix: z.string(),
   goal: z.string(),

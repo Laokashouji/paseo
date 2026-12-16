@@ -464,6 +464,7 @@ jobs:
           build_args+=("-c.publish.provider=github")
           build_args+=("-c.publish.owner=$repo_owner")
           build_args+=("-c.publish.repo=$repo_name")
+          build_args+=("-c.extraMetadata.paseoUpdateRepository.owner=$repo_owner" "-c.extraMetadata.paseoUpdateRepository.repo=$repo_name")
           build_args+=("-c.publish.releaseType=$RELEASE_TYPE")
           build_args+=("-c.publish.channel=$RELEASE_CHANNEL")
 

@@ -1417,7 +1417,7 @@ export class WorkspaceHubService {
     }
 
     const isGit = rootWs.readiness !== "non_git";
-    const isolate = input.isolateWorktree !== undefined ? input.isolateWorktree && isGit : isGit;
+    const isolate = isGit && input.isolateWorktree !== false;
     let targetWorkspaceId = rootWs.id;
     let branchName: string | null = task.branch || rootWs.branch;
 
@@ -1430,7 +1430,7 @@ export class WorkspaceHubService {
         source: {
           kind: "worktree",
           cwd: rootWs.cwd,
-          projectId: snap.projectId,
+          ...(snap.projectId ? { projectId: snap.projectId } : {}),
           action: "branch-off",
           ...(snap.integrationBranch ? { baseBranch: snap.integrationBranch } : {}),
           branchName,
@@ -1556,7 +1556,7 @@ export class WorkspaceHubService {
   ): Promise<LinkableWorkspace[]> {
     const { entries: allWorkspaces } = await paseo.workspaces.list();
     const rootWs = allWorkspaces.find((w) => w.id === rootWorkspaceId);
-    if (!rootWs) return [];
+    if (!rootWs?.projectId) return [];
 
     const stored = (await readStoredHub(rootWs.id)) ?? createEmptyStoredHub(rootWs.id);
     const memberIds = new Set(

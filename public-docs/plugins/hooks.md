@@ -85,7 +85,7 @@ interface PluginHookAgent {
 
 interface PluginHookWorkspace {
   id: string;
-  projectId: string;
+  projectId: string | null;
   cwd: string;
   name: string | null;
   archivedAt: string | null;

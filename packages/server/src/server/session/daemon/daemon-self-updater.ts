@@ -1,3 +1,5 @@
+import { isNightlyVersion } from "@getpaseo/protocol/release-track";
+import { npmGlobalPaseoCli, type NpmGlobalPaseoCli } from "./npm-global-cli.js";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import semver from "semver";
@@ -11,7 +13,12 @@ import {
   resolvePlatformTargetKey,
   type ForkReleaseUpdater,
 } from "./fork-release-updater.js";
-import { daemonInstallOriginRuntime, type DaemonInstallOriginRuntime } from "./install-origin.js";
+import {
+  resolveNpmGlobalPrefix,
+  validateDaemonInstallOrigin,
+  daemonInstallOriginRuntime,
+  type DaemonInstallOriginRuntime,
+} from "./install-origin.js";
 
 export type DaemonSelfUpdatePhase = "starting" | "downloading" | "installing" | "complete";
 
@@ -34,7 +41,8 @@ export interface DaemonSelfUpdateLogger {
 }
 
 export interface DaemonSelfUpdateRuntime {
-  forkRelease: ForkReleaseUpdater;
+  forkRelease?: ForkReleaseUpdater;
+  npm?: NpmGlobalPaseoCli;
   installOrigin: DaemonInstallOriginRuntime;
   platform?: NodeJS.Platform;
   arch?: string;
@@ -50,6 +58,7 @@ export class DaemonSelfUpdateInProgressError extends Error {
 
 const defaultRuntime: DaemonSelfUpdateRuntime = {
   forkRelease: forkReleaseUpdater,
+  npm: npmGlobalPaseoCli,
   installOrigin: daemonInstallOriginRuntime,
 };
 
@@ -63,6 +72,19 @@ export class DaemonSelfUpdater {
   private inProgress = false;
 
   constructor(private readonly runtime: DaemonSelfUpdateRuntime = defaultRuntime) {}
+
+  private async updateUnmanagedInstall(
+    input: DaemonSelfUpdateInput,
+    serverPackageRoot: string | null,
+  ): Promise<DaemonSelfUpdateResult> {
+    if (
+      this.runtime.npm &&
+      (!this.runtime.forkRelease || resolveNpmGlobalPrefix(serverPackageRoot))
+    ) {
+      return updateNpmInstall(input, this.runtime.npm, this.runtime.installOrigin);
+    }
+    return { success: false, error: NOT_MANAGED_FORK_RUNTIME_ERROR, newVersion: null };
+  }
 
   async update(input: DaemonSelfUpdateInput): Promise<DaemonSelfUpdateResult> {
     if (input.desktopManaged) {
@@ -79,19 +101,17 @@ export class DaemonSelfUpdater {
       input.onProgress("starting");
       const env = this.runtime.env ?? process.env;
       const serverPackageRoot = this.runtime.installOrigin.resolveCurrentServerPackageRoot();
-      const managedRuntime = await this.runtime.forkRelease.inspectManagedRuntime(
-        serverPackageRoot,
-        env,
-      );
-      if (!managedRuntime) {
-        return { success: false, error: NOT_MANAGED_FORK_RUNTIME_ERROR, newVersion: null };
+      const forkRelease = this.runtime.forkRelease;
+      const managedRuntime = await forkRelease?.inspectManagedRuntime(serverPackageRoot, env);
+      if (!managedRuntime || !forkRelease) {
+        return await this.updateUnmanagedInstall(input, serverPackageRoot);
       }
 
       const repo =
         env[FORK_UPDATE_REPO_ENV]?.trim() ||
         managedRuntime.metadata.repo ||
         DEFAULT_FORK_GITHUB_REPO;
-      const manifest = await this.runtime.forkRelease.fetchManifest({
+      const manifest = await forkRelease.fetchManifest({
         repo,
         overrideUrl: env[FORK_UPDATE_MANIFEST_URL_ENV],
       });
@@ -131,7 +151,7 @@ export class DaemonSelfUpdater {
         ".tmp",
         `${target.asset}.${process.pid}.${Date.now()}`,
       );
-      await this.runtime.forkRelease.downloadTarball({
+      await forkRelease.downloadTarball({
         url: target.url,
         expectedSha256: target.sha256,
         expectedSize: target.size,
@@ -139,7 +159,7 @@ export class DaemonSelfUpdater {
       });
 
       input.onProgress("installing");
-      const installed = await this.runtime.forkRelease.installTarball({
+      const installed = await forkRelease.installTarball({
         tarballPath,
         runtime: managedRuntime,
         expectedVersion: manifest.version,
@@ -159,6 +179,50 @@ export class DaemonSelfUpdater {
       this.inProgress = false;
     }
   }
+}
+
+async function updateNpmInstall(
+  input: DaemonSelfUpdateInput,
+  npm: NpmGlobalPaseoCli,
+  installOrigin: DaemonInstallOriginRuntime,
+): Promise<DaemonSelfUpdateResult> {
+  const npmOptions = {
+    prefix: resolveNpmGlobalPrefix(installOrigin.resolveCurrentServerPackageRoot()),
+  };
+  const install = await npm.inspect(npmOptions);
+  const unsupportedReason = validateDaemonInstallOrigin(
+    install,
+    input.daemonVersion,
+    installOrigin,
+  );
+  if (unsupportedReason) {
+    return { success: false, error: unsupportedReason, newVersion: null };
+  }
+
+  input.onProgress("downloading");
+  input.onProgress("installing");
+
+  const result = await npm.install(
+    isNightlyVersion(install.version) ? "nightly" : "latest",
+    npmOptions,
+  );
+  if (result.exitCode !== 0) {
+    const error =
+      result.stderr.trim() || result.stdout.trim() || `npm exited with code ${result.exitCode}`;
+    input.logger.error(
+      { exitCode: result.exitCode, stderr: result.stderr },
+      "Daemon self-update failed",
+    );
+    return { success: false, error, newVersion: null };
+  }
+
+  const updatedInstall = await npm.inspect(npmOptions).catch((error: unknown) => {
+    input.logger.warn({ err: error }, "Unable to read updated npm package version");
+    return null;
+  });
+
+  input.onProgress("complete");
+  return { success: true, error: null, newVersion: updatedInstall?.version ?? null };
 }
 
 export const daemonSelfUpdater = new DaemonSelfUpdater();

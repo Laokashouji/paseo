@@ -2,6 +2,7 @@ import { chatQuotesLocales, quoteMessageActionLocales } from "./chat-quotes-loca
 import { composerStatusLineLocales } from "./composer-statusline-locales";
 import { desktopZoomLocales } from "./desktop-zoom-locales";
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 import { interactiveCardsI18n } from "./interactive-cards";
 
@@ -214,6 +215,10 @@ export const ar: TranslationResources = {
       changeRequestUpdate_mr: "تحديث MR",
       switchesTo: "ينتقل إلى {{provider}}",
       attachmentCount_one: "المرفقات: {{count}}",
+      attachmentCount_zero: "المرفقات: {{count}}",
+      attachmentCount_two: "المرفقات: {{count}}",
+      attachmentCount_few: "المرفقات: {{count}}",
+      attachmentCount_many: "المرفقات: {{count}}",
       attachmentCount_other: "المرفقات: {{count}}",
       alreadySending: "الرسالة قيد الإرسال بالفعل",
       loadFailed: "تعذر تحميل قائمة الانتظار",
@@ -239,6 +244,13 @@ export const ar: TranslationResources = {
       removeBrowserElement: "إزالة مرفق عنصر المتصفح",
       openReview: "فتح مرفق المراجعة",
       removeReview: "إزالة مرفق المراجعة",
+      kindImage_one: "الصور: {{count}}",
+      kindImage_zero: "الصور: {{count}}",
+      kindImage_two: "الصور: {{count}}",
+      kindImage_few: "الصور: {{count}}",
+      kindImage_many: "الصور: {{count}}",
+      kindImage_other: "الصور: {{count}}",
+      untitledImage: "صورة",
     },
     errors: {
       removePluginCommandAttachments: "أزل المرفقات لتشغيل الأمر /{{command}}.",
@@ -1427,6 +1439,10 @@ export const ar: TranslationResources = {
     pinned: {
       title: "المثبتة",
     },
+    noProject: {
+      title: "بلا مشروع",
+      createWorkspace: "إنشاء مساحة عمل جديدة بلا مشروع",
+    },
     plugins: {
       title: "الإضافات",
     },
@@ -1606,6 +1622,7 @@ export const ar: TranslationResources = {
       branch: "الفرع",
       baseNotApplicable: "غير قابل للتطبيق",
       host: "المضيف",
+      noProject: "بلا مشروع",
     },
     titlePlaceholder: "العنوان (اختياري)",
     errors: {
@@ -1617,6 +1634,7 @@ export const ar: TranslationResources = {
         "الفرع {{branch}} مفعّل في مجلد المشروع. اختر مجلد المشروع للعمل عليه، أو أنشئ فرعًا جديدًا منه.",
       branchInWorktree:
         "الفرع {{branch}} مفعّل في {{path}}. اختر شجرة العمل هذه من شجرة عمل موجودة، أو أنشئ فرعًا جديدًا منه.",
+      noProjectUnsupported: "حدّث المضيف لبدء مساحة عمل بلا مشروع.",
     },
     tooltips: {
       project: "Choose the project",
@@ -3204,9 +3222,17 @@ export const ar: TranslationResources = {
       versionDiffers: "الإصدار يختلف عن هذا الجهاز",
       releaseChannel: {
         label: "الافراج عن القناة",
-        description: "قم بالتبديل إلى Beta للحصول على التحديثات عاجلاً والمساعدة في تشكيلها",
+        description: "تتوفر إصدارات Nightly في الأيام التي يتغير فيها main",
+        nightlyDescription: "يُبنى من main في الأيام التي يتغير فيها. قد تتعطل بعض الأشياء.",
+        leavingNightly: "يبقى إصدار Nightly هذا مثبتًا حتى يلحق به Stable",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "الإبلاغ عن مشكلة",
+        viewChanges: "عرض التغييرات",
+        confirmTitle: "التبديل إلى Nightly؟",
+        confirmMessage:
+          "يُبنى إصدار Nightly جديد من main في الأيام التي يتغير فيها. قد تتعطل بعض الأشياء. اختر Stable إذا كنت تعتمد على Paseo في عملك اليومي.",
+        confirmLabel: "استخدام Nightly",
       },
       autoUpdate: {
         label: "التحديثات التلقائية",
@@ -4001,4 +4027,5 @@ export const ar: TranslationResources = {
       cancel: "إلغاء",
     },
   },
+  mcpServer: mcpServer.ar,
 };
