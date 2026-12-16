@@ -12,11 +12,13 @@ import {
   forkTaskToNewAgentRpc,
   getHubBadgeRpc,
   getHubSnapshotRpc,
+  getSummaryModelOptionsRpc,
   integrateBranchRpc,
   linkAgentRpc,
   listLinkableAgentsRpc,
   listLinkableWorkspacesRpc,
   openOrCreateCoordinatorRpc,
+  refreshSummaryRpc,
   removeConstraintRpc,
   setCoordinatorRpc,
   setHubEnabledRpc,
@@ -78,6 +80,12 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(unlinkAgentRpc, ({ rootWorkspaceId, agentId }, { paseo }) =>
     service.unlinkAgent(paseo, rootWorkspaceId, agentId),
+  );
+  server.handle(refreshSummaryRpc, ({ workspaceId }, { paseo }) =>
+    service.refreshSummary(paseo, workspaceId),
+  );
+  server.handle(getSummaryModelOptionsRpc, (_input, { paseo }) =>
+    service.getSummaryModelOptions(paseo),
   );
   server.handle(commitWorkspaceRpc, (input, { paseo }) => service.commitWorkspace(paseo, input));
   server.handle(integrateBranchRpc, (input, { paseo }) => service.integrateBranch(paseo, input));
@@ -189,7 +197,12 @@ export default function contribute(server: PluginServerContext) {
   );
   cleanups.push(
     server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
-      await notifyForAgent(agent, paseo);
+      if (agent.background) return;
+      try {
+        await service.handleAgentArchiveAfter(paseo, agent);
+      } catch {
+        // 忽略归档尾处理瞬时异常
+      }
     }),
   );
   cleanups.push(
@@ -206,6 +219,7 @@ export default function contribute(server: PluginServerContext) {
   );
 
   return () => {
+    service.dispose();
     for (const stop of cleanups) stop();
   };
 }

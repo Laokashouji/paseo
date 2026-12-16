@@ -86,6 +86,7 @@ export const StoredTaskSchema = z.object({
   code: z.string(),
   parentTaskId: z.string().nullable().default(null),
   title: z.string(),
+  titleLocked: z.boolean().default(false),
   description: z.string().default(""),
   status: TaskStatusSchema.default("todo"),
   blockedBy: z.array(z.string()).default([]),
@@ -108,6 +109,8 @@ export const StoredHubStateSchema = z.object({
   title: z.string().optional(),
   prefix: z.string().default("T"),
   goal: z.string().default(""),
+  summaryUpdatedAt: z.string().nullable().default(null),
+  summarySourceRevision: z.number().int().nonnegative().default(0),
   integrationBranch: z.string().nullable().default(null),
   pinnedConstraints: z.array(PinnedConstraintSchema).default([]),
   coordinatorAgentId: z.string().nullable().default(null),
@@ -117,6 +120,7 @@ export const StoredHubStateSchema = z.object({
   attachedWorkspaceIds: z.array(z.string()).default([]),
   detachedWorkspaceIds: z.array(z.string()).default([]),
   linkedAgentIds: z.array(z.string()).default([]),
+  dismissedAgentIds: z.array(z.string()).default([]),
   lastInjectedRevisionByAgent: z.record(z.string(), z.number().int().nonnegative()).default({}),
   updatedAt: z.string(),
 });
@@ -224,6 +228,8 @@ export const HubSnapshotSchema = z.object({
   title: z.string(),
   prefix: z.string(),
   goal: z.string(),
+  summaryUpdatedAt: z.string().nullable().default(null),
+  summaryGenerating: z.boolean().default(false),
   integrationBranch: z.string().nullable(),
   pinnedConstraints: z.array(PinnedConstraintSchema),
   coordinatorAgentId: z.string().nullable(),
@@ -264,3 +270,9 @@ export const LinkableAgentSchema = z.object({
   updatedAt: z.string(),
 });
 export type LinkableAgent = z.infer<typeof LinkableAgentSchema>;
+
+export const SummaryModelOptionSchema = z.object({
+  value: z.string(),
+  label: z.string(),
+});
+export type SummaryModelOption = z.infer<typeof SummaryModelOptionSchema>;

@@ -129,7 +129,7 @@ export function buildWorkspacePromptReminder(input: {
     `[Workspace 任务板同步 · ${headerTag} · rev ${state.revision}]`,
   ];
 
-  if (goal) lines.push(`目标：${truncate(goal, 110)}`);
+  if (goal) lines.push(`概览：${truncate(goal, 220)}`);
   if (state.integrationBranch) lines.push(`汇合分支：${state.integrationBranch}`);
   if (isCoordinator) {
     lines.push(COORDINATOR_SYSTEM_INSTRUCTIONS);

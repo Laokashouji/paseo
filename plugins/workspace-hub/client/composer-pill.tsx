@@ -119,6 +119,11 @@ function createThemedStyles(theme: PluginTheme, codeMinWidth: number) {
       fontSize: 12,
       color: muted,
     },
+    overviewText: {
+      fontSize: 12,
+      lineHeight: 17,
+      color: muted,
+    },
     headerIconBtn: {
       width: 26,
       height: 26,
@@ -756,6 +761,17 @@ function PopoverListView({
           </Pressable>
         </View>
       </View>
+
+      {snapshot.goal ? (
+        <Pressable accessibilityRole="button" onPress={onOpenSettings}>
+          <Text numberOfLines={4} style={themed.overviewText}>
+            {snapshot.goal}
+          </Text>
+        </Pressable>
+      ) : null}
+      {!snapshot.goal && snapshot.summaryGenerating ? (
+        <Text style={themed.overviewText}>正在自动生成工作区概览…</Text>
+      ) : null}
 
       <CurrentAgentStrip
         currentWorkingTask={currentWorkingTask}

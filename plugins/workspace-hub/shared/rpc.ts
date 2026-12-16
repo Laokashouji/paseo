@@ -5,6 +5,7 @@ import {
   HubSummaryBadgeSchema,
   LinkableAgentSchema,
   LinkableWorkspaceSchema,
+  SummaryModelOptionSchema,
   TaskStatusSchema,
 } from "./schema.js";
 
@@ -270,6 +271,23 @@ export const unlinkAgentRpc = defineRpc({
     agentId: z.string().min(1),
   }),
   output: HubSnapshotSchema,
+});
+
+export const refreshSummaryRpc = defineRpc({
+  name: "hub.refresh_summary",
+  input: z.object({
+    workspaceId: z.string().min(1),
+  }),
+  output: HubSnapshotSchema,
+});
+
+export const getSummaryModelOptionsRpc = defineRpc({
+  name: "hub.get_summary_model_options",
+  input: z.object({}),
+  output: z.object({
+    metadataModelLabel: z.string(),
+    options: z.array(SummaryModelOptionSchema),
+  }),
 });
 
 export const commitWorkspaceRpc = defineRpc({

@@ -13,6 +13,7 @@ import {
   advanceTaskRpc,
   createTaskRpc,
   openOrCreateCoordinatorRpc,
+  refreshSummaryRpc,
   removeConstraintRpc,
   setHubEnabledRpc,
 } from "../shared/rpc.js";
@@ -452,11 +453,11 @@ function DisabledHubView({
           ) : (
             <View style={styles.disabledFieldsCol}>
               <View style={styles.fieldCol}>
-                <Text style={themed.fieldLabel}>主线目标（可选）</Text>
+                <Text style={themed.fieldLabel}>工作区概览（可选，留空自动生成）</Text>
                 <TextInput
                   value={goal}
                   onChangeText={setGoal}
-                  placeholder="例如：完成端到端回归与双端差异对齐"
+                  placeholder="留空将在识别到任务后自动生成简洁概览"
                   placeholderTextColor={theme.colors.foregroundMuted}
                   style={themed.input}
                 />
@@ -591,18 +592,23 @@ function ExplorerHeader({
   snapshot,
   theme,
   themed,
+  refreshingSummary,
   onOpenNewTask,
   onOpenSettings,
   onToggleConstraint,
+  onRefreshSummary,
 }: {
   snapshot: HubSnapshot;
   theme: PluginTheme;
   themed: PanelThemed;
+  refreshingSummary: boolean;
   onOpenNewTask: () => void;
   onOpenSettings: () => void;
   onToggleConstraint: () => void;
+  onRefreshSummary: () => void;
 }): ReactElement {
   const muted = theme.colors.foregroundMuted;
+  const isGenerating = refreshingSummary || snapshot.summaryGenerating;
   return (
     <View style={styles.headerBlock}>
       <View style={styles.headerTopRow}>
@@ -610,6 +616,16 @@ function ExplorerHeader({
           {snapshot.title}
         </Text>
         <View style={styles.headerActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="刷新工作区概览"
+            disabled={isGenerating}
+            onPress={onRefreshSummary}
+            hitSlop={4}
+            style={themed.ghostIconBtn}
+          >
+            <Icon name="RefreshCw" size={13} color={muted} />
+          </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="新建任务"
@@ -644,10 +660,13 @@ function ExplorerHeader({
 
       {snapshot.goal ? (
         <Pressable accessibilityRole="button" onPress={onOpenSettings}>
-          <Text numberOfLines={2} style={themed.goalText}>
+          <Text numberOfLines={5} style={themed.goalText}>
             {snapshot.goal}
           </Text>
         </Pressable>
+      ) : null}
+      {!snapshot.goal && isGenerating ? (
+        <Text style={themed.goalText}>正在自动生成工作区概览…</Text>
       ) : null}
     </View>
   );
@@ -1183,6 +1202,7 @@ export function TaskPanel({
   const addConstraint = useRpc(addConstraintRpc);
   const removeConstraint = useRpc(removeConstraintRpc);
   const openCoordinator = useRpc(openOrCreateCoordinatorRpc);
+  const refreshSummary = useRpc(refreshSummaryRpc);
 
   const [filterTab, setFilterTab] = useState<PanelFilterTab>("active");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -1193,6 +1213,7 @@ export function TaskPanel({
   const [addingConstraint, setAddingConstraint] = useState(false);
   const [constraintDraft, setConstraintDraft] = useState("");
   const [busyAction, setBusyAction] = useState(false);
+  const [refreshingSummary, setRefreshingSummary] = useState(false);
 
   const themed = useMemo(
     () => createThemedStyles(theme, codeColumnMinWidth(snapshot?.prefix ?? "T")),
@@ -1407,6 +1428,22 @@ export function TaskPanel({
     [handleOpenAgent],
   );
   const handleToggleUnassigned = useCallback(() => setUnassignedExpanded((v) => !v), []);
+  const handleRefreshSummary = useCallback(() => {
+    if (!snapshot || refreshingSummary) return;
+    const run = async () => {
+      setRefreshingSummary(true);
+      try {
+        const next = await refreshSummary({ workspaceId: snapshot.rootWorkspaceId });
+        publishHubSnapshot(next);
+        toast.show(next.goal ? "已更新工作区概览" : "当前暂无可总结的任务", { variant: "info" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setRefreshingSummary(false);
+      }
+    };
+    void run();
+  }, [refreshSummary, refreshingSummary, snapshot, toast]);
 
   const detailModalIcon = useMemo(
     () =>
@@ -1440,9 +1477,11 @@ export function TaskPanel({
             snapshot={snapshot}
             theme={theme}
             themed={themed}
+            refreshingSummary={refreshingSummary}
             onOpenNewTask={handleOpenNewTask}
             onOpenSettings={handleOpenSettings}
             onToggleConstraint={handleToggleConstraint}
+            onRefreshSummary={handleRefreshSummary}
           />
 
           <ConstraintsSection

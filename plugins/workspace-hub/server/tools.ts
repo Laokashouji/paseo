@@ -245,6 +245,12 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe(
           "Add a workspace-wide pinned constraint (e.g. merge order or shared-file freeze)",
         ),
+      workspaceSummary: z
+        .string()
+        .optional()
+        .describe(
+          "Update the concise multi-line workspace overview (what is in progress, key results, blockers).",
+        ),
       linkAgent: z
         .string()
         .optional()
@@ -271,6 +277,15 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
           agent.id,
         );
         messages.push("已新增工作空间置顶约束。");
+      }
+
+      if (input.workspaceSummary?.trim()) {
+        await service.updateBrief(
+          paseo,
+          { workspaceId: rootId, goal: input.workspaceSummary.trim() },
+          agent.id,
+        );
+        messages.push("已更新工作区概览。");
       }
 
       if (input.linkAgent?.trim()) {

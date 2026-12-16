@@ -915,15 +915,16 @@ function ExternalAgentPickerSection({
     };
   }, [listLinkableAgents, query, rootWorkspaceId]);
 
+  const visibleLimit = query.trim() ? 8 : 4;
   let listContent: ReactElement;
   if (loading) {
-    listContent = <Text style={themed.styles.emptyHint}>正在检索其他工作区对话…</Text>;
+    listContent = <Text style={themed.styles.emptyHint}>正在读取最近活跃对话…</Text>;
   } else if (candidates.length === 0) {
     listContent = <Text style={themed.styles.emptyHint}>没有匹配的其他工作区活跃对话</Text>;
   } else {
     listContent = (
       <View style={styles.externalList}>
-        {candidates.slice(0, 12).map((cand) => (
+        {candidates.slice(0, visibleLimit).map((cand) => (
           <ExternalTransferRow
             key={cand.id}
             agent={cand}
@@ -939,7 +940,9 @@ function ExternalAgentPickerSection({
 
   return (
     <View style={styles.externalBlock}>
-      <Text style={themed.styles.emptyHint}>或从其他工作区拉入对话：</Text>
+      <Text style={themed.styles.emptyHint}>
+        {query.trim() ? "搜索结果：" : "最近活跃对话（输入关键词可搜全部）："}
+      </Text>
       <TextInput
         value={query}
         onChangeText={setQuery}

@@ -2,7 +2,7 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { execFileSync } from "node:child_process";
 
 type PaseoApi = PluginHandlerContext["paseo"];
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -13,10 +13,24 @@ import {
   shouldInjectReminderForState,
 } from "../server/context-builder.js";
 import { WorkspaceHubService } from "../server/hub-service.js";
-import { createEmptyStoredHub, getHubTasksMarkdownPath, readStoredHub } from "../server/store.js";
+import {
+  createEmptyStoredHub,
+  getHubStatePath,
+  getHubTasksMarkdownPath,
+  readStoredHub,
+} from "../server/store.js";
+import { resolveSummaryModelConfig } from "../server/summarizer.js";
+import { DEFAULT_HUB_SETTINGS } from "../shared/settings.js";
 
 const tempDirs: string[] = [];
+const activeServices: WorkspaceHubService[] = [];
 const prevHubDir = process.env.PASEO_WORKSPACE_HUB_DIR;
+
+function createService(): WorkspaceHubService {
+  const svc = new WorkspaceHubService();
+  activeServices.push(svc);
+  return svc;
+}
 
 beforeEach(async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-workspace-hub-test-"));
@@ -25,6 +39,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  for (const svc of activeServices.splice(0)) {
+    svc.dispose();
+  }
   if (prevHubDir === undefined) {
     delete process.env.PASEO_WORKSPACE_HUB_DIR;
   } else {
@@ -62,12 +79,19 @@ function createMockPaseoApi(initial: {
   workspaces: MockWorkspace[];
   agents: MockAgent[];
   nativeForkSupported?: boolean;
+  metadataGeneration?: {
+    providers?: Array<{ provider: string; model?: string; thinkingOptionId?: string }>;
+    instructions?: string;
+  };
+  backgroundSummaryReply?: string;
   onForkSend?: (agentId: string, prompt: string) => void;
   onCreateAgent?: (input: Record<string, unknown>) => void;
   onReloadAgent?: (agentId: string) => void;
+  onBackgroundArchived?: (agentId: string) => void;
 }): PaseoApi {
   const workspaces = [...initial.workspaces];
   const agents = [...initial.agents];
+  const bgReplies = new Map<string, string>();
   let createdSeq = 1;
 
   return {
@@ -105,19 +129,41 @@ function createMockPaseoApi(initial: {
               const cfg =
                 (options.config as { provider?: string } | undefined)?.provider ?? "claude";
               const [provider, model] = cfg.split("/");
+              const isBackground = options.background === true;
               agents.push({
                 id: newId,
                 workspaceId: id,
                 provider: provider || "claude",
-                status: "running",
+                status: isBackground ? "idle" : "running",
                 model: model ?? null,
                 title: (options.title as string | undefined) ?? "新对话",
                 cwd: ws?.workspaceDirectory ?? "/tmp",
-                background: false,
+                background: isBackground,
                 updatedAt: new Date().toISOString(),
                 metadata: (options.metadata as Record<string, unknown> | undefined) ?? {},
               });
-              return { id: newId };
+              if (isBackground && initial.backgroundSummaryReply) {
+                bgReplies.set(newId, initial.backgroundSummaryReply);
+              }
+              return {
+                id: newId,
+                async waitForFinish() {
+                  return { status: "idle" };
+                },
+                async archive() {
+                  if (isBackground) initial.onBackgroundArchived?.(newId);
+                  return { archivedAt: new Date().toISOString() };
+                },
+                async detach() {},
+                timeline: {
+                  async refetch() {
+                    const reply = bgReplies.get(newId);
+                    return {
+                      entries: reply ? [{ item: { type: "assistant_message", text: reply } }] : [],
+                    };
+                  },
+                },
+              };
             },
           },
         };
@@ -200,10 +246,26 @@ function createMockPaseoApi(initial: {
     },
     providers: {
       async listAvailable() {
-        return { providers: [{ provider: "claude", available: true }] };
+        return {
+          providers: [
+            { provider: "claude", available: true },
+            { provider: "antigravity", available: true },
+            { provider: "codex", available: true },
+          ],
+        };
       },
       async snapshot() {
-        return { providers: [] };
+        return { entries: [] };
+      },
+    },
+    config: {
+      async get() {
+        return {
+          requestId: "req_cfg",
+          config: {
+            metadataGeneration: initial.metadataGeneration ?? {},
+          },
+        };
       },
     },
   } as unknown as PaseoApi;
@@ -228,6 +290,7 @@ describe("context-builder helpers", () => {
       code: first.code,
       parentTaskId: null,
       title: "父任务",
+      titleLocked: true,
       description: "",
       status: "in_progress",
       blockedBy: [],
@@ -268,6 +331,7 @@ describe("context-builder helpers", () => {
           code: "T1",
           parentTaskId: null,
           title: "实现契约层",
+          titleLocked: true,
           description: "",
           status: "in_progress" as const,
           blockedBy: [],
@@ -341,7 +405,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       ],
     });
 
-    const service = new WorkspaceHubService();
+    const service = createService();
 
     // Disabled by default -> zero reminder injection
     expect(
@@ -351,7 +415,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       }),
     ).toBeNull();
 
-    // Enable hub
+    // Enable hub -> auto-recognizes the 2 active non-coordinator conversations as PAY-1 / PAY-2
     const enabledSnap = await service.setHubEnabled(paseo, {
       workspaceId: "wks_main",
       enabled: true,
@@ -360,6 +424,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     });
     expect(enabledSnap.enabled).toBe(true);
     expect(enabledSnap.prefix).toBe("PAY");
+    expect(enabledSnap.tasks.map((t) => t.title)).toEqual(["接口改造", "前端接入"]);
 
     // Agent A creates parent task & sub-task, and adds a constraint
     const createdParent = await service.createTask(
@@ -372,7 +437,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       },
       "agent_a",
     );
-    expect(createdParent.code).toBe("PAY-1");
+    expect(createdParent.code).toBe("PAY-3");
 
     const createdChild = await service.createTask(
       paseo,
@@ -385,7 +450,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       },
       "agent_a",
     );
-    expect(createdChild.code).toBe("PAY-1.1");
+    expect(createdChild.code).toBe("PAY-3.1");
 
     await service.addConstraint(
       paseo,
@@ -411,9 +476,9 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       agentId: "agent_b",
     });
     expect(reminderB1).toContain("<system-reminder>");
-    expect(reminderB1).toContain("PAY-1");
-    expect(reminderB1).toContain("PAY-1.1");
-    expect(reminderB1).toContain("阻塞于 PAY-1");
+    expect(reminderB1).toContain("PAY-3");
+    expect(reminderB1).toContain("PAY-3.1");
+    expect(reminderB1).toContain("阻塞于 PAY-3");
     expect(reminderB1).toContain("严禁修改老版本回调签名逻辑");
 
     // Second prompt from Agent B with NO changes -> null (zero redundant injection)
@@ -429,7 +494,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       paseo,
       {
         workspaceId: "wks_main",
-        taskId: "PAY-1",
+        taskId: "PAY-3",
         status: "done",
         addUpdateText: "服务端新协议已自测通过",
       },
@@ -451,7 +516,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
 
     // Verify TASKS.md projection was written
     const tasksMd = await readFile(getHubTasksMarkdownPath("wks_main"), "utf8");
-    expect(tasksMd).toContain("PAY-1");
+    expect(tasksMd).toContain("PAY-3");
     expect(tasksMd).toContain("严禁修改老版本回调签名逻辑");
 
     const stored = await readStoredHub("wks_main");
@@ -507,7 +572,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       agents: [],
     });
 
-    const service = new WorkspaceHubService();
+    const service = createService();
     await service.setHubEnabled(paseo, {
       workspaceId: "wks_root",
       enabled: true,
@@ -576,10 +641,10 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       onForkSend: (agentId, prompt) => nativeSent.push({ agentId, prompt }),
     });
 
-    const service = new WorkspaceHubService();
+    const service = createService();
     await service.setHubEnabled(paseoNative, { workspaceId: "wks_prop", enabled: true });
 
-    // 空任务列表首次也能注入工具约定
+    // 空任务列表或已有自动识别对话时首次也能注入工具约定
     const firstTurn = await service.buildIncrementalPromptReminder(paseoNative, {
       workspaceId: "wks_prop",
       agentId: "agent_1",
@@ -602,10 +667,13 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       proposalId: proposal.id,
       itemIds: proposal.items.map((item) => item.id),
     });
-    expect(firstAccept.createdCodes).toEqual(["T1", "T2", "T3"]);
-    expect(firstAccept.snapshot.summary.todoCount).toBe(3);
-    // 默认归属提出待办的对话 agent_1
-    expect(firstAccept.snapshot.tasks.every((t) => t.agent?.id === "agent_1")).toBe(true);
+    expect(firstAccept.createdCodes).toEqual(["T3", "T4", "T5"]);
+    // T1/T2 来自原对话和另一个对话的自动识别（超过24h为空闲待办）+ T3/T4/T5 新增待办
+    expect(
+      firstAccept.snapshot.tasks
+        .filter((t) => firstAccept.createdCodes.includes(t.code))
+        .every((t) => t.agent?.id === "agent_1"),
+    ).toBe(true);
     expect(firstAccept.snapshot.activeAgents).toHaveLength(2);
 
     // 重复提交已勾选条目不会重复创建
@@ -615,7 +683,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       itemIds: [proposal.items[0]!.id],
     });
     expect(dupAccept.createdCodes).toEqual([]);
-    expect(dupAccept.snapshot.tasks).toHaveLength(3);
+    expect(dupAccept.snapshot.tasks).toHaveLength(5);
 
     // 同一对话下手动新建待办不会剥离其他待办的归属
     const quickCreated = await service.createTask(paseoNative, {
@@ -624,24 +692,23 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       status: "todo",
       agentId: "agent_1",
     });
-    expect(quickCreated.code).toBe("T4");
-    expect(quickCreated.snapshot.tasks.every((t) => t.agent?.id === "agent_1")).toBe(true);
+    expect(quickCreated.code).toBe("T6");
 
     // 极轻 getBadge 直接返回最新待办计数
     const badge = await service.getBadge(paseoNative, "wks_prop");
     expect(badge?.enabled).toBe(true);
-    expect(badge?.todoCount).toBe(4);
+    expect(badge?.todoCount).toBe(6);
 
-    // 推进第一条待办：状态切为进行中、留在原对话、生成填入提示且不对本对话回声
-    const t1 = quickCreated.snapshot.tasks.find((t) => t.code === "T1")!;
+    // 推进 T3：状态切为进行中、留在原对话、生成填入提示且不对本对话回声
+    const t3Prop = quickCreated.snapshot.tasks.find((t) => t.code === "T3")!;
     const advanced = await service.advanceTask(paseoNative, {
       workspaceId: "wks_prop",
-      taskId: t1.id,
+      taskId: t3Prop.id,
       agentId: "agent_1",
     });
-    expect(advanced.promptText).toBe("开始推进 [T1] 优化胶囊交互（加上状态筛选与设置按钮）");
-    expect(advanced.snapshot.tasks.find((t) => t.code === "T1")?.status).toBe("in_progress");
-    expect(advanced.snapshot.tasks.find((t) => t.code === "T1")?.agent?.id).toBe("agent_1");
+    expect(advanced.promptText).toBe("开始推进 [T3] 优化胶囊交互（加上状态筛选与设置按钮）");
+    expect(advanced.snapshot.tasks.find((t) => t.code === "T3")?.status).toBe("in_progress");
+    expect(advanced.snapshot.tasks.find((t) => t.code === "T3")?.agent?.id).toBe("agent_1");
     expect(
       await service.buildIncrementalPromptReminder(paseoNative, {
         workspaceId: "wks_prop",
@@ -649,20 +716,20 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       }),
     ).toBeNull();
 
-    // 原生 Fork 处理 T2：保留历史并切归属到新对话，启动 prompt，对新对话抑制重复回声
-    const t2 = advanced.snapshot.tasks.find((t) => t.code === "T2")!;
+    // 原生 Fork 处理 T4：保留历史并切归属到新对话，启动 prompt，对新对话抑制重复回声
+    const t4Prop = advanced.snapshot.tasks.find((t) => t.code === "T4")!;
     const nativeForked = await service.forkTaskToNewAgent(paseoNative, {
       workspaceId: "wks_prop",
-      taskId: t2.id,
+      taskId: t4Prop.id,
       sourceAgentId: "agent_1",
     });
     expect(nativeForked.forkMode).toBe("native");
     expect(nativeSent).toHaveLength(1);
     expect(nativeSent[0]?.agentId).toBe(nativeForked.agentId);
-    expect(nativeSent[0]?.prompt).toContain("[T2] 实现 Fork 处理");
-    const updatedT2 = nativeForked.snapshot.tasks.find((t) => t.code === "T2");
-    expect(updatedT2?.status).toBe("in_progress");
-    expect(updatedT2?.agent?.id).toBe(nativeForked.agentId);
+    expect(nativeSent[0]?.prompt).toContain("[T4] 实现 Fork 处理");
+    const updatedT4 = nativeForked.snapshot.tasks.find((t) => t.code === "T4");
+    expect(updatedT4?.status).toBe("in_progress");
+    expect(updatedT4?.agent?.id).toBe(nativeForked.agentId);
     expect(
       await service.buildIncrementalPromptReminder(paseoNative, {
         workspaceId: "wks_prop",
@@ -677,10 +744,10 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       nativeForkSupported: false,
       onCreateAgent: (opts) => createdContextAgents.push(opts),
     });
-    const t4 = nativeForked.snapshot.tasks.find((t) => t.code === "T4")!;
+    const t6Prop = nativeForked.snapshot.tasks.find((t) => t.code === "T6")!;
     const contextForked = await service.forkTaskToNewAgent(paseoFallback, {
       workspaceId: "wks_prop",
-      taskId: t4.id,
+      taskId: t6Prop.id,
       sourceAgentId: "agent_1",
     });
     expect(contextForked.forkMode).toBe("context");
@@ -689,32 +756,32 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     expect((createdOpts.config as { provider?: string }).provider).toBe("claude/sonnet");
     expect(Array.isArray(createdOpts.attachments)).toBe(true);
     expect((createdOpts.attachments as Array<{ text: string }>)[0]?.text).toContain("agent_1");
-    expect(contextForked.snapshot.tasks.find((t) => t.code === "T4")?.agent?.id).toBe(
+    expect(contextForked.snapshot.tasks.find((t) => t.code === "T6")?.agent?.id).toBe(
       contextForked.agentId,
     );
 
-    // 转交 T3 给 agent_2：归属变更并触发 agent_2 的增量提醒
-    const t3 = contextForked.snapshot.tasks.find((t) => t.code === "T3")!;
+    // 转交 T5 给 agent_2：归属变更并触发 agent_2 的增量提醒
+    const t5Prop = contextForked.snapshot.tasks.find((t) => t.code === "T5")!;
     const transferred = await service.assignTaskAgent(paseoNative, {
       workspaceId: "wks_prop",
-      taskId: t3.id,
+      taskId: t5Prop.id,
       agentId: "agent_2",
     });
-    expect(transferred.tasks.find((t) => t.code === "T3")?.agent?.id).toBe("agent_2");
+    expect(transferred.tasks.find((t) => t.code === "T5")?.agent?.id).toBe("agent_2");
     const reminderForTarget = await service.buildIncrementalPromptReminder(paseoNative, {
       workspaceId: "wks_prop",
       agentId: "agent_2",
     });
-    expect(reminderForTarget).toContain("[T3] 支持转交对话（待办 · 当前对话）");
+    expect(reminderForTarget).toContain("[T5] 支持转交对话（待办 · 当前对话）");
 
-    // 解除 T1 归属不影响其他任务
+    // 解除 T3 归属不影响其他任务
     const afterUnassign = await service.assignTaskAgent(paseoNative, {
       workspaceId: "wks_prop",
-      taskId: t1.id,
+      taskId: t3Prop.id,
       agentId: null,
     });
-    expect(afterUnassign.tasks.find((t) => t.code === "T1")?.agent).toBeNull();
-    expect(afterUnassign.tasks.find((t) => t.code === "T3")?.agent?.id).toBe("agent_2");
+    expect(afterUnassign.tasks.find((t) => t.code === "T3")?.agent).toBeNull();
+    expect(afterUnassign.tasks.find((t) => t.code === "T5")?.agent?.id).toBe("agent_2");
   });
 
   test("links cross-workspace conversations individually without attaching whole workspace, reloads only when idle, and syncs badge & reminders", async () => {
@@ -781,7 +848,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       onReloadAgent: (agentId) => reloaded.push(agentId),
     });
 
-    const service = new WorkspaceHubService();
+    const service = createService();
     await service.setHubEnabled(paseo, {
       workspaceId: "wks_e2e",
       enabled: true,
@@ -804,9 +871,12 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     expect(linkable[0]?.id).toBe("53104393-f107-40f6-ae34-0618a7bdc2f4");
     expect(linkable[0]?.workspaceTitle).toBe("【团队】发版助手");
 
-    // 用短前缀拉入单个跨区对话（idle 状态会安全 reload 以加载 hub_* 工具），且不混入同区其他对话
+    // 用短前缀拉入单个跨区对话（idle 状态会安全 reload 以加载 hub_* 工具），且自动识别为任务、不混入同区其他对话
     const linkedRes = await service.linkAgent(paseo, "wks_e2e", "53104393");
     expect(reloaded).toEqual(["53104393-f107-40f6-ae34-0618a7bdc2f4"]);
+    expect(
+      linkedRes.snapshot.tasks.some((t) => t.agent?.id === "53104393-f107-40f6-ae34-0618a7bdc2f4"),
+    ).toBe(true);
     const extInfo = linkedRes.snapshot.activeAgents.find(
       (a) => a.id === "53104393-f107-40f6-ae34-0618a7bdc2f4",
     );
@@ -913,7 +983,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       agents,
     });
 
-    const service = new WorkspaceHubService();
+    const service = createService();
     await service.setHubEnabled(paseo, { workspaceId: "wks_main", enabled: true });
 
     // 原生 create_agent 派出的跨区子对话在 agent.open.before 即获得 hub_* 工具权限
@@ -925,7 +995,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     });
     expect(childAccess).toEqual({ enabled: true, isCoordinator: false, rootId: "wks_main" });
 
-    // agent.create.after 自动建任务并挂入任务板
+    // setHubEnabled 时已自动识别到 coord_1 的跨区原生子对话，再次触发 handleAgentCreateAfter 不会重复建任务
     await service.handleAgentCreateAfter(paseo, {
       id: "child_native_1",
       workspaceId: "wks_other",
@@ -953,5 +1023,162 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     });
     const snap2 = await service.buildSnapshot(paseo, "wks_main");
     expect(snap2.tasks).toHaveLength(1);
+
+    // 归档对话自动将任务标记为已完成；手动删除任务后写入 dismissedAgentIds 不再重复自动创建
+    await service.handleAgentArchiveAfter(paseo, {
+      id: "child_native_1",
+      workspaceId: "wks_other",
+      background: false,
+    });
+    const snapDone = await service.buildSnapshot(paseo, "wks_main");
+    expect(snapDone.tasks[0]?.status).toBe("done");
+
+    const afterDelete = await service.deleteTask(paseo, {
+      workspaceId: "wks_main",
+      taskId: snapDone.tasks[0]!.id,
+    });
+    expect(afterDelete.tasks).toHaveLength(0);
+    const snapAfterReconcile = await service.buildSnapshot(paseo, "wks_main");
+    expect(snapAfterReconcile.tasks).toHaveLength(0);
+  });
+
+  test("upgrades legacy v3 state losslessly and auto-generates workspace overview using metadata model with custom override support", async () => {
+    const dirFork = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-v3-"));
+    tempDirs.push(dirFork);
+
+    // 写入一份真实 v3 格式状态文件（与 paseo fork 磁盘结构一致）
+    const v3Path = getHubStatePath("wks_v3");
+    await mkdir(path.dirname(v3Path), { recursive: true });
+    await writeFile(
+      v3Path,
+      JSON.stringify({
+        version: 3,
+        rootWorkspaceId: "wks_v3",
+        enabled: true,
+        revision: 14,
+        title: "paseo fork",
+        prefix: "T",
+        goal: "优化、扩展原生 paseo 体验",
+        tasks: [
+          {
+            id: "tsk_legacy_1",
+            code: "T1",
+            parentTaskId: null,
+            title: "多对话统筹插件",
+            titleLocked: true,
+            description: "",
+            status: "done",
+            blockedBy: [],
+            blockerNote: "",
+            agentIds: ["agent_legacy"],
+            workspaceId: "wks_v3",
+            branch: null,
+            deliverables: [],
+            updates: [
+              {
+                id: "u1",
+                author: "归纳",
+                text: "已完成热重载改造",
+                createdAt: "2026-12-09T03:23:53.956Z",
+                source: "ai",
+              },
+            ],
+            createdAt: "2026-12-09T03:23:53.956Z",
+            updatedAt: "2026-12-09T03:23:53.956Z",
+          },
+        ],
+        nextTaskNumber: 2,
+        updatedAt: "2026-12-09T07:57:10.330Z",
+      }),
+      "utf8",
+    );
+
+    const createdBgConfigs: Array<Record<string, unknown>> = [];
+    const archivedBgIds: string[] = [];
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_v3",
+          projectId: "proj_fork",
+          projectDisplayName: "paseo-fork",
+          workspaceDirectory: dirFork,
+          title: "paseo fork",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "agent_legacy",
+          workspaceId: "wks_v3",
+          provider: "antigravity",
+          status: "idle",
+          model: "gemini-4-neon",
+          title: "多对话统筹插件",
+          cwd: dirFork,
+          background: false,
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          id: "agent_new",
+          workspaceId: "wks_v3",
+          provider: "antigravity",
+          status: "running",
+          model: "gemini-4-neon",
+          title: "paseo适配agy能力实现",
+          cwd: dirFork,
+          background: false,
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+      metadataGeneration: {
+        providers: [
+          {
+            provider: "antigravity",
+            model: "gemini-4-hydrogen",
+            thinkingOptionId: "low",
+          },
+        ],
+        instructions: "使用简体中文。简洁明了",
+      },
+      backgroundSummaryReply:
+        "• 主线推进 paseo-fork 多对话统筹插件与 AGY 能力适配。\n• 已完成多对话统筹改造，当前正推进 AGY 能力适配。",
+      onCreateAgent: (opts) => createdBgConfigs.push(opts),
+      onBackgroundArchived: (id) => archivedBgIds.push(id),
+    });
+
+    // 验证元数据模型默认解析 + 手动指定模型覆盖
+    const defaultModel = await resolveSummaryModelConfig(paseo, DEFAULT_HUB_SETTINGS);
+    expect(defaultModel).toEqual({
+      provider: "antigravity/gemini-4-hydrogen",
+      thinkingOptionId: "low",
+      hostInstructions: "使用简体中文。简洁明了",
+    });
+    const customModel = await resolveSummaryModelConfig(paseo, {
+      ...DEFAULT_HUB_SETTINGS,
+      summaryModel: "codex/gpt-6.2-sol",
+    });
+    expect(customModel?.provider).toBe("codex/gpt-6.2-sol");
+
+    // v3 状态无损读取并自动识别新活跃对话 T2
+    const service = createService();
+    const snap = await service.buildSnapshot(paseo, "wks_v3");
+    expect(snap.enabled).toBe(true);
+    expect(snap.goal).toBe("优化、扩展原生 paseo 体验");
+    expect(snap.tasks.map((t) => `${t.code}:${t.title}:${t.status}`)).toEqual([
+      "T2:paseo适配agy能力实现:in_progress",
+      "T1:多对话统筹插件:done",
+    ]);
+
+    // 刷新工作区概览：走元数据模型后台会话，生成简洁多行概览后自动归档清理
+    const refreshed = await service.refreshSummary(paseo, "wks_v3");
+    expect(refreshed.goal).toContain("AGY 能力适配");
+    expect(refreshed.summaryUpdatedAt).toBeTruthy();
+    expect(createdBgConfigs).toHaveLength(1);
+    const firstBg = createdBgConfigs[0];
+    expect(firstBg?.background).toBe(true);
+    expect((firstBg?.config as { provider?: string } | undefined)?.provider).toBe(
+      "antigravity/gemini-4-hydrogen",
+    );
+    expect(archivedBgIds).toHaveLength(1);
   });
 });

@@ -4,12 +4,10 @@ import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
-  attachWorkspaceRpc,
   createTaskRpc,
-  detachWorkspaceRpc,
   linkAgentRpc,
   listLinkableAgentsRpc,
-  listLinkableWorkspacesRpc,
+  refreshSummaryRpc,
   setHubEnabledRpc,
   unlinkAgentRpc,
   updateBriefRpc,
@@ -18,9 +16,7 @@ import {
   TASK_STATUS_LABEL,
   type HubSnapshot,
   type HubTaskItem,
-  type HubWorkspaceMember,
   type LinkableAgent,
-  type LinkableWorkspace,
   type LinkedAgentInfo,
   type TaskStatus,
 } from "../shared/schema.js";
@@ -329,75 +325,6 @@ function TaskChoiceChip({
   );
 }
 
-function LinkedMemberRow({
-  ws,
-  busy,
-  themed,
-  onDetach,
-}: {
-  ws: HubWorkspaceMember;
-  busy: boolean;
-  themed: ThemedBundle;
-  onDetach: (workspaceId: string) => void;
-}): ReactElement {
-  const handlePress = useCallback(() => onDetach(ws.id), [onDetach, ws.id]);
-  return (
-    <View style={themed.styles.memberRow}>
-      <View style={styles.flexCol}>
-        <Text numberOfLines={1} style={themed.styles.toggleTitle}>
-          {ws.title}
-        </Text>
-        <Text numberOfLines={1} style={themed.styles.toggleHint}>
-          {ws.branch ? `${ws.branch} · ` : ""}
-          {ws.readinessLabel}
-        </Text>
-      </View>
-      <Pressable
-        accessibilityRole="button"
-        disabled={busy}
-        onPress={handlePress}
-        style={themed.styles.miniBtnMuted}
-      >
-        <Text style={themed.styles.miniBtnTextMuted}>取消关联</Text>
-      </Pressable>
-    </View>
-  );
-}
-
-function LinkableRow({
-  ws,
-  busy,
-  themed,
-  onAttach,
-}: {
-  ws: LinkableWorkspace;
-  busy: boolean;
-  themed: ThemedBundle;
-  onAttach: (workspaceId: string) => void;
-}): ReactElement {
-  const handlePress = useCallback(() => onAttach(ws.id), [onAttach, ws.id]);
-  return (
-    <View style={themed.styles.memberRow}>
-      <View style={styles.flexCol}>
-        <Text numberOfLines={1} style={themed.styles.toggleTitle}>
-          {ws.title}
-        </Text>
-        <Text numberOfLines={1} style={themed.styles.toggleHint}>
-          {ws.branch ?? ws.cwd}
-        </Text>
-      </View>
-      <Pressable
-        accessibilityRole="button"
-        disabled={busy}
-        onPress={handlePress}
-        style={themed.styles.miniBtnAccent}
-      >
-        <Text style={themed.styles.miniBtnTextAccent}>关联</Text>
-      </Pressable>
-    </View>
-  );
-}
-
 function LinkedExternalAgentRow({
   agent,
   busy,
@@ -563,13 +490,15 @@ function LinkedAgentsSettingsSection({
   );
 
   const disabled = busy || mutating;
+  const visibleLimit = query.trim() ? 8 : 4;
   let candidateList: ReactElement | null = null;
   if (loading) {
-    candidateList = <Text style={themed.styles.toggleHint}>正在查找其他工作区活跃对话…</Text>;
+    candidateList = <Text style={themed.styles.toggleHint}>正在读取最近活跃对话…</Text>;
   } else if (candidates.length > 0) {
     candidateList = (
       <View style={styles.linkableBlock}>
-        {candidates.slice(0, 8).map((cand) => (
+        {!query.trim() ? <Text style={themed.styles.label}>最近活跃对话</Text> : null}
+        {candidates.slice(0, visibleLimit).map((cand) => (
           <LinkableAgentRow
             key={cand.id}
             agent={cand}
@@ -586,7 +515,7 @@ function LinkedAgentsSettingsSection({
 
   return (
     <View style={themed.styles.sectionBox}>
-      <Text style={themed.styles.sectionTitle}>跨区关联对话</Text>
+      <Text style={themed.styles.sectionTitle}>关联其他对话</Text>
       {linkedExternals.length === 0 ? (
         <Text style={themed.styles.toggleHint}>
           可从其他工作区单独拉入相关对话一起统筹，不会混入对方的其余对话。
@@ -605,7 +534,7 @@ function LinkedAgentsSettingsSection({
       <TextInput
         value={query}
         onChangeText={setQuery}
-        placeholder="搜索其他工作区对话名、工作区或编号拉入…"
+        placeholder="搜索对话名、工作区或编号…"
         placeholderTextColor={theme.colors.foregroundMuted}
         style={themed.styles.inputSpaced}
       />
@@ -969,19 +898,16 @@ export function WorkspaceSettingsBody({
 }: WorkspaceSettingsBodyProps): ReactElement {
   const toast = useToast();
   const updateBrief = useRpc(updateBriefRpc);
+  const refreshSummary = useRpc(refreshSummaryRpc);
   const setHubEnabled = useRpc(setHubEnabledRpc);
-  const listLinkable = useRpc(listLinkableWorkspacesRpc);
-  const attachWorkspace = useRpc(attachWorkspaceRpc);
-  const detachWorkspace = useRpc(detachWorkspaceRpc);
   const themed = useMemo(() => createThemedStyles(theme), [theme]);
 
   const [title, setTitle] = useState(snapshot.title);
   const [prefix, setPrefix] = useState(snapshot.prefix);
   const [goal, setGoal] = useState(snapshot.goal);
   const [integrationBranch, setIntegrationBranch] = useState(snapshot.integrationBranch ?? "");
-  const [linkable, setLinkable] = useState<LinkableWorkspace[]>([]);
-  const [loadingLinkable, setLoadingLinkable] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [refreshingSummary, setRefreshingSummary] = useState(false);
   const [confirmDisable, setConfirmDisable] = useState(false);
 
   useEffect(() => {
@@ -991,34 +917,28 @@ export function WorkspaceSettingsBody({
     setGoal(snapshot.goal);
     setIntegrationBranch(snapshot.integrationBranch ?? "");
     setConfirmDisable(false);
-    let mounted = true;
-    const load = async () => {
-      setLoadingLinkable(true);
-      try {
-        const res = await listLinkable({ rootWorkspaceId: snapshot.rootWorkspaceId });
-        if (mounted) setLinkable(res.workspaces);
-      } catch {
-        if (mounted) setLinkable([]);
-      } finally {
-        if (mounted) setLoadingLinkable(false);
-      }
-    };
-    void load();
-    return () => {
-      mounted = false;
-    };
-  }, [
-    active,
-    snapshot.title,
-    snapshot.prefix,
-    snapshot.goal,
-    snapshot.integrationBranch,
-    snapshot.rootWorkspaceId,
-    listLinkable,
-  ]);
+  }, [active, snapshot.title, snapshot.prefix, snapshot.goal, snapshot.integrationBranch]);
 
   const handleStartDisable = useCallback(() => setConfirmDisable(true), []);
   const handleCancelDisable = useCallback(() => setConfirmDisable(false), []);
+
+  const handleRefreshSummary = useCallback(() => {
+    if (refreshingSummary || busy) return;
+    const run = async () => {
+      setRefreshingSummary(true);
+      try {
+        const next = await refreshSummary({ workspaceId: snapshot.rootWorkspaceId });
+        onUpdated(next);
+        setGoal(next.goal);
+        toast.show(next.goal ? "已更新工作区概览" : "当前暂无可总结的任务", { variant: "info" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setRefreshingSummary(false);
+      }
+    };
+    void run();
+  }, [busy, onUpdated, refreshSummary, refreshingSummary, snapshot.rootWorkspaceId, toast]);
 
   const handleSave = useCallback(() => {
     const run = async () => {
@@ -1053,51 +973,6 @@ export function WorkspaceSettingsBody({
     updateBrief,
   ]);
 
-  const handleAttach = useCallback(
-    (targetWorkspaceId: string) => {
-      const run = async () => {
-        setBusy(true);
-        try {
-          const next = await attachWorkspace({
-            rootWorkspaceId: snapshot.rootWorkspaceId,
-            targetWorkspaceId,
-          });
-          onUpdated(next);
-          setLinkable((prev) => prev.filter((item) => item.id !== targetWorkspaceId));
-          toast.show("已关联工作空间", { variant: "success" });
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : String(err));
-        } finally {
-          setBusy(false);
-        }
-      };
-      void run();
-    },
-    [attachWorkspace, onUpdated, snapshot.rootWorkspaceId, toast],
-  );
-
-  const handleDetach = useCallback(
-    (targetWorkspaceId: string) => {
-      const run = async () => {
-        setBusy(true);
-        try {
-          const next = await detachWorkspace({
-            rootWorkspaceId: snapshot.rootWorkspaceId,
-            targetWorkspaceId,
-          });
-          onUpdated(next);
-          toast.show("已取消关联", { variant: "info" });
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : String(err));
-        } finally {
-          setBusy(false);
-        }
-      };
-      void run();
-    },
-    [detachWorkspace, onUpdated, snapshot.rootWorkspaceId, toast],
-  );
-
   const handleDisable = useCallback(() => {
     const run = async () => {
       setBusy(true);
@@ -1118,28 +993,11 @@ export function WorkspaceSettingsBody({
     void run();
   }, [onDone, onUpdated, setHubEnabled, snapshot.rootWorkspaceId, toast]);
 
-  const linkedChildren = useMemo(
-    () => snapshot.workspaces.filter((ws) => !ws.isRoot),
-    [snapshot.workspaces],
-  );
   const isGitRepo = useMemo(
     () => snapshot.workspaces.some((ws) => ws.readiness !== "non_git"),
     [snapshot.workspaces],
   );
-
-  let linkableSection: ReactElement | null = null;
-  if (loadingLinkable) {
-    linkableSection = <Text style={themed.styles.toggleHint}>正在检查同项目工作空间…</Text>;
-  } else if (linkable.length > 0) {
-    linkableSection = (
-      <View style={styles.linkableBlock}>
-        <Text style={themed.styles.label}>可关联的同项目工作空间</Text>
-        {linkable.map((ws) => (
-          <LinkableRow key={ws.id} ws={ws} busy={busy} themed={themed} onAttach={handleAttach} />
-        ))}
-      </View>
-    );
-  }
+  const summaryBusy = refreshingSummary || snapshot.summaryGenerating;
 
   return (
     <View style={styles.settingsBody}>
@@ -1168,14 +1026,30 @@ export function WorkspaceSettingsBody({
       </View>
 
       <View style={styles.field}>
-        <Text style={themed.styles.label}>一句话目标</Text>
+        <View style={styles.labelRow}>
+          <Text style={themed.styles.label}>工作区概览</Text>
+          <Pressable
+            accessibilityRole="button"
+            disabled={summaryBusy || busy}
+            onPress={handleRefreshSummary}
+          >
+            <Text style={themed.styles.miniBtnTextAccent}>
+              {summaryBusy ? "生成中…" : "自动刷新"}
+            </Text>
+          </Pressable>
+        </View>
         <TextInput
           value={goal}
           onChangeText={setGoal}
-          placeholder="当前主线要达成的目标（会同步给所有关联对话）"
+          placeholder="自动归纳当前主线进展与卡点，不限一句话，简洁明了即可"
           placeholderTextColor={theme.colors.foregroundMuted}
-          style={themed.styles.input}
+          multiline
+          textAlignVertical="top"
+          style={themed.styles.textarea}
         />
+        <Text style={themed.styles.toggleHint}>
+          任务变化时自动用 Paseo 元数据模型更新（可在插件设置调整模型或关闭）。
+        </Text>
       </View>
 
       {isGitRepo ? (
@@ -1199,26 +1073,6 @@ export function WorkspaceSettingsBody({
         themed={themed}
         onUpdated={onUpdated}
       />
-
-      <View style={themed.styles.sectionBox}>
-        <Text style={themed.styles.sectionTitle}>已关联子工作空间</Text>
-        {linkedChildren.length === 0 ? (
-          <Text style={themed.styles.toggleHint}>
-            当前仅包含主工作空间。可关联同项目下的其他 worktree 一起统筹。
-          </Text>
-        ) : (
-          linkedChildren.map((ws) => (
-            <LinkedMemberRow
-              key={ws.id}
-              ws={ws}
-              busy={busy}
-              themed={themed}
-              onDetach={handleDetach}
-            />
-          ))
-        )}
-        {linkableSection}
-      </View>
 
       <View style={themed.styles.dangerBox}>
         <View style={styles.dangerRow}>
@@ -1314,6 +1168,7 @@ export function WorkspaceSettingsModal({
 const styles = StyleSheet.create({
   settingsBody: { gap: 14 },
   field: { gap: 6 },
+  labelRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   fieldFlex: { flex: 1, gap: 6 },
   fieldPrefix: { width: 96, gap: 6 },
   rowTwo: { flexDirection: "row", gap: 10 },

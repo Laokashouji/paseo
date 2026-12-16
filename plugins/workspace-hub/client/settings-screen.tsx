@@ -1,16 +1,19 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { useSettings } from "@getpaseo/plugin/client";
+import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import {
   Loading,
   SettingsCard,
   SettingsSection,
+  SettingsSelect,
   SettingsSwitch,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useCallback, useMemo, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { workspaceHubSettings } from "../shared/settings.js";
+import { getSummaryModelOptionsRpc } from "../shared/rpc.js";
+import type { SummaryModelOption } from "../shared/schema.js";
+import { SUMMARY_MODEL_METADATA, workspaceHubSettings } from "../shared/settings.js";
 
 function createThemedStyles(theme: PluginTheme) {
   return StyleSheet.create({
@@ -34,19 +37,53 @@ function createThemedStyles(theme: PluginTheme) {
   });
 }
 
+const FALLBACK_MODEL_OPTIONS: SummaryModelOption[] = [
+  { value: SUMMARY_MODEL_METADATA, label: "跟随 Paseo 元数据模型（默认）" },
+];
+
 export function HubSettingsScreen({ theme }: PluginSurfaceProps): ReactElement {
   const toast = useToast();
   const settings = useSettings(workspaceHubSettings);
+  const getModelOptions = useRpc(getSummaryModelOptionsRpc);
   const themed = useMemo(() => createThemedStyles(theme), [theme]);
 
-  const handleTogglePromptInjection = useCallback(
-    (value: boolean) => {
+  const [metadataModelLabel, setMetadataModelLabel] = useState("");
+  const [modelOptions, setModelOptions] = useState<SummaryModelOption[]>(FALLBACK_MODEL_OPTIONS);
+
+  useEffect(() => {
+    let mounted = true;
+    const load = async () => {
+      try {
+        const res = await getModelOptions({});
+        if (!mounted) return;
+        setMetadataModelLabel(res.metadataModelLabel);
+        if (res.options.length > 0) {
+          setModelOptions(res.options);
+        }
+      } catch {
+        // 保留默认下拉项
+      }
+    };
+    void load();
+    return () => {
+      mounted = false;
+    };
+  }, [getModelOptions]);
+
+  const savePatch = useCallback(
+    (
+      patch: Partial<{
+        promptInjectionEnabled: boolean;
+        autoSummaryEnabled: boolean;
+        summaryModel: string;
+      }>,
+    ) => {
       if (settings.status !== "ready") return;
       const run = async () => {
         const ok = await settings.save(
           {
             ...settings.values,
-            promptInjectionEnabled: value,
+            ...patch,
           },
           settings.revision,
         );
@@ -59,6 +96,19 @@ export function HubSettingsScreen({ theme }: PluginSurfaceProps): ReactElement {
     [settings, toast],
   );
 
+  const handleTogglePromptInjection = useCallback(
+    (value: boolean) => savePatch({ promptInjectionEnabled: value }),
+    [savePatch],
+  );
+  const handleToggleAutoSummary = useCallback(
+    (value: boolean) => savePatch({ autoSummaryEnabled: value }),
+    [savePatch],
+  );
+  const handleChangeSummaryModel = useCallback(
+    (value: string) => savePatch({ summaryModel: value }),
+    [savePatch],
+  );
+
   const handleRetryOrReset = useCallback(() => {
     if (settings.status === "invalid") {
       void settings.reset();
@@ -66,6 +116,13 @@ export function HubSettingsScreen({ theme }: PluginSurfaceProps): ReactElement {
       void settings.reload();
     }
   }, [settings]);
+
+  const selectOptions = useMemo(() => {
+    if (settings.status !== "ready") return modelOptions;
+    const current = settings.values.summaryModel;
+    if (!current || modelOptions.some((opt) => opt.value === current)) return modelOptions;
+    return [...modelOptions, { value: current, label: current }];
+  }, [modelOptions, settings]);
 
   if (settings.status === "loading") {
     return <Loading />;
@@ -96,6 +153,10 @@ export function HubSettingsScreen({ theme }: PluginSurfaceProps): ReactElement {
     );
   }
 
+  const modelHint = metadataModelLabel
+    ? `当前 Paseo 元数据模型：${metadataModelLabel}；仅在任务发生变更时低频调用生成简洁概览。`
+    : "默认跟随 Paseo 元数据模型；仅在任务发生变更时低频调用生成简洁概览。";
+
   return (
     <SettingsSection title="任务协同">
       <SettingsCard>
@@ -105,6 +166,21 @@ export function HubSettingsScreen({ theme }: PluginSurfaceProps): ReactElement {
           value={settings.values.promptInjectionEnabled}
           onValueChange={handleTogglePromptInjection}
           disabled={settings.saving}
+        />
+        <SettingsSwitch
+          label="自动更新工作区概览"
+          hint="任务新建、拉入、完成或归档时自动归纳并刷新当前工作区的简洁概览（不每轮运行，也不充当对话传话）。"
+          value={settings.values.autoSummaryEnabled}
+          onValueChange={handleToggleAutoSummary}
+          disabled={settings.saving}
+        />
+        <SettingsSelect
+          label="概览生成模型"
+          hint={modelHint}
+          value={settings.values.summaryModel || SUMMARY_MODEL_METADATA}
+          options={selectOptions}
+          onValueChange={handleChangeSummaryModel}
+          disabled={settings.saving || !settings.values.autoSummaryEnabled}
         />
       </SettingsCard>
     </SettingsSection>
