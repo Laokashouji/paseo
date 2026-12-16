@@ -106,6 +106,7 @@ import {
 import { WorkspaceDraftComposer } from "@/composer/draft/workspace-tab";
 import { type DraftConversation, useDraftTimeline } from "@/composer/draft/timeline";
 import { AgentTracks } from "@/panels/agent-tracks";
+import { PluginChatDockedItems } from "@/plugins";
 import {
   appendSideQuestionQuoteAttachment,
   createSideQuestionQuoteAttachment,
@@ -1499,6 +1500,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     <View style={styles.contentContainer} pointerEvents="box-none">
       {streamContent}
 
+      <ChatDockedSection enabled={chatActionsEnabled} serverId={serverId} agentId={agentId} />
+
       {showHistorySyncError ? (
         <TimelineSyncErrorCallout isRetrying={isRetryingHistorySync} onRetry={retryTimelineSync} />
       ) : null}
@@ -1660,6 +1663,19 @@ function wrapAgentCommandProvider({
       {children}
     </AgentCommandsProvider>
   );
+}
+
+function ChatDockedSection({
+  enabled,
+  serverId,
+  agentId,
+}: {
+  enabled: boolean;
+  serverId: string;
+  agentId?: string;
+}) {
+  if (!enabled || !agentId) return null;
+  return <PluginChatDockedItems serverId={serverId} agentId={agentId} />;
 }
 
 function ChatSurface({

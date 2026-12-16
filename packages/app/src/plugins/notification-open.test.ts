@@ -103,6 +103,7 @@ function makeInstalledPlugin(input: {
     timelineTransformers: [],
     timelineRenderers: [],
     chatFooterItems: [],
+    chatDockedItems: [],
     notificationOpenHandlers: input.handlers ?? [],
   };
 }

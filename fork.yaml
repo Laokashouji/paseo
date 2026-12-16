@@ -203,7 +203,15 @@ def:
         - "packages/server/src/server/plugins/builtin/workspace-hub-packaging.test.ts"
         - "public-docs/plugins/hooks.md"
 
-    - title: "13. 协议 AOT 分片、主链路接入点与多语种文案"
+    - title: "13. 单对话底部常驻决策卡与停靠插槽（decision-board）"
+      description: |
+        在插件 SDK 与 App 侧新增对话底部停靠插槽（`addChatDockedItem` / `PluginChatDockedItems`，固定位于输入框上方、独立于滚动聊天流），并内置默认全对话启用的 `plugins/decision-board/` 插件：提供 `decision_upsert` / `decision_remove` / `decision_list` 三个 MCP 工具、有活跃决策时的隐式上下文防遗忘提醒，以及默认折叠、单卡手风琴展开、分批提交与原地更新防误点的底部常驻决策卡。
+      globs:
+        - "plugins/decision-board/**"
+        - "packages/app/src/plugins/chat-docked-items/**"
+        - "packages/server/src/server/plugins/builtin/decision-board-packaging.test.ts"
+
+    - title: "14. 协议 AOT 分片、主链路接入点与多语种文案"
       description: |
         将协议出站 AOT 校验器按体积分片以彻底避免 Metro 打包 OOM，并在 Protocol / Client / Server / App 核心主链路与 9 语种词典中挂载上述各模块扩展点。
       globs:
@@ -258,7 +266,7 @@ def:
         - "packages/app/test-stubs/**"
         - "packages/app/vitest.config.ts"
 
-    - title: "14. Fork 自更新、双源更新日志、发版与上游同步工程化"
+    - title: "15. Fork 自更新、双源更新日志、发版与上游同步工程化"
       description: |
         包含 Fork 专属版本体系（`X.Y.50x`）、Linux Daemon 自更新、应用内双源更新日志混排、macOS 公证与 iOS TestFlight 发版流水线、上游 minor 自动巡检合并及本 Fork Diff 展示页基础设施。
       globs:

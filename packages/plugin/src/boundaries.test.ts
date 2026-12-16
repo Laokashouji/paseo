@@ -1629,6 +1629,53 @@ describe("plugin chat footer item SDK boundary", () => {
   });
 });
 
+describe("plugin chat docked item SDK boundary", () => {
+  it("exposes addChatDockedItem with identity, host props, and openScreen", () => {
+    expect(
+      typeErrors(`
+      import {
+        useAgent,
+        type PluginChatDockedItemContribution,
+        type PluginChatDockedItemProps,
+        type PluginClientContext,
+      } from "@getpaseo/plugin/client";
+      import { Pressable, Text } from "react-native";
+
+      function AgentDocked(props: PluginChatDockedItemProps) {
+        const { agentId, host, theme, layout, openScreen } = props;
+        const title = useAgent(agentId, (entry) => entry.title);
+        const id: string = agentId;
+        const hostId: string = host.id;
+        const compact: boolean = layout.compact;
+        // @ts-expect-error workspaceId is not exposed on PluginChatDockedItemProps
+        void props.workspaceId;
+        void id;
+        void hostId;
+        void compact;
+        return (
+          <Pressable onPress={() => openScreen({ screenId: "details", params: { agentId } })}>
+            <Text style={{ color: theme.colors.foreground }}>{title ?? agentId}</Text>
+          </Pressable>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        const contribution: PluginChatDockedItemContribution = {
+          id: "decision-card",
+          Component: AgentDocked,
+        };
+        const remove = client.addChatDockedItem(contribution);
+        // @ts-expect-error id is required
+        client.addChatDockedItem({ Component: AgentDocked });
+        // @ts-expect-error Component is required
+        client.addChatDockedItem({ id: "missing-component" });
+        return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("sidebarView controller SDK boundary", () => {
   it("types scoped client.sidebarView controller methods and cleanup", () => {
     expect(

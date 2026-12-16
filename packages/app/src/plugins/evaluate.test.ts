@@ -1652,4 +1652,26 @@ describe("actions and keybindings", () => {
       ),
     ).toThrow("Duplicate chat footer item: dup");
   });
+
+  it("registers chat docked items and rejects duplicates", () => {
+    const plugin = evaluatePluginClientBundle(
+      "docked-items",
+      bundle(`
+        const React = require("react");
+        const Docked = React.memo(function Docked() { return null; });
+        plugin.addChatDockedItem({ id: "decision-card", Component: Docked });
+      `),
+    );
+    expect(plugin.chatDockedItems.map((entry) => entry.id)).toEqual(["decision-card"]);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "docked-items",
+        bundle(`
+          function Docked() { return null; }
+          plugin.addChatDockedItem({ id: "dup", Component: Docked });
+          plugin.addChatDockedItem({ id: "dup", Component: Docked });
+        `),
+      ),
+    ).toThrow("Duplicate chat docked item: dup");
+  });
 });
