@@ -2,6 +2,12 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.21.509 - 2026-12-16
+
+### 修复
+
+- 修复 Antigravity Swarm 子对话在调用 `swarm_wait` 挂起休眠后仍在 Paseo 子对话列表中持续显示「运行中」的问题：现在会在 `swarm_wait` 批次完成后切回空闲，被消息板通知唤醒时再切回运行中，并忽略低优先级系统重启通知避免误唤醒。
+
 ## 0.21.508 - 2026-12-16
 
 - **Antigravity 输入框胶囊与快捷键**：将 Swarm 与 Artifacts 入口移出底部 StatusLine，统一改为输入框上方胶囊展示；新增 `Alt+S` 快捷键、Command Center 入口与对话时间线内的 Swarm 启动卡片。

@@ -2363,6 +2363,166 @@ describe("Antigravity Phase 1 & 2 enhancements", () => {
     }
   });
 
+  it("syncs Swarm worker subagent idle/running turns across swarm_wait park, low-priority notices, and board wakeups", async () => {
+    const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-subagent-swarm-wait-"));
+    directories.push(appDataDir);
+    const parentConvId = "88888888-8888-4888-8888-888888888888";
+    const childConvId = "99999999-9999-4999-8999-999999999999";
+    const subagentsDir = path.join(
+      appDataDir,
+      "brain",
+      parentConvId,
+      ".system_generated",
+      "subagents",
+    );
+    const childLogsDir = path.join(appDataDir, "brain", childConvId, ".system_generated", "logs");
+    const transcriptPath = path.join(childLogsDir, "transcript.jsonl");
+    await mkdir(subagentsDir, { recursive: true });
+    await mkdir(childLogsDir, { recursive: true });
+
+    // Pre-populate two historical swarm_wait cycles so initial attach verifies single-settle replay.
+    const initialLines = [
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "swarm_wait" }],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        content: "Waiting for a message that calls on you by name, or on @all posted after #1.",
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "The following is a <SYSTEM_MESSAGE>\n[board] the latest message is #2 (you have read up to #1).",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "post_message" }, { name: "swarm_wait" }],
+      }),
+      JSON.stringify({
+        step_index: 5,
+        type: "GENERIC",
+        status: "DONE",
+        content: '{"status":"posted","seq":3}',
+      }),
+      JSON.stringify({
+        step_index: 6,
+        type: "GENERIC",
+        status: "DONE",
+        content: "Waiting for a message that calls on you by name, or on @all posted after #3.",
+      }),
+    ];
+    await writeFile(transcriptPath, `${initialLines.join("\n")}\n`);
+    await writeFile(
+      path.join(subagentsDir, `${childConvId}.json`),
+      JSON.stringify({
+        conversationId: childConvId,
+        subagentDescriptor: { typeName: "worker", role: "Swarm Worker (ui-proto)" },
+        state: "SUBAGENT_STATE_ALIVE",
+        workspaceUris: ["file:///repo"],
+      }),
+    );
+
+    const events: ProviderEvent[] = [];
+    const turnStates = () => events.filter((e) => e.type === "session.turn").map((e) => e.state);
+
+    const bridge = new AntigravitySubagentBridge({
+      parentBoundarySessionId: "parent-boundary",
+      conversationId: parentConvId,
+      appDataDir,
+      cwd: "/repo",
+      emit: (event) => events.push(event),
+    });
+    bridge.start();
+
+    try {
+      // Initial replay settles cleanly into idle without spamming intermediate started/completed pairs.
+      await expect.poll(turnStates, { timeout: 3_000 }).toEqual(["started", "completed"]);
+
+      // A low-priority restart notice must NOT spuriously mark the parked worker as running.
+      const lowNotice = JSON.stringify({
+        step_index: 7,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "The following is a <SYSTEM_MESSAGE>\n[Message] sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.",
+      });
+      await writeFile(transcriptPath, `${[...initialLines, lowNotice].join("\n")}\n`);
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      expect(turnStates()).toEqual(["started", "completed"]);
+
+      // A real board wakeup SYSTEM_MESSAGE starts a new running turn.
+      const wakeupLine = JSON.stringify({
+        step_index: 8,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "The following is a <SYSTEM_MESSAGE>\n[board] the latest message is #4 (you have read up to #3).",
+      });
+      const afterWakeup = [...initialLines, lowNotice, wakeupLine];
+      await writeFile(transcriptPath, `${afterWakeup.join("\n")}\n`);
+      await expect
+        .poll(turnStates, { timeout: 3_000 })
+        .toEqual(["started", "completed", "started"]);
+
+      // A failed/blocked swarm_wait must keep the turn running instead of falsely idling.
+      const blockedWait = [
+        JSON.stringify({
+          step_index: 9,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "post_message" }, { name: "swarm_wait" }],
+        }),
+        JSON.stringify({
+          step_index: 10,
+          type: "GENERIC",
+          status: "DONE",
+          content: '{"status":"posted","seq":5}',
+        }),
+        JSON.stringify({
+          step_index: 11,
+          type: "GENERIC",
+          status: "ERROR",
+          content: "Cannot park: unread message #6",
+        }),
+      ];
+      const afterBlocked = [...afterWakeup, ...blockedWait];
+      await writeFile(transcriptPath, `${afterBlocked.join("\n")}\n`);
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      expect(turnStates()).toEqual(["started", "completed", "started"]);
+
+      // Once a subsequent swarm_wait completes DONE, the worker returns to completed/idle.
+      const parkedAgain = [
+        JSON.stringify({
+          step_index: 12,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "swarm_wait" }],
+        }),
+        JSON.stringify({
+          step_index: 13,
+          type: "GENERIC",
+          status: "DONE",
+          content: "Waiting for any message posted after #6.",
+        }),
+      ];
+      await writeFile(transcriptPath, `${[...afterBlocked, ...parkedAgain].join("\n")}\n`);
+      await expect
+        .poll(turnStates, { timeout: 3_000 })
+        .toEqual(["started", "completed", "started", "completed"]);
+    } finally {
+      bridge.stop();
+    }
+  });
+
   it("advertises session.subsession on parent session.opened and intercepts synthetic child close", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");

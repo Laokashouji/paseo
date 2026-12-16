@@ -4,7 +4,12 @@ import path from "node:path";
 import type { ProviderEvent, ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
 import { watchDirectoryWithPromotion } from "./dir-watcher.js";
 import { resolveBrainDir } from "./session-registry.js";
-import { parseTranscriptLine } from "./swarm-watcher.js";
+import {
+  extractToolCallNames,
+  isSwarmWaitParkedResult,
+  isWakeupTranscriptRecord,
+  parseTranscriptLine,
+} from "./swarm-watcher.js";
 
 const DEBOUNCE_MS = 120;
 
@@ -17,6 +22,13 @@ interface SubagentRecord {
   toolCallId?: string;
 }
 
+interface PendingSwarmWait {
+  remaining: number;
+  waitOffset: number;
+  seen: number;
+  waitDone: boolean;
+}
+
 interface TrackedChild {
   boundaryId: string;
   conversationId: string;
@@ -25,14 +37,15 @@ interface TrackedChild {
   turnActive: boolean;
   terminated: boolean;
   emittedSteps: number;
+  pendingSwarmWait: PendingSwarmWait | null;
   transcriptWatcher: { promote: () => void; stop: () => void } | null;
 }
 
 /**
  * Watches `<appData>/brain/<conversationId>/.system_generated/subagents/*.json` and tails each
  * child session's `transcript.jsonl`, emitting Paseo native child session events (`session.opened`
- * with `parentSessionId` + `timeline.item` + `session.turn`) so `/boost` and `invoke_subagent`
- * workers appear inside Paseo's native subagent track.
+ * with `parentSessionId` + `timeline.item` + `session.turn`) so `/boost`, `invoke_subagent`, and
+ * Swarm workers appear inside Paseo's native subagent track with accurate live/idle states.
  */
 export class AntigravitySubagentBridge {
   private readonly children = new Map<string, TrackedChild>();
@@ -77,6 +90,7 @@ export class AntigravitySubagentBridge {
       child.transcriptWatcher = null;
       child.terminated = true;
       child.turnActive = false;
+      child.pendingSwarmWait = null;
       this.children.delete(convId);
       break;
     }
@@ -140,6 +154,7 @@ export class AntigravitySubagentBridge {
       turnActive: true,
       terminated: false,
       emittedSteps: 0,
+      pendingSwarmWait: null,
       transcriptWatcher: null,
     };
     this.children.set(record.conversationId, tracked);
@@ -179,6 +194,28 @@ export class AntigravitySubagentBridge {
     return tracked;
   }
 
+  private emitTurnStarted(tracked: TrackedChild): void {
+    tracked.turnSeq += 1;
+    tracked.turnId = `agy-subagent-turn:${tracked.conversationId}:${tracked.turnSeq}`;
+    tracked.turnActive = true;
+    this.input.emit({
+      type: "session.turn",
+      sessionId: tracked.boundaryId,
+      turnId: tracked.turnId,
+      state: "started",
+    });
+  }
+
+  private emitTurnCompleted(tracked: TrackedChild): void {
+    tracked.turnActive = false;
+    this.input.emit({
+      type: "session.turn",
+      sessionId: tracked.boundaryId,
+      turnId: tracked.turnId,
+      state: "completed",
+    });
+  }
+
   private async syncChildTranscript(tracked: TrackedChild): Promise<void> {
     if (this.closed) return;
     tracked.transcriptWatcher?.promote();
@@ -197,22 +234,20 @@ export class AntigravitySubagentBridge {
     const lines = raw.split("\n").filter((line) => line.trim().length > 0);
     if (lines.length <= tracked.emittedSteps) return;
 
+    const isInitialReplay = tracked.emittedSteps === 0;
     const freshLines = lines.slice(tracked.emittedSteps);
     tracked.emittedSteps = lines.length;
 
+    let desiredTurnActive = tracked.turnActive;
     for (const line of freshLines) {
       const rawRecord = safeParseJsonRecord(line);
-      const rawType = typeof rawRecord?.type === "string" ? rawRecord.type : "";
-      if (rawType === "USER_INPUT" && !tracked.turnActive && !tracked.terminated) {
-        tracked.turnSeq += 1;
-        tracked.turnId = `agy-subagent-turn:${tracked.conversationId}:${tracked.turnSeq}`;
-        tracked.turnActive = true;
-        this.input.emit({
-          type: "session.turn",
-          sessionId: tracked.boundaryId,
-          turnId: tracked.turnId,
-          state: "started",
-        });
+      if (rawRecord) {
+        desiredTurnActive = this.handlePreStepTurnWake(
+          tracked,
+          rawRecord,
+          desiredTurnActive,
+          isInitialReplay,
+        );
       }
 
       const step = parseTranscriptLine(line);
@@ -228,24 +263,91 @@ export class AntigravitySubagentBridge {
         }
       }
 
-      // Antigravity subagents remain SUBAGENT_STATE_ALIVE after finishing a turn so the parent can
-      // message them again; a DONE PLANNER_RESPONSE without tool_calls marks the turn idle.
-      if (
-        rawRecord &&
-        rawType === "PLANNER_RESPONSE" &&
-        rawRecord.status === "DONE" &&
-        !hasToolCalls(rawRecord) &&
-        tracked.turnActive
-      ) {
-        tracked.turnActive = false;
-        this.input.emit({
-          type: "session.turn",
-          sessionId: tracked.boundaryId,
-          turnId: tracked.turnId,
-          state: "completed",
-        });
+      if (rawRecord) {
+        desiredTurnActive = this.handlePostStepTurnIdle(
+          tracked,
+          rawRecord,
+          desiredTurnActive,
+          isInitialReplay,
+        );
       }
     }
+
+    // During initial attach/replay of an existing transcript, avoid emitting dozens of historical
+    // started/completed pairs; settle once into the final idle state if the child is currently parked.
+    if (isInitialReplay && !desiredTurnActive && tracked.turnActive) {
+      this.emitTurnCompleted(tracked);
+    }
+  }
+
+  private handlePreStepTurnWake(
+    tracked: TrackedChild,
+    rawRecord: Record<string, unknown>,
+    desiredTurnActive: boolean,
+    isInitialReplay: boolean,
+  ): boolean {
+    const rawType = typeof rawRecord.type === "string" ? rawRecord.type : "";
+    const wakesTurn = isWakeupTranscriptRecord(rawRecord) || rawType === "PLANNER_RESPONSE";
+    if (!wakesTurn) return desiredTurnActive;
+
+    tracked.pendingSwarmWait = null;
+    if (desiredTurnActive || tracked.terminated) return desiredTurnActive;
+
+    if (!isInitialReplay) {
+      this.emitTurnStarted(tracked);
+    }
+    return true;
+  }
+
+  private handlePostStepTurnIdle(
+    tracked: TrackedChild,
+    rawRecord: Record<string, unknown>,
+    desiredTurnActive: boolean,
+    isInitialReplay: boolean,
+  ): boolean {
+    const rawType = typeof rawRecord.type === "string" ? rawRecord.type : "";
+    if (rawType === "PLANNER_RESPONSE") {
+      const toolNames = extractToolCallNames(rawRecord.tool_calls);
+      // Normal subagents finish a turn with a DONE PLANNER_RESPONSE containing no tool_calls.
+      if (rawRecord.status === "DONE" && toolNames.length === 0) {
+        if (!isInitialReplay && tracked.turnActive) {
+          this.emitTurnCompleted(tracked);
+        }
+        return false;
+      }
+      // Swarm workers park by calling `swarm_wait` (possibly batched with `post_message`).
+      const waitOffset = toolNames.indexOf("swarm_wait");
+      if (waitOffset >= 0) {
+        tracked.pendingSwarmWait = {
+          remaining: toolNames.length,
+          waitOffset,
+          seen: 0,
+          waitDone: false,
+        };
+      }
+      return desiredTurnActive;
+    }
+
+    if (rawType === "GENERIC" && tracked.pendingSwarmWait !== null) {
+      const batch = tracked.pendingSwarmWait;
+      if (batch.seen === batch.waitOffset && isSwarmWaitParkedResult(rawRecord)) {
+        batch.waitDone = true;
+      }
+      batch.seen += 1;
+      batch.remaining -= 1;
+      if (batch.remaining <= 0) {
+        const parked = batch.waitDone;
+        tracked.pendingSwarmWait = null;
+        if (parked) {
+          if (!isInitialReplay && tracked.turnActive) {
+            this.emitTurnCompleted(tracked);
+          }
+          return false;
+        }
+      }
+    }
+
+    return desiredTurnActive;
   }
 
   private updateChildLifecycle(tracked: TrackedChild, rawState: string): void {
@@ -261,6 +363,7 @@ export class AntigravitySubagentBridge {
     if (!isTerminal) return;
 
     tracked.terminated = true;
+    tracked.pendingSwarmWait = null;
     if (!tracked.turnActive) return;
     tracked.turnActive = false;
     let turnState: "completed" | "failed" | "canceled" = "completed";
@@ -352,8 +455,4 @@ function safeParseJsonRecord(line: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-function hasToolCalls(record: Record<string, unknown>): boolean {
-  return Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
 }

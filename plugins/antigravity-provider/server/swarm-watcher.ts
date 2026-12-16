@@ -494,6 +494,24 @@ export function summarizeTranscriptRecords(
   return { state, stepCount, activity };
 }
 
+const NON_WAKEUP_SYSTEM_MESSAGE_RE =
+  /priority=MESSAGE_PRIORITY_LOW|All your subagents and background tasks have been stopped/i;
+const SWARM_WAIT_PARK_BLOCKED_RE = /cannot park|park.?blocked|unread message/i;
+
+export function isWakeupTranscriptRecord(record: Record<string, unknown>): boolean {
+  const rawType = typeof record.type === "string" ? record.type : "";
+  if (rawType === "USER_INPUT") return true;
+  if (rawType !== "SYSTEM_MESSAGE") return false;
+  const content = typeof record.content === "string" ? record.content : "";
+  return !NON_WAKEUP_SYSTEM_MESSAGE_RE.test(content);
+}
+
+export function isSwarmWaitParkedResult(record: Record<string, unknown>): boolean {
+  if (record.status !== "DONE") return false;
+  const content = typeof record.content === "string" ? record.content : "";
+  return !SWARM_WAIT_PARK_BLOCKED_RE.test(content);
+}
+
 function deriveTranscriptRunState(
   records: readonly Record<string, unknown>[],
 ): "working" | "waiting" | null {
@@ -502,7 +520,7 @@ function deriveTranscriptRunState(
 
   const trailing = records.slice(lastPlannerIndex + 1);
   // A new prompt or wakeup envelope arrived after the last planner turn.
-  if (trailing.some((step) => step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE")) {
+  if (trailing.some((step) => isWakeupTranscriptRecord(step))) {
     return "working";
   }
 
@@ -513,10 +531,14 @@ function deriveTranscriptRunState(
     return "waiting";
   }
 
+  const waitIndex = toolNames.indexOf("swarm_wait");
+  const genericTrailing = trailing.filter((step) => step.type === "GENERIC");
+  const waitResult = waitIndex >= 0 ? genericTrailing[waitIndex] : undefined;
   const parkedBySwarmWait =
-    toolNames.includes("swarm_wait") &&
-    trailing.length >= toolNames.length &&
-    trailing.some((step) => step.status === "DONE");
+    waitIndex >= 0 &&
+    genericTrailing.length >= toolNames.length &&
+    waitResult !== undefined &&
+    isSwarmWaitParkedResult(waitResult);
   return parkedBySwarmWait ? "waiting" : "working";
 }
 
@@ -556,7 +578,7 @@ function findLastRecordIndex(records: readonly Record<string, unknown>[], type: 
   return -1;
 }
 
-function extractToolCallNames(rawToolCalls: unknown): string[] {
+export function extractToolCallNames(rawToolCalls: unknown): string[] {
   if (!Array.isArray(rawToolCalls)) return [];
   const names: string[] = [];
   for (const tc of rawToolCalls) {
