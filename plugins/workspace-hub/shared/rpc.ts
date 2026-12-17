@@ -327,3 +327,14 @@ export const watchHubSubscription = defineSubscription({
   }),
   event: HubSnapshotSchema,
 });
+
+export const watchHubActivationSubscription = defineSubscription({
+  name: "hub.watch_activation",
+  input: z.object({}),
+  event: z.object({
+    rootWorkspaceId: z.string(),
+    affectedWorkspaceIds: z.array(z.string()),
+    affectedAgentIds: z.array(z.string()),
+    enabled: z.boolean(),
+  }),
+});

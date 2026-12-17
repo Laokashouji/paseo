@@ -26,6 +26,7 @@ import {
   unlinkAgentRpc,
   updateBriefRpc,
   updateTaskRpc,
+  watchHubActivationSubscription,
   watchHubSubscription,
 } from "./shared/rpc.js";
 import { workspaceHubSettings } from "./shared/settings.js";
@@ -128,6 +129,15 @@ export default function contribute(server: PluginServerContext) {
 
     signal.addEventListener("abort", off, { once: true });
     void pushLatest();
+  });
+
+  // 轻量激活事件流：当 Agent 调 hub_enable 或跨区拉入对话时即时唤起未订阅面板的胶囊与顶栏
+  server.handle(watchHubActivationSubscription, (_input, { push, signal }) => {
+    const off = service.onActivation((event) => {
+      if (signal.aborted) return;
+      void push(event).catch(() => {});
+    });
+    signal.addEventListener("abort", off, { once: true });
   });
 
   const cleanups: Array<() => void> = [];

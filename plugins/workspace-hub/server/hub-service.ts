@@ -66,7 +66,15 @@ type AgentEntry = Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][num
 type GitWorkspaceInfo = Awaited<ReturnType<typeof inspectGitWorkspace>>;
 type BranchPreviewInfo = Awaited<ReturnType<typeof inspectBranchAgainstTarget>>;
 
+export interface HubActivationEvent {
+  rootWorkspaceId: string;
+  affectedWorkspaceIds: string[];
+  affectedAgentIds: string[];
+  enabled: boolean;
+}
+
 type ChangeListener = (rootWorkspaceId: string) => void;
+type ActivationListener = (event: HubActivationEvent) => void;
 
 const GIT_CACHE_TTL_MS = 15_000;
 const MAX_STORED_PROPOSALS = 40;
@@ -516,6 +524,7 @@ function toLinkedAgentInfo(
 
 export class WorkspaceHubService {
   private readonly listeners = new Set<ChangeListener>();
+  private readonly activationListeners = new Set<ActivationListener>();
   private readonly settingsHandle: PluginSettings<typeof WorkspaceHubSettingsSchema> | null;
   // 热路径缓存 workspaceId -> rootWorkspaceId，避免每次发消息反复拉全量 workspace 列表
   private readonly rootIdCache = new Map<
@@ -842,6 +851,21 @@ export class WorkspaceHubService {
     return () => this.listeners.delete(listener);
   }
 
+  onActivation(listener: ActivationListener): () => void {
+    this.activationListeners.add(listener);
+    return () => this.activationListeners.delete(listener);
+  }
+
+  notifyActivation(event: HubActivationEvent): void {
+    for (const listener of this.activationListeners) {
+      try {
+        listener(event);
+      } catch {
+        // 忽略单个订阅者异常
+      }
+    }
+  }
+
   notifyChanged(rootWorkspaceId: string): void {
     for (const listener of this.listeners) {
       try {
@@ -1166,6 +1190,7 @@ export class WorkspaceHubService {
       goal?: string;
       prefix?: string;
       integrationBranch?: string | null;
+      coordinatorAgentId?: string;
     },
   ): Promise<HubSnapshot> {
     const { entries: allWorkspaces } = await paseo.workspaces.list();
@@ -1194,6 +1219,9 @@ export class WorkspaceHubService {
         ...(input.integrationBranch !== undefined
           ? { integrationBranch: input.integrationBranch?.trim() || null }
           : {}),
+        ...(input.enabled && input.coordinatorAgentId
+          ? { coordinatorAgentId: input.coordinatorAgentId }
+          : {}),
       }),
       { bumpRevision: input.enabled },
     );
@@ -1209,8 +1237,18 @@ export class WorkspaceHubService {
       // 写 state.json 已足够生效
     }
 
+    const snapshot = await this.buildSnapshot(paseo, rootWs.id);
+    const affectedWorkspaceIds = Array.from(
+      new Set([rootWs.id, input.workspaceId, ...snapshot.workspaces.map((w) => w.id)]),
+    );
     this.notifyChanged(rootWs.id);
-    return this.buildSnapshot(paseo, rootWs.id);
+    this.notifyActivation({
+      rootWorkspaceId: rootWs.id,
+      affectedWorkspaceIds,
+      affectedAgentIds: snapshot.activeAgents.map((a) => a.id),
+      enabled: input.enabled,
+    });
+    return snapshot;
   }
 
   private resolveMemberWorkspaces(
@@ -2449,6 +2487,12 @@ export class WorkspaceHubService {
       await this.safelyReloadIdleAgent(paseo, target.id, target.status);
     }
     this.notifyChanged(rootWs.id);
+    this.notifyActivation({
+      rootWorkspaceId: rootWs.id,
+      affectedWorkspaceIds: target.workspaceId ? [rootWs.id, target.workspaceId] : [rootWs.id],
+      affectedAgentIds: [target.id],
+      enabled: true,
+    });
     this.scheduleAutoSummary(paseo, rootWs.id);
 
     return { agent: target, snapshot: await this.buildSnapshot(paseo, rootWs.id) };
@@ -2462,6 +2506,7 @@ export class WorkspaceHubService {
   ): Promise<HubSnapshot> {
     const rootId = await this.resolveRootWorkspaceId(paseo, rootWorkspaceId);
     const needle = targetAgentRef.trim().toLowerCase();
+    let removedAgentId: string | null = null;
     await mutateStoredHub(rootId, (cur) => {
       const matchedId =
         cur.linkedAgentIds.find((id) => id.toLowerCase() === needle) ??
@@ -2469,6 +2514,7 @@ export class WorkspaceHubService {
           ? cur.linkedAgentIds.find((id) => id.toLowerCase().startsWith(needle))
           : undefined);
       if (!matchedId) return cur;
+      removedAgentId = matchedId;
       const nextRev = cur.revision + 1;
       const now = new Date().toISOString();
       return {
@@ -2490,6 +2536,14 @@ export class WorkspaceHubService {
     });
     this.invalidateLinkCache();
     this.notifyChanged(rootId);
+    if (removedAgentId) {
+      this.notifyActivation({
+        rootWorkspaceId: rootId,
+        affectedWorkspaceIds: [rootId],
+        affectedAgentIds: [removedAgentId],
+        enabled: false,
+      });
+    }
     this.scheduleAutoSummary(paseo, rootId);
     return this.buildSnapshot(paseo, rootId);
   }

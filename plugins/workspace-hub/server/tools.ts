@@ -162,6 +162,54 @@ async function applyToolTaskUpdate(
 }
 
 export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefinition[] {
+  const hubEnable = defineAgentTool({
+    name: "hub_enable",
+    title: "Workspace Hub: Enable or pause task coordination",
+    description:
+      "Enable (default) or pause Workspace Hub task coordination for the current workspace (or specified workspaceId). Immediately recognizes active conversations as tasks, surfaces the sidebar panel and composer pill, and unlocks all hub_* tools in the same turn without restarting the conversation.",
+    input: z.object({
+      enabled: z
+        .boolean()
+        .optional()
+        .describe("Set true to enable task coordination (default: true), or false to pause it."),
+      workspaceId: z
+        .string()
+        .optional()
+        .describe("Optional target workspaceId; defaults to the current conversation's workspace."),
+      goal: z.string().optional().describe("Optional concise multi-line workspace overview."),
+      prefix: z.string().optional().describe("Optional short task code prefix (e.g. T, E2E)."),
+      setCurrentAsCoordinator: z
+        .boolean()
+        .optional()
+        .describe(
+          "When enabling, designate the current conversation as the workspace coordinator (主对话).",
+        ),
+    }),
+    async execute(input, { agent, paseo }) {
+      const targetWorkspaceId = input.workspaceId?.trim() || agent.workspaceId;
+      if (!targetWorkspaceId) {
+        return { text: "当前对话未绑定任何工作空间，请显式传入 workspaceId。", isError: true };
+      }
+      const enabled = input.enabled ?? true;
+      const snapshot = await service.setHubEnabled(paseo, {
+        workspaceId: targetWorkspaceId,
+        enabled,
+        ...(input.goal !== undefined ? { goal: input.goal } : {}),
+        ...(input.prefix !== undefined ? { prefix: input.prefix } : {}),
+        ...(enabled && input.setCurrentAsCoordinator ? { coordinatorAgentId: agent.id } : {}),
+      });
+      if (!enabled) {
+        return { text: `已暂停工作空间「${snapshot.title}」的任务协同（已有任务已保留在本地）。` };
+      }
+      const coordNote =
+        snapshot.coordinatorAgentId === agent.id ? "，并已将当前对话设为主对话" : "";
+      const summary = snapshot.summary.compactLabel || "暂无任务";
+      return {
+        text: `已为工作空间「${snapshot.title}」开启任务协同${coordNote}（${summary}）。当前会话可直接调用 hub_get_tasks / hub_create_task / hub_update_task / hub_propose_tasks。\n\n${formatTasksForTool(snapshot, agent.id)}`,
+      };
+    },
+  });
+
   const hubGetTasks = defineAgentTool({
     name: "hub_get_tasks",
     title: "Workspace Hub: List tasks",
@@ -171,7 +219,10 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     async execute(_input, { agent, paseo }) {
       const rootId = await resolveAgentHubRoot(service, paseo, agent);
       if (!rootId) {
-        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
+        return {
+          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
+          isError: true,
+        };
       }
       const snapshot = await service.buildSnapshot(paseo, rootId);
       return { text: formatTasksForTool(snapshot, agent.id) };
@@ -193,7 +244,10 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     async execute({ task, includeConversation }, { agent, paseo }) {
       const rootId = await resolveAgentHubRoot(service, paseo, agent);
       if (!rootId) {
-        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
+        return {
+          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
+          isError: true,
+        };
       }
       const snapshot = await service.buildSnapshot(paseo, rootId, { readOnly: true });
       const found = snapshot.tasks.find(
@@ -265,7 +319,10 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     async execute(input, { agent, paseo }) {
       const rootId = await resolveAgentHubRoot(service, paseo, agent);
       if (!rootId) {
-        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
+        return {
+          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
+          isError: true,
+        };
       }
       const author = agent.title?.trim() || agent.id.slice(0, 7);
       const messages: string[] = [];
@@ -345,7 +402,10 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     async execute(input, { agent, paseo }) {
       const rootId = await resolveAgentHubRoot(service, paseo, agent);
       if (!rootId) {
-        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
+        return {
+          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
+          isError: true,
+        };
       }
       const res = await service.createTask(
         paseo,
@@ -400,7 +460,10 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     async execute({ items }, { agent, paseo }) {
       const rootId = await resolveAgentHubRoot(service, paseo, agent);
       if (!rootId) {
-        return { text: "当前对话未关联任何已开启任务协同的工作空间。", isError: true };
+        return {
+          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
+          isError: true,
+        };
       }
       const proposal = await service.proposeTasks(paseo, {
         workspaceId: rootId,
@@ -436,6 +499,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
   });
 
   return [
+    hubEnable,
     hubGetTasks,
     hubReadTask,
     hubUpdateTask,
@@ -451,6 +515,8 @@ export function attachHubHooks(
 ): () => void {
   const tools = createHubAgentTools(service);
 
+  // 对所有前台对话默认挂载 hub_* 工具，方便直接调用 hub_enable 开启并在同轮继续操作；
+  // 未开启的工作空间不注入主对话提示词，agent.prompt.before 也保持零注入。
   const removeOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     if (request.background) return;
     const access = await service.resolveHubAccessForOpen(paseo, {
@@ -459,9 +525,9 @@ export function attachHubHooks(
       labels: request.labels,
       metadata: request.metadata,
     });
-    if (!access.enabled) return;
 
     const shouldAppendCoordinatorPrompt =
+      access.enabled &&
       access.isCoordinator &&
       request.purpose === "interactive" &&
       request.capabilities.appendSystemPrompt;

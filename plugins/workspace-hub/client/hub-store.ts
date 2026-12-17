@@ -1,6 +1,10 @@
 import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import { useEffect, useSyncExternalStore } from "react";
-import { getHubBadgeRpc, watchHubSubscription } from "../shared/rpc.js";
+import {
+  getHubBadgeRpc,
+  watchHubActivationSubscription,
+  watchHubSubscription,
+} from "../shared/rpc.js";
 import type { HubSnapshot, HubSummaryBadge } from "../shared/schema.js";
 import { syncHeaderLabelsFromBadge, syncHeaderLabelsFromSnapshot } from "./theme.js";
 
@@ -19,6 +23,7 @@ interface StoreEntry {
 }
 
 let boundClient: PluginClientContext | null = null;
+let activationSub: PluginSubscriptionHandle | null = null;
 const entries = new Map<string, StoreEntry>();
 const listenersByKey = new Map<string, Set<() => void>>();
 
@@ -191,9 +196,32 @@ function subscribeStoreKey(key: string, listener: () => void): () => void {
 
 export function initHubStore(client: PluginClientContext): () => void {
   boundClient = client;
+  activationSub = client.subscribe(watchHubActivationSubscription, {}, (event) => {
+    const wsSet = new Set(event.affectedWorkspaceIds);
+    const agentSet = new Set(event.affectedAgentIds);
+    for (const entry of entries.values()) {
+      const matched =
+        wsSet.has(entry.workspaceId) ||
+        (entry.agentId ? agentSet.has(entry.agentId) : false) ||
+        entry.snapshot?.rootWorkspaceId === event.rootWorkspaceId;
+      if (!matched || entry.sub) continue;
+      entry.snapshot = null;
+      entry.badgeLoaded = false;
+      if (!event.enabled) {
+        entry.badge = null;
+        emit(makeStoreKey(entry.workspaceId, entry.agentId));
+      }
+      void ensureBadgeLoaded(entry.workspaceId, entry.agentId);
+    }
+  });
   return () => {
     if (boundClient === client) {
       boundClient = null;
+    }
+    if (activationSub) {
+      const sub = activationSub;
+      activationSub = null;
+      void sub.release().catch(() => {});
     }
     for (const entry of entries.values()) {
       if (entry.releaseTimer) {

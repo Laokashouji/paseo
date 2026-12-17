@@ -20,6 +20,7 @@ import {
   readStoredHub,
 } from "../server/store.js";
 import { resolveSummaryModelConfig } from "../server/summarizer.js";
+import { attachHubHooks } from "../server/tools.js";
 import { DEFAULT_HUB_SETTINGS } from "../shared/settings.js";
 
 const tempDirs: string[] = [];
@@ -1203,5 +1204,168 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       "antigravity/gemini-4-hydrogen",
     );
     expect(archivedBgIds).toHaveLength(1);
+  });
+
+  test("mounts hub_* tools by default on foreground conversations so hub_enable works in the same turn without prompt overhead when disabled", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-enable-"));
+    tempDirs.push(dir);
+
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_new",
+          projectId: "proj_new",
+          projectDisplayName: "demo",
+          workspaceDirectory: dir,
+          title: "质量治理",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "agent_lead",
+          workspaceId: "wks_new",
+          provider: "antigravity",
+          status: "running",
+          model: "gemini-4-neon",
+          title: "质量摸底主对话",
+          cwd: dir,
+          background: false,
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          id: "agent_sibling",
+          workspaceId: "wks_new",
+          provider: "codex",
+          status: "idle",
+          model: "gpt-6.3-astra",
+          title: "补齐异常监控",
+          cwd: dir,
+          background: false,
+          updatedAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+        },
+      ],
+    });
+
+    const service = createService();
+    const activations: Array<{ rootWorkspaceId: string; enabled: boolean }> = [];
+    service.onActivation((ev) => activations.push(ev));
+
+    const hooks = new Map<
+      string,
+      (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>
+    >();
+    const mockServer = {
+      addHook(name: string, fn: (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>) {
+        hooks.set(name, fn);
+        return () => hooks.delete(name);
+      },
+    };
+    attachHubHooks(mockServer as unknown as Parameters<typeof attachHubHooks>[0], service);
+
+    const openHook = hooks.get("agent.open.before")!;
+    const promptHook = hooks.get("agent.prompt.before")!;
+
+    // 后台会话不挂载任何 hub_* 工具
+    const bgRes = await openHook(
+      {
+        request: {
+          agentId: "agent_bg",
+          workspaceId: "wks_new",
+          background: true,
+          purpose: "interactive",
+          capabilities: { appendSystemPrompt: true },
+          labels: {},
+          metadata: {},
+          tools: [],
+        },
+      },
+      { paseo },
+    );
+    expect(bgRes).toBeUndefined();
+
+    // 未开启的工作空间：前台对话默认挂载全套工具（含 hub_enable），但零系统提示词和零轮次注入
+    const openRes = (await openHook(
+      {
+        request: {
+          agentId: "agent_lead",
+          workspaceId: "wks_new",
+          background: false,
+          purpose: "interactive",
+          capabilities: { appendSystemPrompt: true },
+          labels: {},
+          metadata: {},
+          tools: [],
+        },
+      },
+      { paseo },
+    )) as {
+      tools: Array<{
+        name: string;
+        execute: (
+          input: unknown,
+          ctx: { agent: { id: string; workspaceId: string; title: string }; paseo: PaseoApi },
+        ) => Promise<{ text: string; isError?: boolean }>;
+      }>;
+      appendSystemPrompt?: string[];
+    };
+    const toolNames = openRes.tools.map((t) => t.name);
+    expect(toolNames).toContain("hub_enable");
+    expect(toolNames).toContain("hub_create_task");
+    expect(openRes.appendSystemPrompt).toBeUndefined();
+
+    const promptBeforeEnable = await promptHook(
+      {
+        request: {
+          agentId: "agent_lead",
+          workspaceId: "wks_new",
+          background: false,
+          userText: "帮我开启任务协同",
+          injections: [],
+        },
+      },
+      { paseo },
+    );
+    expect(promptBeforeEnable).toBeUndefined();
+
+    const toolCtx = {
+      agent: { id: "agent_lead", workspaceId: "wks_new", title: "质量摸底主对话" },
+      paseo,
+    };
+
+    // 未开启前调 hub_get_tasks 会给出明确提示指向 hub_enable
+    const getBefore = await openRes.tools
+      .find((t) => t.name === "hub_get_tasks")!
+      .execute({}, toolCtx);
+    expect(getBefore.isError).toBe(true);
+    expect(getBefore.text).toContain("hub_enable");
+
+    // 同一轮直接调 hub_enable 开启并设为当前主对话：自动识别同区其他对话，不给主对话重复建任务
+    const enableRes = await openRes.tools
+      .find((t) => t.name === "hub_enable")!
+      .execute(
+        {
+          goal: "推进质量治理专项摸底与首批攻坚",
+          setCurrentAsCoordinator: true,
+        },
+        toolCtx,
+      );
+    expect(enableRes.isError).toBeUndefined();
+    expect(enableRes.text).toContain("质量治理");
+    expect(enableRes.text).toContain("补齐异常监控");
+    expect(enableRes.text).not.toContain("[T2]");
+    expect(activations.some((ev) => ev.rootWorkspaceId === "wks_new" && ev.enabled)).toBe(true);
+
+    // 无需重开会话，紧接着就能在同一轮调 hub_create_task 创建任务
+    const createRes = await openRes.tools
+      .find((t) => t.name === "hub_create_task")!
+      .execute(
+        {
+          title: "梳理线上报警基线",
+        },
+        toolCtx,
+      );
+    expect(createRes.isError).toBeUndefined();
+    expect(createRes.text).toContain("T2");
   });
 });
