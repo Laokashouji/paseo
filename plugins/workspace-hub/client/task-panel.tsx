@@ -11,13 +11,17 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   addConstraintRpc,
   advanceTaskRpc,
+  createHubRpc,
   createTaskRpc,
+  joinHubRpc,
+  leaveHubRpc,
   openOrCreateCoordinatorRpc,
   refreshSummaryRpc,
   removeConstraintRpc,
   setHubEnabledRpc,
 } from "../shared/rpc.js";
 import {
+  type HubListItem,
   type HubSnapshot,
   type HubTaskItem,
   type LinkedAgentInfo,
@@ -32,6 +36,7 @@ import {
   formatRelativeTime,
   openAgentInMainPane,
   pickDefaultFilterTab,
+  resolveCoordinatorWorkspaceId,
   selectFocusedAgentId,
   setLatestNavigation,
   statusColor,
@@ -332,6 +337,58 @@ function createThemedStyles(theme: PluginTheme, codeMinWidth: number) {
       backgroundColor: theme.colors.surface2,
     },
     promoteBtnText: { fontSize: 11.5, fontWeight: "500", color: fg },
+    switcherRow: {
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+    },
+    switcherRowActive: {
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      backgroundColor: withAlpha(inProgressBlue, 0.08),
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+    },
+    switcherRowTitle: { fontSize: 12.5, fontWeight: "500", color: fg },
+    switcherRowSub: { fontSize: 11, color: muted },
+    switcherCreateRow: {
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+    },
+    switcherFooterRow: {
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderTopWidth: 1,
+      borderTopColor: borderSoft,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+    },
+    dangerLinkText: { fontSize: 12, fontWeight: "500", color: danger },
+    joinBannerCard: {
+      borderWidth: 1,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      borderColor: withAlpha(inProgressBlue, 0.4),
+      backgroundColor: withAlpha(inProgressBlue, 0.08),
+    },
+    joinBannerText: { flex: 1, fontSize: 12, lineHeight: 17, color: fg },
   });
 }
 
@@ -375,17 +432,70 @@ function filterPanelTasks(
   return orderTasksWithSubtasks(filtered);
 }
 
+function JoinableHubRow({
+  item,
+  canJoin,
+  busy,
+  themed,
+  onJoin,
+  onView,
+}: {
+  item: HubListItem;
+  canJoin: boolean;
+  busy: boolean;
+  themed: PanelThemed;
+  onJoin: (hub: HubListItem) => void;
+  onView: (hubId: string) => void;
+}): ReactElement {
+  const handleJoin = useCallback(() => onJoin(item), [item, onJoin]);
+  const handleView = useCallback(() => onView(item.hubId), [item.hubId, onView]);
+  return (
+    <View style={themed.switcherRow}>
+      <Pressable accessibilityRole="button" onPress={handleView} style={styles.flexCol2}>
+        <Text numberOfLines={1} style={themed.switcherRowTitle}>
+          {item.title}
+        </Text>
+        <Text numberOfLines={1} style={themed.switcherRowSub}>
+          {item.summary.compactLabel || "暂无任务"}
+        </Text>
+      </Pressable>
+      {canJoin ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={handleJoin}
+          style={themed.advanceBtn}
+        >
+          <Text style={themed.advanceBtnText}>加入</Text>
+        </Pressable>
+      ) : (
+        <Pressable accessibilityRole="button" onPress={handleView} style={themed.promoteBtn}>
+          <Text style={themed.promoteBtnText}>查看</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
 function DisabledHubView({
   snapshot,
+  workspaceId,
+  focusedAgentId,
   theme,
   themed,
+  onSelectHub,
 }: {
   snapshot: HubSnapshot;
+  workspaceId: string;
+  focusedAgentId: string | null;
   theme: PluginTheme;
   themed: PanelThemed;
+  onSelectHub: (hubId: string | null) => void;
 }): ReactElement {
   const toast = useToast();
   const setHubEnabled = useRpc(setHubEnabledRpc);
+  const joinHub = useRpc(joinHubRpc);
+  const [title, setTitle] = useState(snapshot.title);
   const [goal, setGoal] = useState(snapshot.goal);
   const [prefix, setPrefix] = useState(snapshot.prefix || "T");
   const [busy, setBusy] = useState(false);
@@ -395,13 +505,19 @@ function DisabledHubView({
       setBusy(true);
       try {
         const next = await setHubEnabled({
-          workspaceId: snapshot.rootWorkspaceId,
+          workspaceId,
           enabled: true,
+          title: title.trim() || undefined,
           goal: goal.trim() || undefined,
           prefix: prefix.trim() || undefined,
+          initialAgentId: focusedAgentId ?? undefined,
         });
-        publishHubSnapshot(next);
-        toast.show("已开启任务协同", { variant: "success" });
+        publishHubSnapshot(next, {
+          workspaceId,
+          agentId: focusedAgentId ?? undefined,
+        });
+        onSelectHub(next.hubId || null);
+        toast.show("已开启工作项", { variant: "success" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -409,11 +525,36 @@ function DisabledHubView({
       }
     };
     void run();
-  }, [goal, prefix, setHubEnabled, snapshot.rootWorkspaceId, toast]);
+  }, [focusedAgentId, goal, onSelectHub, prefix, setHubEnabled, title, toast, workspaceId]);
 
-  let enableLabel = "开启任务协同";
+  const handleJoinExisting = useCallback(
+    (hub: HubListItem) => {
+      if (!focusedAgentId || busy) return;
+      const run = async () => {
+        setBusy(true);
+        try {
+          const next = await joinHub({
+            hubId: hub.hubId,
+            agentId: focusedAgentId,
+            workspaceId,
+          });
+          publishHubSnapshot(next, { workspaceId, agentId: focusedAgentId });
+          onSelectHub(hub.hubId);
+          toast.show(`已加入工作项「${hub.title}」`, { variant: "success" });
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(false);
+        }
+      };
+      void run();
+    },
+    [busy, focusedAgentId, joinHub, onSelectHub, toast, workspaceId],
+  );
+
+  let enableLabel = "新建并开启工作项";
   if (busy) enableLabel = "正在开启…";
-  else if (snapshot.hasSavedState) enableLabel = "恢复任务协同";
+  else if (snapshot.hasSavedState) enableLabel = "恢复工作项";
 
   return (
     <ScrollView style={themed.root} contentContainerStyle={styles.scrollContent}>
@@ -424,26 +565,36 @@ function DisabledHubView({
               <Icon name="ListTodo" size={16} color={theme.colors.accent} />
             </View>
             <View style={styles.flexCol2}>
-              <Text style={themed.disabledTitle}>开启任务协同</Text>
-              <Text style={themed.disabledSub}>{snapshot.title}</Text>
+              <Text style={themed.disabledTitle}>任务协同</Text>
+              <Text style={themed.disabledSub}>当前对话尚未归属工作项</Text>
             </View>
           </View>
 
           <Text style={themed.disabledDesc}>
-            在当前工作空间维护任务待办与共享约束。开启后，发送消息前仅在状态有变更时静默同步精简摘要，支持在对话内勾选候选待办并逐条推进。
+            工作项独立于工作区存在：同一工作区内的不同对话可分属不同工作项，也可将跨区对话拉入同一工作项统筹。
           </Text>
 
           {snapshot.hasSavedState ? (
             <View style={themed.savedNotice}>
               <Icon name="History" size={14} color={theme.colors.accent} />
               <Text style={themed.savedNoticeText}>
-                检测到该工作空间已有历史任务与约束，开启后自动恢复。
+                检测到此工作区已有历史任务与约束，开启后自动恢复。
               </Text>
             </View>
           ) : (
             <View style={styles.disabledFieldsCol}>
               <View style={styles.fieldCol}>
-                <Text style={themed.fieldLabel}>工作区概览（可选，留空自动生成）</Text>
+                <Text style={themed.fieldLabel}>工作项名称</Text>
+                <TextInput
+                  value={title}
+                  onChangeText={setTitle}
+                  placeholder="例如：客户端性能优化"
+                  placeholderTextColor={theme.colors.foregroundMuted}
+                  style={themed.input}
+                />
+              </View>
+              <View style={styles.fieldCol}>
+                <Text style={themed.fieldLabel}>概览（可选，留空自动生成）</Text>
                 <TextInput
                   value={goal}
                   onChangeText={setGoal}
@@ -475,8 +626,266 @@ function DisabledHubView({
             <Text style={themed.primaryBtnText}>{enableLabel}</Text>
           </Pressable>
         </View>
+
+        {snapshot.availableHubs.length > 0 ? (
+          <View style={themed.card}>
+            <View style={themed.cardHeader}>
+              <View style={styles.cardHeaderLeft}>
+                <Icon name="Link2" size={14} color={theme.colors.foregroundMuted} />
+                <Text style={themed.cardHeaderTitleMuted}>或加入已有工作项</Text>
+              </View>
+              <View style={themed.countPillNeutral}>
+                <Text style={themed.countPillNeutralText}>{snapshot.availableHubs.length}</Text>
+              </View>
+            </View>
+            {snapshot.availableHubs.map((hub) => (
+              <JoinableHubRow
+                key={hub.hubId}
+                item={hub}
+                canJoin={Boolean(focusedAgentId)}
+                busy={busy}
+                themed={themed}
+                onJoin={handleJoinExisting}
+                onView={onSelectHub}
+              />
+            ))}
+          </View>
+        ) : null}
       </View>
     </ScrollView>
+  );
+}
+
+function HubSwitcherItemRow({
+  item,
+  active,
+  theme,
+  themed,
+  onSelect,
+}: {
+  item: HubListItem;
+  active: boolean;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onSelect: (hubId: string) => void;
+}): ReactElement {
+  const handlePress = useCallback(() => onSelect(item.hubId), [item.hubId, onSelect]);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={handlePress}
+      style={active ? themed.switcherRowActive : themed.switcherRow}
+    >
+      <View style={styles.flexCol2}>
+        <Text numberOfLines={1} style={themed.switcherRowTitle}>
+          {item.title}
+        </Text>
+        <Text numberOfLines={1} style={themed.switcherRowSub}>
+          {item.summary.compactLabel || "暂无任务"}
+        </Text>
+      </View>
+      {active ? <Icon name="Check" size={14} color={statusColor(theme, "in_progress")} /> : null}
+    </Pressable>
+  );
+}
+
+function HubSwitcherCard({
+  snapshot,
+  workspaceId,
+  focusedAgentId,
+  theme,
+  themed,
+  onSelectHub,
+  onClose,
+}: {
+  snapshot: HubSnapshot;
+  workspaceId: string;
+  focusedAgentId: string | null;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onSelectHub: (hubId: string | null) => void;
+  onClose: () => void;
+}): ReactElement {
+  const toast = useToast();
+  const createHub = useRpc(createHubRpc);
+  const leaveHub = useRpc(leaveHubRpc);
+
+  const [newTitle, setNewTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const currentHubId = snapshot.hubId || snapshot.rootWorkspaceId;
+
+  const handleSelect = useCallback(
+    (hubId: string) => {
+      onSelectHub(hubId);
+      onClose();
+    },
+    [onClose, onSelectHub],
+  );
+
+  const handleCreate = useCallback(() => {
+    const trimmed = newTitle.trim();
+    if (!trimmed || busy) return;
+    const run = async () => {
+      setBusy(true);
+      try {
+        const next = await createHub({
+          title: trimmed,
+          homeWorkspaceId: workspaceId,
+          initialAgentId: focusedAgentId ?? undefined,
+        });
+        publishHubSnapshot(next, {
+          workspaceId,
+          agentId: focusedAgentId ?? undefined,
+          hubId: next.hubId || undefined,
+        });
+        setNewTitle("");
+        onSelectHub(next.hubId || null);
+        onClose();
+        toast.show(`已新建工作项「${next.title}」`, { variant: "success" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+    void run();
+  }, [busy, createHub, focusedAgentId, newTitle, onClose, onSelectHub, toast, workspaceId]);
+
+  const handleLeave = useCallback(() => {
+    if (!focusedAgentId || busy) return;
+    const run = async () => {
+      setBusy(true);
+      try {
+        const next = await leaveHub({
+          hubId: currentHubId,
+          agentId: focusedAgentId,
+          workspaceId,
+        });
+        publishHubSnapshot(next, { workspaceId, agentId: focusedAgentId });
+        onSelectHub(null);
+        onClose();
+        toast.show("已将当前对话移出工作项", { variant: "info" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+    void run();
+  }, [busy, currentHubId, focusedAgentId, leaveHub, onClose, onSelectHub, toast, workspaceId]);
+
+  return (
+    <View style={themed.card}>
+      <View style={themed.cardHeader}>
+        <Text style={themed.cardHeaderTitleMuted}>切换工作项</Text>
+        <Pressable accessibilityRole="button" onPress={onClose} hitSlop={6}>
+          <Icon name="X" size={13} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      </View>
+
+      {snapshot.availableHubs.map((item) => (
+        <HubSwitcherItemRow
+          key={item.hubId}
+          item={item}
+          active={item.hubId === currentHubId}
+          theme={theme}
+          themed={themed}
+          onSelect={handleSelect}
+        />
+      ))}
+
+      <View style={themed.switcherCreateRow}>
+        <TextInput
+          value={newTitle}
+          onChangeText={setNewTitle}
+          onSubmitEditing={handleCreate}
+          placeholder="新建独立工作项…"
+          placeholderTextColor={theme.colors.foregroundMuted}
+          style={themed.constraintInput}
+        />
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy || !newTitle.trim()}
+          onPress={handleCreate}
+          style={themed.miniPrimary}
+        >
+          <Text style={themed.miniPrimaryText}>新建</Text>
+        </Pressable>
+      </View>
+
+      {focusedAgentId && snapshot.currentAgentInHub ? (
+        <View style={themed.switcherFooterRow}>
+          <Text style={themed.switcherRowSub}>当前对话已归属此工作项</Text>
+          <Pressable accessibilityRole="button" disabled={busy} onPress={handleLeave} hitSlop={4}>
+            <Text style={themed.dangerLinkText}>移出此工作项</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function JoinCurrentAgentBanner({
+  snapshot,
+  workspaceId,
+  focusedAgentId,
+  themed,
+  onJoined,
+}: {
+  snapshot: HubSnapshot;
+  workspaceId: string;
+  focusedAgentId: string;
+  themed: PanelThemed;
+  onJoined: (hubId: string) => void;
+}): ReactElement {
+  const toast = useToast();
+  const joinHub = useRpc(joinHubRpc);
+  const [busy, setBusy] = useState(false);
+
+  const handleJoin = useCallback(() => {
+    if (busy) return;
+    const hubId = snapshot.hubId || snapshot.rootWorkspaceId;
+    const run = async () => {
+      setBusy(true);
+      try {
+        const next = await joinHub({ hubId, agentId: focusedAgentId, workspaceId });
+        publishHubSnapshot(next, { workspaceId, agentId: focusedAgentId, hubId });
+        onJoined(hubId);
+        toast.show(`当前对话已加入「${snapshot.title}」`, { variant: "success" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+    void run();
+  }, [
+    busy,
+    focusedAgentId,
+    joinHub,
+    onJoined,
+    snapshot.hubId,
+    snapshot.rootWorkspaceId,
+    snapshot.title,
+    toast,
+    workspaceId,
+  ]);
+
+  return (
+    <View style={themed.joinBannerCard}>
+      <Text numberOfLines={2} style={themed.joinBannerText}>
+        当前对话尚未加入「{snapshot.title}」
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={handleJoin}
+        style={themed.advanceBtn}
+      >
+        <Text style={themed.advanceBtnText}>{busy ? "加入中…" : "加入"}</Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -575,6 +984,8 @@ function ExplorerHeader({
   theme,
   themed,
   refreshingSummary,
+  switcherOpen,
+  onToggleSwitcher,
   onOpenNewTask,
   onOpenSettings,
   onToggleConstraint,
@@ -584,6 +995,8 @@ function ExplorerHeader({
   theme: PluginTheme;
   themed: PanelThemed;
   refreshingSummary: boolean;
+  switcherOpen: boolean;
+  onToggleSwitcher: () => void;
   onOpenNewTask: () => void;
   onOpenSettings: () => void;
   onToggleConstraint: () => void;
@@ -594,13 +1007,21 @@ function ExplorerHeader({
   return (
     <View style={styles.headerBlock}>
       <View style={styles.headerTopRow}>
-        <Text numberOfLines={1} style={themed.headerTitle}>
-          {snapshot.title}
-        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="切换工作项"
+          onPress={onToggleSwitcher}
+          style={styles.headerTitleBtn}
+        >
+          <Text numberOfLines={1} style={themed.headerTitle}>
+            {snapshot.title}
+          </Text>
+          <Icon name={switcherOpen ? "ChevronUp" : "ChevronDown"} size={14} color={muted} />
+        </Pressable>
         <View style={styles.headerActions}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="刷新工作区概览"
+            accessibilityLabel="刷新工作项概览"
             disabled={isGenerating}
             onPress={onRefreshSummary}
             hitSlop={4}
@@ -619,7 +1040,7 @@ function ExplorerHeader({
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="工作空间配置"
+            accessibilityLabel="工作项配置"
             onPress={onOpenSettings}
             hitSlop={4}
             style={themed.ghostIconBtn}
@@ -648,7 +1069,7 @@ function ExplorerHeader({
         </Pressable>
       ) : null}
       {!snapshot.goal && isGenerating ? (
-        <Text style={themed.goalText}>正在自动生成工作区概览…</Text>
+        <Text style={themed.goalText}>正在自动生成工作项概览…</Text>
       ) : null}
     </View>
   );
@@ -1181,7 +1602,21 @@ export function TaskPanel({
   const workspaceLayout = useWorkspaceLayout(workspaceId);
   const focusedAgentId = useWorkspaceLayout(workspaceId, selectFocusedAgentId);
   const focusedComposers = useComposers(FOCUSED_COMPOSER_SELECTOR);
-  const snapshot = useHubSnapshot(workspaceId);
+
+  const [selectedHubId, setSelectedHubId] = useState<string | null>(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+
+  useEffect(() => {
+    setSelectedHubId(null);
+    setSwitcherOpen(false);
+  }, [focusedAgentId]);
+
+  const snapshot = useHubSnapshot(
+    workspaceId,
+    true,
+    focusedAgentId ?? undefined,
+    selectedHubId ?? undefined,
+  );
 
   const createTask = useRpc(createTaskRpc);
   const advanceTask = useRpc(advanceTaskRpc);
@@ -1301,15 +1736,20 @@ export function TaskPanel({
   const handleOpenCoordinator = useCallback(() => {
     if (!snapshot || busyAction) return;
     if (snapshot.coordinatorAgentId) {
-      handleOpenAgent(snapshot.coordinatorAgentId, snapshot.rootWorkspaceId);
+      handleOpenAgent(
+        snapshot.coordinatorAgentId,
+        resolveCoordinatorWorkspaceId(snapshot, workspaceId),
+      );
       return;
     }
     const run = async () => {
       setBusyAction(true);
       try {
-        const res = await openCoordinator({ workspaceId: snapshot.rootWorkspaceId });
+        const res = await openCoordinator({
+          workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
+        });
         publishHubSnapshot(res.snapshot);
-        handleOpenAgent(res.agentId, snapshot.rootWorkspaceId);
+        handleOpenAgent(res.agentId, resolveCoordinatorWorkspaceId(res.snapshot, workspaceId));
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -1317,7 +1757,7 @@ export function TaskPanel({
       }
     };
     void run();
-  }, [busyAction, handleOpenAgent, openCoordinator, snapshot, toast]);
+  }, [busyAction, handleOpenAgent, openCoordinator, snapshot, toast, workspaceId]);
 
   const handleAddConstraint = useCallback(() => {
     if (!snapshot) return;
@@ -1383,6 +1823,21 @@ export function TaskPanel({
     [busyAction, createTask, snapshot, toast],
   );
 
+  const handleToggleSwitcher = useCallback(() => setSwitcherOpen((v) => !v), []);
+  const handleCloseSwitcher = useCallback(() => setSwitcherOpen(false), []);
+  const handleSettingsUpdated = useCallback(
+    (next: HubSnapshot) => {
+      if (!next.enabled) {
+        setSelectedHubId(null);
+      }
+      publishHubSnapshot(next, {
+        workspaceId,
+        agentId: focusedAgentId ?? undefined,
+        hubId: next.enabled ? next.hubId || undefined : undefined,
+      });
+    },
+    [focusedAgentId, workspaceId],
+  );
   const handleToggleConstraint = useCallback(() => setAddingConstraint((v) => !v), []);
   const handleCancelConstraint = useCallback(() => {
     setAddingConstraint(false);
@@ -1422,9 +1877,11 @@ export function TaskPanel({
     const run = async () => {
       setRefreshingSummary(true);
       try {
-        const next = await refreshSummary({ workspaceId: snapshot.rootWorkspaceId });
+        const next = await refreshSummary({
+          workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
+        });
         publishHubSnapshot(next);
-        toast.show(next.goal ? "已更新工作区概览" : "当前暂无可总结的任务", { variant: "info" });
+        toast.show(next.goal ? "已更新工作项概览" : "当前暂无可总结的任务", { variant: "info" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -1451,7 +1908,16 @@ export function TaskPanel({
   }
 
   if (!snapshot.enabled) {
-    return <DisabledHubView snapshot={snapshot} theme={theme} themed={themed} />;
+    return (
+      <DisabledHubView
+        snapshot={snapshot}
+        workspaceId={workspaceId}
+        focusedAgentId={focusedAgentId}
+        theme={theme}
+        themed={themed}
+        onSelectHub={setSelectedHubId}
+      />
+    );
   }
 
   const isCoordinatorFocused = Boolean(
@@ -1467,11 +1933,35 @@ export function TaskPanel({
             theme={theme}
             themed={themed}
             refreshingSummary={refreshingSummary}
+            switcherOpen={switcherOpen}
+            onToggleSwitcher={handleToggleSwitcher}
             onOpenNewTask={handleOpenNewTask}
             onOpenSettings={handleOpenSettings}
             onToggleConstraint={handleToggleConstraint}
             onRefreshSummary={handleRefreshSummary}
           />
+
+          {switcherOpen ? (
+            <HubSwitcherCard
+              snapshot={snapshot}
+              workspaceId={workspaceId}
+              focusedAgentId={focusedAgentId}
+              theme={theme}
+              themed={themed}
+              onSelectHub={setSelectedHubId}
+              onClose={handleCloseSwitcher}
+            />
+          ) : null}
+
+          {focusedAgentId && !snapshot.currentAgentInHub ? (
+            <JoinCurrentAgentBanner
+              snapshot={snapshot}
+              workspaceId={workspaceId}
+              focusedAgentId={focusedAgentId}
+              themed={themed}
+              onJoined={setSelectedHubId}
+            />
+          ) : null}
 
           <ConstraintsSection
             constraints={snapshot.pinnedConstraints}
@@ -1576,7 +2066,7 @@ export function TaskPanel({
         onOpenChange={setSettingsModalOpen}
         snapshot={snapshot}
         theme={theme}
-        onUpdated={publishHubSnapshot}
+        onUpdated={handleSettingsUpdated}
       />
     </View>
   );
@@ -1625,6 +2115,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
+  },
+  headerTitleBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
   },
   headerActions: {
     flexDirection: "row",

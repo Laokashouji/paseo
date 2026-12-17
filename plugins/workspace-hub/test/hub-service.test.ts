@@ -58,6 +58,7 @@ interface MockWorkspace {
   workspaceDirectory: string;
   title: string | null;
   branch: string | null;
+  parentWorkspaceId?: string | null;
   background?: boolean;
   metadata?: Record<string, unknown>;
 }
@@ -570,7 +571,19 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
           branch: "feat/child-task",
         },
       ],
-      agents: [],
+      agents: [
+        {
+          id: "agent_git_child",
+          workspaceId: "wks_child",
+          provider: "claude",
+          status: "running",
+          model: "sonnet",
+          title: "子分支开发",
+          cwd: childWorktree,
+          background: false,
+          updatedAt: new Date().toISOString(),
+        },
+      ],
     });
 
     const service = createService();
@@ -1367,5 +1380,464 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       );
     expect(createRes.isError).toBeUndefined();
     expect(createRes.text).toContain("T2");
+  });
+
+  test("Plan B: decouples work items from workspaces — supports multiple work items in one workspace with isolated snapshots, reminders, and multi-hub sidebar badge", async () => {
+    const dirShared = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-shared-"));
+    tempDirs.push(dirShared);
+
+    const now = new Date().toISOString();
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_shared",
+          projectId: "proj_shared",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dirShared,
+          title: "Plaker KMP 主工作区",
+          branch: "main",
+        },
+      ],
+      agents: [
+        {
+          id: "agent_a",
+          workspaceId: "wks_shared",
+          provider: "antigravity",
+          status: "running",
+          model: "gemini-4-neon",
+          title: "音频裁剪改造",
+          cwd: dirShared,
+          background: false,
+          updatedAt: now,
+        },
+        {
+          id: "agent_b",
+          workspaceId: "wks_shared",
+          provider: "codex",
+          status: "running",
+          model: "gpt-6.3-astra",
+          title: "启动耗时治理",
+          cwd: dirShared,
+          background: false,
+          updatedAt: now,
+        },
+        {
+          id: "agent_casual",
+          workspaceId: "wks_shared",
+          provider: "claude",
+          status: "idle",
+          model: "sonnet",
+          title: "临时答疑",
+          cwd: dirShared,
+          background: false,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const service = createService();
+
+    // 在同一工作区下创建两个独立工作项，分别归属 agent_a 与 agent_b
+    const hubA = await service.createHub(paseo, {
+      title: "音频裁剪专项",
+      homeWorkspaceId: "wks_shared",
+      initialAgentId: "agent_a",
+      goal: "打通音频裁剪与导出",
+    });
+    const hubB = await service.createHub(paseo, {
+      title: "启动性能治理",
+      homeWorkspaceId: "wks_shared",
+      initialAgentId: "agent_b",
+      goal: "首帧启动压降 300ms",
+    });
+
+    expect(hubA.hubId).toMatch(/^hub_/);
+    expect(hubB.hubId).toMatch(/^hub_/);
+    expect(hubA.hubId).not.toBe(hubB.hubId);
+    expect(hubA.tasks).toHaveLength(1);
+    expect(hubB.tasks).toHaveLength(1);
+
+    // 同工作区下按 agentId 拿到完全隔离的快照与可用工作项列表
+    const snapA = await service.buildSnapshot(paseo, "wks_shared", { agentId: "agent_a" });
+    const snapB = await service.buildSnapshot(paseo, "wks_shared", { agentId: "agent_b" });
+    const snapCasual = await service.buildSnapshot(paseo, "wks_shared", {
+      agentId: "agent_casual",
+    });
+
+    expect(snapA.hubId).toBe(hubA.hubId);
+    expect(snapA.currentAgentInHub).toBe(true);
+    expect(snapA.activeAgents.map((a) => a.id)).toEqual(["agent_a"]);
+    expect(snapA.availableHubs).toHaveLength(2);
+
+    expect(snapB.hubId).toBe(hubB.hubId);
+    expect(snapB.currentAgentInHub).toBe(true);
+    expect(snapB.activeAgents.map((a) => a.id)).toEqual(["agent_b"]);
+
+    // 临时无关对话未被任何工作项吸入：胶囊 badge 为 null、增量提醒为 null（零注入）
+    expect(snapCasual.currentAgentInHub).toBe(false);
+    expect(await service.getBadge(paseo, "wks_shared", "agent_casual")).toBeNull();
+    expect(
+      await service.buildIncrementalPromptReminder(paseo, {
+        workspaceId: "wks_shared",
+        agentId: "agent_casual",
+      }),
+    ).toBeNull();
+
+    // agent_a 与 agent_b 的增量提醒互相隔离
+    const remA = await service.buildIncrementalPromptReminder(paseo, {
+      workspaceId: "wks_shared",
+      agentId: "agent_a",
+    });
+    const remB = await service.buildIncrementalPromptReminder(paseo, {
+      workspaceId: "wks_shared",
+      agentId: "agent_b",
+    });
+    expect(remA).toContain("音频裁剪专项");
+    expect(remA).not.toContain("启动性能治理");
+    expect(remB).toContain("启动性能治理");
+    expect(remB).not.toContain("音频裁剪专项");
+
+    // 侧边栏工作区徽标识别为 multi，仅统计本工作区自身任务
+    const wsBadge = await service.getBadge(paseo, "wks_shared");
+    expect(wsBadge?.badgeKind).toBe("multi");
+    expect(wsBadge?.compactLabel).toBe("2 工作项 · 2 进行中");
+
+    // agent_casual 加入 hubB 后立即切换归属，移出后再次回到零注入
+    const joined = await service.joinHub(paseo, {
+      hubId: hubB.hubId,
+      agentId: "agent_casual",
+      workspaceId: "wks_shared",
+    });
+    expect(joined.hubId).toBe(hubB.hubId);
+    expect(joined.currentAgentInHub).toBe(true);
+    expect((await service.getBadge(paseo, "wks_shared", "agent_casual"))?.hubId).toBe(hubB.hubId);
+
+    await service.leaveHub(paseo, {
+      hubId: hubB.hubId,
+      agentId: "agent_casual",
+      workspaceId: "wks_shared",
+    });
+    expect(await service.getBadge(paseo, "wks_shared", "agent_casual")).toBeNull();
+  });
+
+  test("Plan B: child git worktrees do not auto-merge or duplicate parent counts/task codes, and coordinator child registration never creates duplicate or mis-nested tasks", async () => {
+    const dirProj = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-proj-"));
+    const dirChildWt = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-wt-"));
+    tempDirs.push(dirProj, dirChildWt);
+
+    const now = new Date().toISOString();
+    const agents: MockAgent[] = [
+      {
+        id: "coord_proj",
+        workspaceId: "wks_proj",
+        provider: "antigravity",
+        status: "idle",
+        model: "gemini-4-neon",
+        title: "项目推进主对话",
+        cwd: dirProj,
+        background: false,
+        updatedAt: now,
+      },
+      {
+        id: "agent_wt_unrelated",
+        workspaceId: "wks_child_wt",
+        provider: "codex",
+        status: "idle",
+        model: "gpt-6.3-astra",
+        title: "子 worktree 独立调研",
+        cwd: dirChildWt,
+        background: false,
+        updatedAt: now,
+      },
+    ];
+
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_proj",
+          projectId: "proj_kmp",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dirProj,
+          title: "【个人】项目推进",
+          branch: "main",
+        },
+        {
+          id: "wks_child_wt",
+          projectId: "proj_kmp",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dirChildWt,
+          title: "【质量】客户端业务码分流",
+          branch: "feat/a1-a2",
+          parentWorkspaceId: "wks_proj",
+        },
+      ],
+      agents,
+    });
+
+    const service = createService();
+    await service.setHubEnabled(paseo, {
+      workspaceId: "wks_proj",
+      enabled: true,
+      title: "【个人】项目推进",
+      coordinatorAgentId: "coord_proj",
+    });
+    // 主对话名下挂两条主线任务，验证后续派出子对话不会被错误嵌套到 T1 下面
+    await service.createTask(
+      paseo,
+      {
+        workspaceId: "wks_proj",
+        title: "质量大盘对齐",
+        status: "in_progress",
+        agentId: "coord_proj",
+      },
+      "coord_proj",
+    );
+    await service.createTask(
+      paseo,
+      { workspaceId: "wks_proj", title: "实验放量核对", status: "todo" },
+      "coord_proj",
+    );
+
+    // 仅存在 parentWorkspaceId 绝不自动并入父工作项
+    expect(await service.getBadge(paseo, "wks_child_wt")).toBeNull();
+    expect(await service.getBadge(paseo, "wks_child_wt", "agent_wt_unrelated")).toBeNull();
+
+    // 主对话通过原生 create_agent 在子 worktree 派出子对话 -> 自动收拢为顶层任务（非 T1.1）
+    const paseoWithChild = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_proj",
+          projectId: "proj_kmp",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dirProj,
+          title: "【个人】项目推进",
+          branch: "main",
+        },
+        {
+          id: "wks_child_wt",
+          projectId: "proj_kmp",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dirChildWt,
+          title: "【质量】客户端业务码分流",
+          branch: "feat/a1-a2",
+          parentWorkspaceId: "wks_proj",
+        },
+      ],
+      agents: [
+        ...agents,
+        {
+          id: "agent_wt_child",
+          workspaceId: "wks_child_wt",
+          provider: "codex",
+          status: "running",
+          model: "gpt-6.3-astra",
+          title: "客户端业务码分流（A1+A2）",
+          cwd: dirChildWt,
+          background: false,
+          updatedAt: now,
+          labels: { "paseo.parent-agent-id": "coord_proj" },
+        },
+      ],
+    });
+    await service.handleAgentCreateAfter(paseoWithChild, {
+      id: "agent_wt_child",
+      workspaceId: "wks_child_wt",
+      parentAgentId: "coord_proj",
+      title: "客户端业务码分流（A1+A2）",
+      background: false,
+      metadata: {},
+    });
+
+    // 主对话随后再调 hub_create_task(agentId: agent_wt_child) -> 原地升级合并，绝不产生重复任务
+    const registered = await service.createTask(
+      paseoWithChild,
+      {
+        workspaceId: "wks_proj",
+        title: "A1+A2 客户端业务码分流与频控节流",
+        status: "in_progress",
+        agentId: "agent_wt_child",
+      },
+      "coord_proj",
+    );
+    const childTasks = registered.snapshot.tasks.filter((t) => t.agent?.id === "agent_wt_child");
+    expect(childTasks).toHaveLength(1);
+    expect(childTasks[0]?.parentTaskId).toBeNull();
+    expect(childTasks[0]?.code).toBe("T3");
+    expect(childTasks[0]?.title).toBe("A1+A2 客户端业务码分流与频控节流");
+
+    // 侧边栏徽标核验：主工作区展示全局统计；子工作区仅显示「归属 · 【个人】项目推进」，绝不抄父总数或内部编号 T3
+    const homeBadge = await service.getBadge(paseoWithChild, "wks_proj");
+    expect(homeBadge?.badgeKind).toBe("home");
+    expect(homeBadge?.compactLabel).toBe("2 进行中 · 1 待推进");
+
+    const memberBadge = await service.getBadge(paseoWithChild, "wks_child_wt");
+    expect(memberBadge?.badgeKind).toBe("member");
+    expect(memberBadge?.compactLabel).toBe("归属 · 【个人】项目推进");
+    expect(memberBadge?.compactLabel).not.toContain("进行中");
+    expect(memberBadge?.compactLabel).not.toContain("T3");
+
+    // 当子工作区自身任务进入阻塞态时，徽标才附加「阻塞中」提示
+    await service.updateTask(paseoWithChild, {
+      workspaceId: "wks_proj",
+      taskId: childTasks[0]!.id,
+      status: "blocked",
+      blockerNote: "等待服务端下发白名单",
+    });
+    const blockedMemberBadge = await service.getBadge(paseoWithChild, "wks_child_wt");
+    expect(blockedMemberBadge?.badgeKind).toBe("member");
+    expect(blockedMemberBadge?.tone).toBe("danger");
+    expect(blockedMemberBadge?.compactLabel).toBe("归属 · 【个人】项目推进 · 阻塞中");
+  });
+
+  test("Plan B: upgrades v4 state losslessly to v5 and supports hub_list_hubs + hub_enable(createNew/hubId/leave)", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-v4-"));
+    tempDirs.push(dir);
+
+    const v4Path = getHubStatePath("wks_legacy_v4");
+    await mkdir(path.dirname(v4Path), { recursive: true });
+    await writeFile(
+      v4Path,
+      JSON.stringify({
+        version: 4,
+        rootWorkspaceId: "wks_legacy_v4",
+        enabled: true,
+        revision: 9,
+        title: "历史 v4 工作项",
+        prefix: "T",
+        goal: "持续推进质量专项",
+        coordinatorAgentId: "agent_coord_v4",
+        linkedAgentIds: ["agent_ext_v4"],
+        attachedWorkspaceIds: ["wks_old_attached"],
+        detachedWorkspaceIds: [],
+        tasks: [
+          {
+            id: "tsk_v4_1",
+            code: "T1",
+            parentTaskId: null,
+            title: "治理崩溃",
+            titleLocked: true,
+            description: "",
+            status: "in_progress",
+            blockedBy: [],
+            blockerNote: "",
+            agentId: "agent_task_v4",
+            workspaceId: null,
+            branch: null,
+            deliverables: [],
+            updates: [],
+            createdAt: "2026-12-10T00:00:00.000Z",
+            updatedAt: "2026-12-10T00:00:00.000Z",
+          },
+        ],
+        nextTaskNumber: 2,
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      }),
+      "utf8",
+    );
+
+    const upgraded = await readStoredHub("wks_legacy_v4");
+    expect(upgraded?.version).toBe(5);
+    expect(upgraded?.id).toBe("wks_legacy_v4");
+    expect(upgraded?.homeWorkspaceId).toBe("wks_legacy_v4");
+    expect(upgraded?.memberAgentIds).toEqual(
+      expect.arrayContaining(["agent_coord_v4", "agent_ext_v4", "agent_task_v4"]),
+    );
+
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_legacy_v4",
+          projectId: "proj_1",
+          projectDisplayName: "Demo",
+          workspaceDirectory: dir,
+          title: "历史 v4 工作项",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "agent_tool_user",
+          workspaceId: "wks_legacy_v4",
+          provider: "antigravity",
+          status: "running",
+          model: "gemini-4-neon",
+          title: "工具测试对话",
+          cwd: dir,
+          background: false,
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    const service = createService();
+    const hooks = new Map<
+      string,
+      (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>
+    >();
+    attachHubHooks(
+      {
+        addHook(
+          name: string,
+          fn: (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>,
+        ) {
+          hooks.set(name, fn);
+          return () => hooks.delete(name);
+        },
+      } as unknown as Parameters<typeof attachHubHooks>[0],
+      service,
+    );
+
+    const openRes = (await hooks.get("agent.open.before")!(
+      {
+        request: {
+          agentId: "agent_tool_user",
+          workspaceId: "wks_legacy_v4",
+          background: false,
+          purpose: "interactive",
+          capabilities: { appendSystemPrompt: true },
+          labels: {},
+          metadata: {},
+          tools: [],
+        },
+      },
+      { paseo },
+    )) as {
+      tools: Array<{
+        name: string;
+        execute: (
+          input: unknown,
+          ctx: { agent: { id: string; workspaceId: string; title: string }; paseo: PaseoApi },
+        ) => Promise<{ text: string; isError?: boolean }>;
+      }>;
+    };
+
+    const toolCtx = {
+      agent: { id: "agent_tool_user", workspaceId: "wks_legacy_v4", title: "工具测试对话" },
+      paseo,
+    };
+
+    const listTool = openRes.tools.find((t) => t.name === "hub_list_hubs")!;
+    const enableTool = openRes.tools.find((t) => t.name === "hub_enable")!;
+
+    const listed1 = await listTool.execute({}, toolCtx);
+    expect(listed1.text).toContain("历史 v4 工作项");
+
+    const created = await enableTool.execute(
+      { createNew: true, title: "独立新专项", setCurrentAsCoordinator: true },
+      toolCtx,
+    );
+    expect(created.isError).toBeUndefined();
+    expect(created.text).toContain("独立新专项");
+
+    const listed2 = await listTool.execute({}, toolCtx);
+    expect(listed2.text).toContain("独立新专项（当前所属）");
+
+    // 切回历史工作项，然后移出
+    const switched = await enableTool.execute({ hubId: "wks_legacy_v4" }, toolCtx);
+    expect(switched.text).toContain("已将当前对话加入工作项「历史 v4 工作项」");
+
+    const left = await enableTool.execute({ leave: true }, toolCtx);
+    expect(left.text).toContain("已将当前对话移出所属工作项");
+    expect(await service.getBadge(paseo, "wks_legacy_v4", "agent_tool_user")).toBeNull();
   });
 });

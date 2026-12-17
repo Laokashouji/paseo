@@ -20,16 +20,32 @@ function mapBadgeTone(tone: HubSummaryBadge["tone"]): WorkspaceRowBadgeTone {
   }
 }
 
+function mapBadgeIcon(kind: HubSummaryBadge["badgeKind"]): string {
+  switch (kind) {
+    case "member":
+      return "Link2";
+    case "multi":
+      return "Layers";
+    case "home":
+    default:
+      return "ListTodo";
+  }
+}
+
 export function HubSidebarBadge({
   workspaceId,
 }: PluginWorkspaceRowBadgeItemProps): ReactElement | null {
   const badge = useHubBadge(workspaceId);
 
-  if (!badge || !badge.enabled || !badge.compactLabel) {
+  if (!badge || !badge.enabled || badge.badgeKind === "none" || !badge.compactLabel) {
     return null;
   }
 
   return (
-    <WorkspaceRowBadge icon="ListTodo" label={badge.compactLabel} tone={mapBadgeTone(badge.tone)} />
+    <WorkspaceRowBadge
+      icon={mapBadgeIcon(badge.badgeKind)}
+      label={badge.compactLabel}
+      tone={mapBadgeTone(badge.tone)}
+    />
   );
 }

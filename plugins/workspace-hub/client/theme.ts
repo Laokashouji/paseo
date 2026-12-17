@@ -218,32 +218,53 @@ export function subscribeHubEnabledChanges(listener: HubEnabledListener): () => 
   };
 }
 
+export function resolveCoordinatorWorkspaceId(
+  snapshot: HubSnapshot,
+  fallbackWorkspaceId: string,
+): string {
+  if (snapshot.coordinatorAgentId) {
+    const coord = snapshot.activeAgents.find((a) => a.id === snapshot.coordinatorAgentId);
+    if (coord?.workspaceId) return coord.workspaceId;
+  }
+  return (
+    snapshot.homeWorkspaceId ?? snapshot.workspaces.find((w) => w.isRoot)?.id ?? fallbackWorkspaceId
+  );
+}
+
 function resolveHeaderLabelFromBadge(badge: HubSummaryBadge): string {
-  if (!badge.enabled) return "任务";
+  if (!badge.enabled || badge.badgeKind === "none") return "任务";
+  if (badge.badgeKind === "member") {
+    return badge.blockedCount > 0 ? "任务 · 阻塞中" : "任务";
+  }
   if (badge.blockedCount > 0) return `任务 · ${badge.blockedCount} 阻塞中`;
   if (badge.inProgressCount > 0) return `任务 · ${badge.inProgressCount} 进行中`;
   if (badge.todoCount > 0) return `任务 · ${badge.todoCount} 待推进`;
   return "任务";
 }
 
-export function syncHeaderLabelsFromBadge(workspaceId: string, badge: HubSummaryBadge): void {
+export function syncHeaderLabelsFromBadge(
+  workspaceId: string,
+  badge: HubSummaryBadge | null,
+): void {
   const reg = activeHeaderButtons.get(workspaceId);
   if (reg) {
-    reg.update({ label: resolveHeaderLabelFromBadge(badge) });
+    reg.update({ label: badge ? resolveHeaderLabelFromBadge(badge) : "任务" });
   }
 }
 
 export function syncHeaderLabelsFromSnapshot(snapshot: HubSnapshot): void {
-  const label = resolveHeaderLabelFromBadge(snapshot.summary);
-  const memberIds = new Set<string>([snapshot.rootWorkspaceId]);
-  for (const ws of snapshot.workspaces) {
-    memberIds.add(ws.id);
-  }
-  for (const wsId of memberIds) {
-    const reg = activeHeaderButtons.get(wsId);
+  const targetWsIds = new Set<string>();
+  if (snapshot.homeWorkspaceId && snapshot.summary.badgeKind === "home") {
+    const reg = activeHeaderButtons.get(snapshot.homeWorkspaceId);
     if (reg) {
-      reg.update({ label });
+      reg.update({ label: resolveHeaderLabelFromBadge(snapshot.summary) });
     }
+    targetWsIds.add(snapshot.homeWorkspaceId);
+  }
+  if (snapshot.currentWorkspaceId) {
+    targetWsIds.add(snapshot.currentWorkspaceId);
+  }
+  for (const wsId of targetWsIds) {
     for (const listener of hubEnabledListeners) {
       listener(wsId, snapshot.enabled);
     }

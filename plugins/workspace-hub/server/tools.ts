@@ -161,52 +161,160 @@ async function applyToolTaskUpdate(
   return { message: `已创建并同步任务 [${created.code}]。` };
 }
 
+interface HubEnableInput {
+  hubId?: string;
+  createNew?: boolean;
+  leave?: boolean;
+  enabled?: boolean;
+  workspaceId?: string;
+  title?: string;
+  goal?: string;
+  prefix?: string;
+  setCurrentAsCoordinator?: boolean;
+}
+
+async function executeHubEnableToggle(
+  service: WorkspaceHubService,
+  paseo: PaseoApi,
+  agent: { id: string; workspaceId: string | null },
+  input: HubEnableInput,
+): Promise<{ text: string; isError?: boolean }> {
+  const targetWorkspaceId = input.workspaceId?.trim() || agent.workspaceId;
+  if (!targetWorkspaceId) {
+    return {
+      text: "当前对话未绑定任何工作空间，请显式传入 workspaceId 或 hubId。",
+      isError: true,
+    };
+  }
+  const enabled = input.enabled ?? true;
+  const snapshot = await service.setHubEnabled(paseo, {
+    workspaceId: targetWorkspaceId,
+    ...(input.hubId?.trim() ? { hubId: input.hubId.trim() } : {}),
+    enabled,
+    ...(input.title !== undefined ? { title: input.title } : {}),
+    ...(input.goal !== undefined ? { goal: input.goal } : {}),
+    ...(input.prefix !== undefined ? { prefix: input.prefix } : {}),
+    ...(enabled ? { initialAgentId: agent.id } : {}),
+    ...(enabled && input.setCurrentAsCoordinator ? { coordinatorAgentId: agent.id } : {}),
+  });
+  if (!enabled) {
+    return { text: `已暂停工作项「${snapshot.title}」（已有任务已保留在本地）。` };
+  }
+  const coordNote = snapshot.coordinatorAgentId === agent.id ? "，并已将当前对话设为主对话" : "";
+  const summary = snapshot.summary.compactLabel || "暂无任务";
+  return {
+    text: `已开启工作项「${snapshot.title}」${coordNote}（${summary}）。当前会话可直接调用 hub_get_tasks / hub_create_task / hub_update_task / hub_propose_tasks。\n\n${formatTasksForTool(snapshot, agent.id)}`,
+  };
+}
+
 export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefinition[] {
+  const hubListHubs = defineAgentTool({
+    name: "hub_list_hubs",
+    title: "Workspace Hub: List active work items",
+    description:
+      "List all active independent work items (工作项) across workspaces, including their hubId, title, overview, and task counts, so this conversation can join or switch to an existing work item via hub_enable.",
+    input: z.object({}),
+    async execute(_input, { agent, paseo }) {
+      const hubs = await service.listHubs();
+      const current = await resolveAgentHubRoot(service, paseo, agent);
+      if (hubs.length === 0) {
+        return { text: "当前没有任何已开启的工作项。可调用 hub_enable 创建一个新工作项。" };
+      }
+      const lines = hubs.map((h) => {
+        const mark = h.hubId === current ? "（当前所属）" : "";
+        const goal = h.goal ? ` — ${h.goal.replace(/\s+/g, " ").slice(0, 80)}` : "";
+        return `- [${h.hubId}] ${h.title}${mark} · ${h.summary.compactLabel || "暂无任务"}${goal}`;
+      });
+      return { text: `当前活跃工作项（${hubs.length} 个）：\n${lines.join("\n")}` };
+    },
+  });
+
   const hubEnable = defineAgentTool({
     name: "hub_enable",
-    title: "Workspace Hub: Enable or pause task coordination",
+    title: "Workspace Hub: Create, join, switch, or pause work item",
     description:
-      "Enable (default) or pause Workspace Hub task coordination for the current workspace (or specified workspaceId). Immediately recognizes active conversations as tasks, surfaces the sidebar panel and composer pill, and unlocks all hub_* tools in the same turn without restarting the conversation.",
+      "Create a new independent work item (createNew=true), join/switch this conversation into an existing work item (hubId), detach this conversation (leave=true), or enable/pause the workspace's default work item. All hub_* tools work immediately in the same turn.",
     input: z.object({
+      hubId: z
+        .string()
+        .optional()
+        .describe("Existing work item hubId to join/switch this conversation into."),
+      createNew: z
+        .boolean()
+        .optional()
+        .describe(
+          "Set true to create a brand-new independent work item (useful when one workspace hosts multiple unrelated work items).",
+        ),
+      leave: z
+        .boolean()
+        .optional()
+        .describe("Set true to detach this conversation from its current work item."),
       enabled: z
         .boolean()
         .optional()
-        .describe("Set true to enable task coordination (default: true), or false to pause it."),
+        .describe("Set true to enable (default: true), or false to pause the work item."),
       workspaceId: z
         .string()
         .optional()
-        .describe("Optional target workspaceId; defaults to the current conversation's workspace."),
-      goal: z.string().optional().describe("Optional concise multi-line workspace overview."),
+        .describe("Optional anchor workspaceId; defaults to the current conversation's workspace."),
+      title: z.string().optional().describe("Work item title (required when createNew=true)."),
+      goal: z.string().optional().describe("Optional concise multi-line work item overview."),
       prefix: z.string().optional().describe("Optional short task code prefix (e.g. T, E2E)."),
       setCurrentAsCoordinator: z
         .boolean()
         .optional()
-        .describe(
-          "When enabling, designate the current conversation as the workspace coordinator (主对话).",
-        ),
+        .describe("Designate the current conversation as the work item coordinator (主对话)."),
     }),
     async execute(input, { agent, paseo }) {
-      const targetWorkspaceId = input.workspaceId?.trim() || agent.workspaceId;
-      if (!targetWorkspaceId) {
-        return { text: "当前对话未绑定任何工作空间，请显式传入 workspaceId。", isError: true };
+      if (input.leave) {
+        const currentHubId = await resolveAgentHubRoot(service, paseo, agent);
+        if (!currentHubId) return { text: "当前对话未归属任何工作项。" };
+        await service.leaveHub(paseo, {
+          hubId: currentHubId,
+          agentId: agent.id,
+          workspaceId: agent.workspaceId ?? undefined,
+        });
+        return { text: "已将当前对话移出所属工作项。" };
       }
-      const enabled = input.enabled ?? true;
-      const snapshot = await service.setHubEnabled(paseo, {
-        workspaceId: targetWorkspaceId,
-        enabled,
-        ...(input.goal !== undefined ? { goal: input.goal } : {}),
-        ...(input.prefix !== undefined ? { prefix: input.prefix } : {}),
-        ...(enabled && input.setCurrentAsCoordinator ? { coordinatorAgentId: agent.id } : {}),
-      });
-      if (!enabled) {
-        return { text: `已暂停工作空间「${snapshot.title}」的任务协同（已有任务已保留在本地）。` };
+
+      if (input.hubId?.trim() && input.enabled !== false) {
+        const snapshot = await service.joinHub(paseo, {
+          hubId: input.hubId.trim(),
+          agentId: agent.id,
+          workspaceId: agent.workspaceId ?? undefined,
+        });
+        if (input.setCurrentAsCoordinator) {
+          await service.setCoordinator(paseo, {
+            workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
+            agentId: agent.id,
+          });
+        }
+        return {
+          text: `已将当前对话加入工作项「${snapshot.title}」（${snapshot.summary.compactLabel || "暂无任务"}）。\n\n${formatTasksForTool(snapshot, agent.id)}`,
+        };
       }
-      const coordNote =
-        snapshot.coordinatorAgentId === agent.id ? "，并已将当前对话设为主对话" : "";
-      const summary = snapshot.summary.compactLabel || "暂无任务";
-      return {
-        text: `已为工作空间「${snapshot.title}」开启任务协同${coordNote}（${summary}）。当前会话可直接调用 hub_get_tasks / hub_create_task / hub_update_task / hub_propose_tasks。\n\n${formatTasksForTool(snapshot, agent.id)}`,
-      };
+
+      if (input.createNew) {
+        const title = input.title?.trim();
+        if (!title) {
+          return { text: "创建独立工作项（createNew=true）时请提供 title。", isError: true };
+        }
+        const snapshot = await service.createHub(paseo, {
+          title,
+          homeWorkspaceId: input.workspaceId?.trim() || agent.workspaceId,
+          goal: input.goal,
+          prefix: input.prefix,
+          initialAgentId: agent.id,
+          setAsCoordinator: input.setCurrentAsCoordinator,
+        });
+        const coordNote =
+          snapshot.coordinatorAgentId === agent.id ? "，并已将当前对话设为主对话" : "";
+        return {
+          text: `已创建独立工作项「${snapshot.title}」（${snapshot.hubId}）${coordNote}。\n\n${formatTasksForTool(snapshot, agent.id)}`,
+        };
+      }
+
+      return executeHubEnableToggle(service, paseo, agent, input);
     },
   });
 
@@ -499,6 +607,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
   });
 
   return [
+    hubListHubs,
     hubEnable,
     hubGetTasks,
     hubReadTask,

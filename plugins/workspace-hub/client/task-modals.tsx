@@ -911,10 +911,12 @@ export function WorkspaceSettingsBody({
     const run = async () => {
       setRefreshingSummary(true);
       try {
-        const next = await refreshSummary({ workspaceId: snapshot.rootWorkspaceId });
+        const next = await refreshSummary({
+          workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
+        });
         onUpdated(next);
         setGoal(next.goal);
-        toast.show(next.goal ? "已更新工作区概览" : "当前暂无可总结的任务", { variant: "info" });
+        toast.show(next.goal ? "已更新工作项概览" : "当前暂无可总结的任务", { variant: "info" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -922,14 +924,22 @@ export function WorkspaceSettingsBody({
       }
     };
     void run();
-  }, [busy, onUpdated, refreshSummary, refreshingSummary, snapshot.rootWorkspaceId, toast]);
+  }, [
+    busy,
+    onUpdated,
+    refreshSummary,
+    refreshingSummary,
+    snapshot.hubId,
+    snapshot.rootWorkspaceId,
+    toast,
+  ]);
 
   const handleSave = useCallback(() => {
     const run = async () => {
       setBusy(true);
       try {
         const next = await updateBrief({
-          workspaceId: snapshot.rootWorkspaceId,
+          workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
           title: title.trim() || undefined,
           prefix: prefix.trim() || undefined,
           goal: goal.trim(),
@@ -937,7 +947,7 @@ export function WorkspaceSettingsBody({
         });
         onUpdated(next);
         onDone();
-        toast.show("已更新工作空间配置", { variant: "success" });
+        toast.show("已更新工作项配置", { variant: "success" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -951,6 +961,7 @@ export function WorkspaceSettingsBody({
     onDone,
     onUpdated,
     prefix,
+    snapshot.hubId,
     snapshot.rootWorkspaceId,
     title,
     toast,
@@ -962,12 +973,13 @@ export function WorkspaceSettingsBody({
       setBusy(true);
       try {
         const next = await setHubEnabled({
-          workspaceId: snapshot.rootWorkspaceId,
+          workspaceId: snapshot.homeWorkspaceId || snapshot.currentWorkspaceId,
+          hubId: snapshot.hubId || snapshot.rootWorkspaceId,
           enabled: false,
         });
         onUpdated(next);
         onDone();
-        toast.show("已暂停任务协同，历史任务已保留", { variant: "info" });
+        toast.show("已暂停当前工作项，历史任务已保留", { variant: "info" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -975,7 +987,16 @@ export function WorkspaceSettingsBody({
       }
     };
     void run();
-  }, [onDone, onUpdated, setHubEnabled, snapshot.rootWorkspaceId, toast]);
+  }, [
+    onDone,
+    onUpdated,
+    setHubEnabled,
+    snapshot.currentWorkspaceId,
+    snapshot.homeWorkspaceId,
+    snapshot.hubId,
+    snapshot.rootWorkspaceId,
+    toast,
+  ]);
 
   const isGitRepo = useMemo(
     () => snapshot.workspaces.some((ws) => ws.readiness !== "non_git"),
@@ -991,7 +1012,7 @@ export function WorkspaceSettingsBody({
           <TextInput
             value={title}
             onChangeText={setTitle}
-            placeholder="工作空间名称"
+            placeholder="工作项名称"
             placeholderTextColor={theme.colors.foregroundMuted}
             style={themed.styles.input}
           />
@@ -1011,7 +1032,7 @@ export function WorkspaceSettingsBody({
 
       <View style={styles.field}>
         <View style={styles.labelRow}>
-          <Text style={themed.styles.label}>工作区概览</Text>
+          <Text style={themed.styles.label}>工作项概览</Text>
           <Pressable
             accessibilityRole="button"
             disabled={summaryBusy || busy}
@@ -1061,9 +1082,9 @@ export function WorkspaceSettingsBody({
       <View style={themed.styles.dangerBox}>
         <View style={styles.dangerRow}>
           <View style={styles.flexCol}>
-            <Text style={themed.styles.toggleTitle}>暂停当前工作空间任务协同</Text>
+            <Text style={themed.styles.toggleTitle}>暂停当前工作项</Text>
             <Text style={themed.styles.toggleHint}>
-              停止跨对话增量同步；已有任务和约束保存在本地，随时可重新开启恢复。
+              停止此工作项的跨对话增量同步；已有任务和约束保存在本地，随时可重新开启恢复。
             </Text>
           </View>
           {confirmDisable ? (
@@ -1135,7 +1156,7 @@ export function WorkspaceSettingsModal({
   const handleClose = useCallback(() => onOpenChange(false), [onOpenChange]);
 
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="工作空间配置" icon={modalIcon}>
+    <Modal open={open} onOpenChange={onOpenChange} title="工作项配置" icon={modalIcon}>
       <Modal.Content>
         <WorkspaceSettingsBody
           active={open}
