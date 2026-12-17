@@ -9,6 +9,7 @@ import {
   deleteTaskRpc,
   forkTaskToNewAgentRpc,
   integrateBranchRpc,
+  listLinkableAgentsRpc,
   spawnTaskAgentRpc,
   updateTaskRpc,
 } from "../shared/rpc.js";
@@ -18,6 +19,7 @@ import {
   type HubSnapshot,
   type HubTaskItem,
   type HubWorkspaceMember,
+  type LinkableAgent,
   type LinkedAgentInfo,
   type TaskStatus,
 } from "../shared/schema.js";
@@ -51,12 +53,6 @@ function createThemedStyles(theme: PluginTheme) {
         borderRadius: 4,
         backgroundColor: statusColor(theme, "in_progress"),
       },
-      needs_decision: {
-        width: 7,
-        height: 7,
-        borderRadius: 4,
-        backgroundColor: statusColor(theme, "needs_decision"),
-      },
       blocked: {
         width: 7,
         height: 7,
@@ -71,11 +67,6 @@ function createThemedStyles(theme: PluginTheme) {
         ...statusChipBase,
         borderColor: statusColor(theme, "in_progress"),
         backgroundColor: withAlpha(statusColor(theme, "in_progress"), 0.14),
-      },
-      needs_decision: {
-        ...statusChipBase,
-        borderColor: statusColor(theme, "needs_decision"),
-        backgroundColor: withAlpha(statusColor(theme, "needs_decision"), 0.14),
       },
       blocked: {
         ...statusChipBase,
@@ -476,6 +467,7 @@ function LinkedAgentRow({
             {agent.title}
           </Text>
           <Text numberOfLines={1} style={themed.styles.agentMeta}>
+            {agent.isExternal && agent.workspaceTitle ? `跨区 · ${agent.workspaceTitle} · ` : ""}
             {agent.provider}
             {agent.model ? ` · ${agent.model}` : ""}
             {running ? " · 运行中" : ""}
@@ -804,12 +796,13 @@ function TransferCandidateRow({
   disabled: boolean;
   theme: PluginTheme;
   themed: DetailThemed;
-  onSelect: (agent: LinkedAgentInfo) => void;
+  onSelect: (agent: { id: string; title: string }) => void;
 }): ReactElement {
   const handlePress = useCallback(() => onSelect(agent), [agent, onSelect]);
   let roleTag: string | null = null;
   if (isCurrent) roleTag = "当前对话";
   else if (agent.isCoordinator) roleTag = "主对话";
+  else if (agent.isExternal && agent.workspaceTitle) roleTag = agent.workspaceTitle;
 
   return (
     <Pressable
@@ -822,13 +815,138 @@ function TransferCandidateRow({
       <Text numberOfLines={1} style={themed.styles.subTitle}>
         {agent.title}
       </Text>
-      {roleTag ? <Text style={themed.styles.transferTag}>{roleTag}</Text> : null}
+      {roleTag ? (
+        <Text numberOfLines={1} style={themed.styles.transferTag}>
+          {roleTag}
+        </Text>
+      ) : null}
     </Pressable>
+  );
+}
+
+function ExternalTransferRow({
+  agent,
+  disabled,
+  theme,
+  themed,
+  onSelect,
+}: {
+  agent: LinkableAgent;
+  disabled: boolean;
+  theme: PluginTheme;
+  themed: DetailThemed;
+  onSelect: (agent: { id: string; title: string }) => void;
+}): ReactElement {
+  const handlePress = useCallback(
+    () => onSelect({ id: agent.id, title: agent.title }),
+    [agent.id, agent.title, onSelect],
+  );
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={handlePress}
+      style={themed.styles.transferRow}
+    >
+      <Icon name="ArrowUpRight" size={13} color={theme.colors.foregroundMuted} />
+      <View style={styles.agentTextCol}>
+        <Text numberOfLines={1} style={themed.styles.subTitle}>
+          {agent.title}
+        </Text>
+        <Text numberOfLines={1} style={themed.styles.agentMeta}>
+          {agent.workspaceTitle} · {agent.provider}
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+
+function ExternalAgentPickerSection({
+  rootWorkspaceId,
+  disabled,
+  theme,
+  themed,
+  onSelect,
+}: {
+  rootWorkspaceId: string;
+  disabled: boolean;
+  theme: PluginTheme;
+  themed: DetailThemed;
+  onSelect: (agent: { id: string; title: string }) => void;
+}): ReactElement {
+  const listLinkableAgents = useRpc(listLinkableAgentsRpc);
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [candidates, setCandidates] = useState<LinkableAgent[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    const timer = setTimeout(() => {
+      const load = async () => {
+        try {
+          const res = await listLinkableAgents({
+            rootWorkspaceId,
+            query: query.trim() || undefined,
+          });
+          if (active) setCandidates(res.agents);
+        } catch {
+          if (active) setCandidates([]);
+        } finally {
+          if (active) setLoading(false);
+        }
+      };
+      void load();
+    }, 120);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [listLinkableAgents, query, rootWorkspaceId]);
+
+  const visibleLimit = query.trim() ? 8 : 4;
+  let listContent: ReactElement;
+  if (loading) {
+    listContent = <Text style={themed.styles.emptyHint}>正在读取最近活跃对话…</Text>;
+  } else if (candidates.length === 0) {
+    listContent = <Text style={themed.styles.emptyHint}>没有匹配的其他工作区活跃对话</Text>;
+  } else {
+    listContent = (
+      <View style={styles.externalList}>
+        {candidates.slice(0, visibleLimit).map((cand) => (
+          <ExternalTransferRow
+            key={cand.id}
+            agent={cand}
+            disabled={disabled}
+            theme={theme}
+            themed={themed}
+            onSelect={onSelect}
+          />
+        ))}
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.externalBlock}>
+      <Text style={themed.styles.emptyHint}>
+        {query.trim() ? "搜索结果：" : "最近活跃对话（输入关键词可搜全部）："}
+      </Text>
+      <TextInput
+        value={query}
+        onChangeText={setQuery}
+        placeholder="搜标题、工作区名或对话编号…"
+        placeholderTextColor={theme.colors.foregroundMuted}
+        style={themed.styles.smallInput}
+      />
+      {listContent}
+    </View>
   );
 }
 
 function TaskDispatchSection({
   task,
+  rootWorkspaceId,
   currentAgentId,
   forkSourceAgentId,
   transferCandidates,
@@ -843,6 +961,7 @@ function TaskDispatchSection({
   onTransferTo,
 }: {
   task: HubTaskItem;
+  rootWorkspaceId: string;
   currentAgentId: string | null;
   forkSourceAgentId: string | null;
   transferCandidates: readonly LinkedAgentInfo[];
@@ -854,17 +973,15 @@ function TaskDispatchSection({
   onAdvance: () => void;
   onFork: () => void;
   onToggleTransfer: () => void;
-  onTransferTo: (agent: LinkedAgentInfo) => void;
+  onTransferTo: (agent: { id: string; title: string }) => void;
 }): ReactElement | null {
   if (task.status === "done") return null;
-  if (!canAdvanceInCurrent && !forkSourceAgentId && transferCandidates.length === 0) {
-    return null;
-  }
 
   const forkLabel =
     forkSourceAgentId && currentAgentId && forkSourceAgentId !== currentAgentId
       ? "Fork 原对话处理"
       : "Fork 处理";
+  const transferLabel = task.agent ? "转交 / 拉入" : "关联已有对话";
 
   return (
     <View style={styles.section}>
@@ -891,35 +1008,44 @@ function TaskDispatchSection({
             <Text style={themed.styles.miniBtnTextFg}>{forkLabel}</Text>
           </Pressable>
         ) : null}
-        {transferCandidates.length > 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={busy}
-            onPress={onToggleTransfer}
-            style={themed.styles.miniBtnSurface}
-          >
-            <Icon name="ArrowRightLeft" size={13} color={theme.colors.foregroundMuted} />
-            <Text style={themed.styles.miniBtnTextFg}>
-              {showTransferPicker ? "收起转交" : "转交"}
-            </Text>
-          </Pressable>
-        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={onToggleTransfer}
+          style={themed.styles.miniBtnSurface}
+        >
+          <Icon name="ArrowRightLeft" size={13} color={theme.colors.foregroundMuted} />
+          <Text style={themed.styles.miniBtnTextFg}>
+            {showTransferPicker ? "收起选择" : transferLabel}
+          </Text>
+        </Pressable>
       </View>
 
-      {showTransferPicker && transferCandidates.length > 0 ? (
+      {showTransferPicker ? (
         <View style={themed.styles.pickerBox}>
-          <Text style={themed.styles.emptyHint}>选择要接手该任务的对话：</Text>
-          {transferCandidates.map((cand) => (
-            <TransferCandidateRow
-              key={cand.id}
-              agent={cand}
-              isCurrent={cand.id === currentAgentId}
-              disabled={busy}
-              theme={theme}
-              themed={themed}
-              onSelect={onTransferTo}
-            />
-          ))}
+          {transferCandidates.length > 0 ? (
+            <>
+              <Text style={themed.styles.emptyHint}>本任务组内对话：</Text>
+              {transferCandidates.map((cand) => (
+                <TransferCandidateRow
+                  key={cand.id}
+                  agent={cand}
+                  isCurrent={cand.id === currentAgentId}
+                  disabled={busy}
+                  theme={theme}
+                  themed={themed}
+                  onSelect={onTransferTo}
+                />
+              ))}
+            </>
+          ) : null}
+          <ExternalAgentPickerSection
+            rootWorkspaceId={rootWorkspaceId}
+            disabled={busy}
+            theme={theme}
+            themed={themed}
+            onSelect={onTransferTo}
+          />
         </View>
       ) : null}
     </View>
@@ -1304,7 +1430,7 @@ export function TaskDetailPane({
   ]);
 
   const handleTransferTo = useCallback(
-    (target: LinkedAgentInfo) => {
+    (target: { id: string; title: string }) => {
       if (busy) return;
       setShowTransferPicker(false);
       void runMutation(
@@ -1315,8 +1441,8 @@ export function TaskDetailPane({
             agentId: target.id,
           }),
         target.id === currentAgentId
-          ? `已将 ${task.code} 转交给当前对话`
-          : `已将 ${task.code} 转交给「${target.title}」`,
+          ? `已将 ${task.code} 关联给当前对话`
+          : `已将 ${task.code} 关联给「${target.title}」`,
       );
     },
     [
@@ -1497,6 +1623,7 @@ export function TaskDetailPane({
 
         <TaskDispatchSection
           task={task}
+          rootWorkspaceId={snapshot.rootWorkspaceId}
           currentAgentId={currentAgentId}
           forkSourceAgentId={forkSourceAgentId}
           transferCandidates={transferCandidates}
@@ -1645,6 +1772,8 @@ const styles = StyleSheet.create({
   colGap8: { gap: 8 },
   agentMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8 },
   agentTextCol: { flex: 1, gap: 1 },
+  externalBlock: { gap: 6, marginTop: 4 },
+  externalList: { gap: 2 },
   spawnRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   updatesList: { gap: 8, marginTop: 4 },
   deleteConfirmRow: { flexDirection: "row", alignItems: "center", gap: 8 },

@@ -1,32 +1,23 @@
 import { z } from "zod";
 
 export const HUB_META_ROOT_KEY = "workspace-hub.rootWorkspaceId";
+export const HUB_META_LEGACY_ROOT_KEY = "workspaceHub.rootWorkspaceId";
 export const HUB_META_ENABLED_KEY = "workspace-hub.enabled";
+export const HUB_META_LEGACY_ENABLED_KEY = "workspaceHub.enabled";
 export const AGENT_META_ROLE_KEY = "workspace-hub.role";
+export const AGENT_META_LEGACY_ROLE_KEY = "workspaceHub.role";
 export const AGENT_META_TASK_ID_KEY = "workspace-hub.taskId";
+export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
 
-export const TaskStatusSchema = z.enum([
-  "in_progress",
-  "needs_decision",
-  "blocked",
-  "todo",
-  "done",
-]);
+export const TaskStatusSchema = z.enum(["in_progress", "todo", "blocked", "done"]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
-export const TASK_STATUS_ORDER: readonly TaskStatus[] = [
-  "in_progress",
-  "needs_decision",
-  "blocked",
-  "todo",
-  "done",
-];
+export const TASK_STATUS_ORDER: readonly TaskStatus[] = ["in_progress", "todo", "blocked", "done"];
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
   in_progress: "进行中",
-  needs_decision: "待拍板",
+  todo: "待推进",
   blocked: "阻塞中",
-  todo: "待办",
   done: "已完成",
 };
 
@@ -82,6 +73,7 @@ export const StoredTaskSchema = z.object({
   code: z.string(),
   parentTaskId: z.string().nullable().default(null),
   title: z.string(),
+  titleLocked: z.boolean().default(false),
   description: z.string().default(""),
   status: TaskStatusSchema.default("todo"),
   blockedBy: z.array(z.string()).default([]),
@@ -104,6 +96,8 @@ export const StoredHubStateSchema = z.object({
   title: z.string().optional(),
   prefix: z.string().default("T"),
   goal: z.string().default(""),
+  summaryUpdatedAt: z.string().nullable().default(null),
+  summarySourceRevision: z.number().int().nonnegative().default(0),
   integrationBranch: z.string().nullable().default(null),
   pinnedConstraints: z.array(PinnedConstraintSchema).default([]),
   coordinatorAgentId: z.string().nullable().default(null),
@@ -112,6 +106,8 @@ export const StoredHubStateSchema = z.object({
   nextTaskNumber: z.number().int().positive().default(1),
   attachedWorkspaceIds: z.array(z.string()).default([]),
   detachedWorkspaceIds: z.array(z.string()).default([]),
+  linkedAgentIds: z.array(z.string()).default([]),
+  dismissedAgentIds: z.array(z.string()).default([]),
   lastInjectedRevisionByAgent: z.record(z.string(), z.number().int().nonnegative()).default({}),
   updatedAt: z.string(),
 });
@@ -151,6 +147,9 @@ export const LinkedAgentInfoSchema = z.object({
   id: z.string(),
   title: z.string(),
   workspaceId: z.string(),
+  workspaceTitle: z.string().nullable().default(null),
+  isExternal: z.boolean().default(false),
+  parentAgentId: z.string().nullable().default(null),
   status: z.string(),
   provider: z.string(),
   model: z.string().nullable(),
@@ -194,7 +193,6 @@ export const HubSummaryBadgeSchema = z.object({
   enabled: z.boolean(),
   revision: z.number().int().nonnegative(),
   inProgressCount: z.number().int().nonnegative(),
-  needsDecisionCount: z.number().int().nonnegative(),
   blockedCount: z.number().int().nonnegative(),
   todoCount: z.number().int().nonnegative(),
   doneCount: z.number().int().nonnegative(),
@@ -216,6 +214,8 @@ export const HubSnapshotSchema = z.object({
   title: z.string(),
   prefix: z.string(),
   goal: z.string(),
+  summaryUpdatedAt: z.string().nullable().default(null),
+  summaryGenerating: z.boolean().default(false),
   integrationBranch: z.string().nullable(),
   pinnedConstraints: z.array(PinnedConstraintSchema),
   coordinatorAgentId: z.string().nullable(),
@@ -243,3 +243,22 @@ export const LinkableWorkspaceSchema = z.object({
   aheadOfIntegration: z.number().int().nonnegative(),
 });
 export type LinkableWorkspace = z.infer<typeof LinkableWorkspaceSchema>;
+
+export const LinkableAgentSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  workspaceId: z.string(),
+  workspaceTitle: z.string(),
+  projectId: z.string().nullable(),
+  status: z.string(),
+  provider: z.string(),
+  model: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type LinkableAgent = z.infer<typeof LinkableAgentSchema>;
+
+export const SummaryModelOptionSchema = z.object({
+  value: z.string(),
+  label: z.string(),
+});
+export type SummaryModelOption = z.infer<typeof SummaryModelOptionSchema>;

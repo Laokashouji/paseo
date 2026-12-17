@@ -43,6 +43,8 @@ export function createEmptyStoredHub(rootWorkspaceId: string, title?: string): S
     ...(title ? { title } : {}),
     prefix: "T",
     goal: "",
+    summaryUpdatedAt: null,
+    summarySourceRevision: 0,
     integrationBranch: null,
     pinnedConstraints: [],
     coordinatorAgentId: null,
@@ -51,14 +53,79 @@ export function createEmptyStoredHub(rootWorkspaceId: string, title?: string): S
     nextTaskNumber: 1,
     attachedWorkspaceIds: [],
     detachedWorkspaceIds: [],
+    linkedAgentIds: [],
+    dismissedAgentIds: [],
     lastInjectedRevisionByAgent: {},
     updatedAt: new Date().toISOString(),
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeLegacyUpdate(raw: unknown): Record<string, unknown> | null {
+  if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.text !== "string") return null;
+  return {
+    id: raw.id,
+    author: typeof raw.author === "string" ? raw.author : "系统",
+    text: raw.text,
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString(),
+    source: raw.source === "manual" ? "manual" : "agent",
+  };
+}
+
+function normalizeLegacyTask(raw: unknown): Record<string, unknown> | null {
+  if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.code !== "string") return null;
+  const legacyAgentIds = Array.isArray(raw.agentIds)
+    ? raw.agentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+    : [];
+  const agentId =
+    typeof raw.agentId === "string" && raw.agentId.trim()
+      ? raw.agentId.trim()
+      : (legacyAgentIds[0] ?? null);
+  const rawUpdates = Array.isArray(raw.updates) ? raw.updates : [];
+  const updates = rawUpdates
+    .map(normalizeLegacyUpdate)
+    .filter((entry): entry is Record<string, unknown> => entry !== null);
+  // 旧状态 needs_decision 统一收口为阻塞中（blocked）
+  const status = raw.status === "needs_decision" ? "blocked" : raw.status;
+  return {
+    ...raw,
+    status,
+    titleLocked: typeof raw.titleLocked === "boolean" ? raw.titleLocked : true,
+    agentId,
+    updates,
+  };
+}
+
 function parseStoredHub(raw: unknown): StoredHubState | null {
-  const parsed = StoredHubStateSchema.safeParse(raw);
-  return parsed.success ? parsed.data : null;
+  const direct = StoredHubStateSchema.safeParse(raw);
+  if (direct.success) return direct.data;
+  if (
+    !isRecord(raw) ||
+    (raw.version !== 3 && raw.version !== 4) ||
+    typeof raw.rootWorkspaceId !== "string"
+  ) {
+    return null;
+  }
+  const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : [];
+  const tasks = rawTasks
+    .map(normalizeLegacyTask)
+    .filter((task): task is Record<string, unknown> => task !== null);
+  let goal = "";
+  if (typeof raw.goal === "string" && raw.goal.trim()) {
+    goal = raw.goal.trim();
+  } else if (typeof raw.aiGoal === "string") {
+    goal = raw.aiGoal.trim();
+  }
+  const upgraded = StoredHubStateSchema.safeParse({
+    ...raw,
+    version: 4,
+    goal,
+    tasks,
+  });
+  return upgraded.success ? upgraded.data : null;
 }
 
 export async function readStoredHub(rootWorkspaceId: string): Promise<StoredHubState | null> {

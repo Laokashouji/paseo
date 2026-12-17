@@ -3,7 +3,9 @@ import { z } from "zod";
 import {
   HubSnapshotSchema,
   HubSummaryBadgeSchema,
+  LinkableAgentSchema,
   LinkableWorkspaceSchema,
+  SummaryModelOptionSchema,
   TaskStatusSchema,
 } from "./schema.js";
 
@@ -23,6 +25,7 @@ export const getHubSnapshotRpc = defineRpc({
   name: "hub.get_snapshot",
   input: z.object({
     workspaceId: z.string().min(1),
+    agentId: z.string().optional(),
   }),
   output: HubSnapshotSchema,
 });
@@ -31,6 +34,7 @@ export const getHubBadgeRpc = defineRpc({
   name: "hub.get_badge",
   input: z.object({
     workspaceId: z.string().min(1),
+    agentId: z.string().optional(),
   }),
   output: HubSummaryBadgeSchema.nullable(),
 });
@@ -240,6 +244,52 @@ export const detachWorkspaceRpc = defineRpc({
   output: HubSnapshotSchema,
 });
 
+export const listLinkableAgentsRpc = defineRpc({
+  name: "hub.list_linkable_agents",
+  input: z.object({
+    rootWorkspaceId: z.string().min(1),
+    query: z.string().optional(),
+  }),
+  output: z.object({
+    agents: z.array(LinkableAgentSchema),
+  }),
+});
+
+export const linkAgentRpc = defineRpc({
+  name: "hub.link_agent",
+  input: z.object({
+    rootWorkspaceId: z.string().min(1),
+    agentId: z.string().min(1),
+  }),
+  output: HubSnapshotSchema,
+});
+
+export const unlinkAgentRpc = defineRpc({
+  name: "hub.unlink_agent",
+  input: z.object({
+    rootWorkspaceId: z.string().min(1),
+    agentId: z.string().min(1),
+  }),
+  output: HubSnapshotSchema,
+});
+
+export const refreshSummaryRpc = defineRpc({
+  name: "hub.refresh_summary",
+  input: z.object({
+    workspaceId: z.string().min(1),
+  }),
+  output: HubSnapshotSchema,
+});
+
+export const getSummaryModelOptionsRpc = defineRpc({
+  name: "hub.get_summary_model_options",
+  input: z.object({}),
+  output: z.object({
+    metadataModelLabel: z.string(),
+    options: z.array(SummaryModelOptionSchema),
+  }),
+});
+
 export const commitWorkspaceRpc = defineRpc({
   name: "hub.commit_workspace",
   input: z.object({
@@ -273,6 +323,18 @@ export const watchHubSubscription = defineSubscription({
   name: "hub.watch",
   input: z.object({
     workspaceId: z.string().min(1),
+    agentId: z.string().optional(),
   }),
   event: HubSnapshotSchema,
+});
+
+export const watchHubActivationSubscription = defineSubscription({
+  name: "hub.watch_activation",
+  input: z.object({}),
+  event: z.object({
+    rootWorkspaceId: z.string(),
+    affectedWorkspaceIds: z.array(z.string()),
+    affectedAgentIds: z.array(z.string()),
+    enabled: z.boolean(),
+  }),
 });

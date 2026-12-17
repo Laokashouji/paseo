@@ -18,24 +18,26 @@ import {
 } from "../shared/rpc.js";
 import {
   TASK_STATUS_LABEL,
-  TASK_STATUS_ORDER,
   type HubSnapshot,
   type HubSummaryBadge,
   type HubTaskItem,
+  type TaskStatus,
 } from "../shared/schema.js";
 import { publishHubSnapshot, useHubBadge, useHubSnapshot } from "./hub-store.js";
 import { TaskDetailPane } from "./task-detail.js";
 import { WorkspaceSettingsBody } from "./task-modals.js";
 import {
   codeColumnMinWidth,
+  formatRelativeTime,
   openAgentInMainPane,
   openExplorerTasks,
+  pickDefaultFilterTab,
   statusColor,
   statusIconName,
   withAlpha,
 } from "./theme.js";
 
-type FilterTab = "active" | "todo" | "attention" | "done";
+type FilterTab = TaskStatus;
 
 type PopoverRoute =
   | { kind: "list" }
@@ -117,6 +119,11 @@ function createThemedStyles(theme: PluginTheme, codeMinWidth: number) {
     },
     mutedText: {
       fontSize: 12,
+      color: muted,
+    },
+    overviewText: {
+      fontSize: 12,
+      lineHeight: 17,
       color: muted,
     },
     headerIconBtn: {
@@ -372,6 +379,27 @@ function findCurrentWorkingTask(snapshot: HubSnapshot | null, agentId: string): 
   );
 }
 
+function resolvePopoverTaskSubline(
+  task: HubTaskItem,
+  ownedByOther: boolean,
+): { text: string; isBlocker: boolean } | null {
+  if (task.blockerNote) {
+    return { text: task.blockerNote, isBlocker: true };
+  }
+  const owner = task.agent;
+  if (!owner) return null;
+  const idleTime =
+    task.status === "todo" && !task.hasRunningAgent ? formatRelativeTime(owner.updatedAt) : "";
+  if (ownedByOther) {
+    const ownerLabel =
+      owner.isExternal && owner.workspaceTitle
+        ? `跨区 · ${owner.workspaceTitle} · ${owner.title}`
+        : `来自 · ${owner.title}`;
+    return { text: idleTime ? `${idleTime} · ${ownerLabel}` : ownerLabel, isBlocker: false };
+  }
+  return idleTime ? { text: `上次活跃 · ${idleTime}`, isBlocker: false } : null;
+}
+
 function PopoverTaskRow({
   task,
   agentId,
@@ -422,20 +450,12 @@ function PopoverTaskRow({
     middleTrailing = <View style={themed.liveDot} />;
   }
 
-  let subline: ReactElement | null = null;
-  if (task.blockerNote) {
-    subline = (
-      <Text numberOfLines={1} style={themed.taskNote}>
-        {task.blockerNote}
-      </Text>
-    );
-  } else if (ownedByOther && primaryOwner) {
-    subline = (
-      <Text numberOfLines={1} style={themed.taskOwnerNote}>
-        来自 · {primaryOwner.title}
-      </Text>
-    );
-  }
+  const sublineInfo = resolvePopoverTaskSubline(task, ownedByOther);
+  const subline = sublineInfo ? (
+    <Text numberOfLines={1} style={sublineInfo.isBlocker ? themed.taskNote : themed.taskOwnerNote}>
+      {sublineInfo.text}
+    </Text>
+  ) : null;
 
   return (
     <View style={isCurrentWorking ? themed.taskRowActive : themed.taskRow}>
@@ -527,7 +547,7 @@ function CurrentAgentStrip({
         <Icon name="Compass" size={14} color={statusColor(theme, "in_progress")} />
         <View style={styles.rowTextCol}>
           <Text style={themed.currentTitle}>当前为主对话</Text>
-          <Text style={themed.currentLabel}>负责统筹该工作空间下的并行任务</Text>
+          <Text style={themed.currentLabel}>默认拆派耗时执行，轻活直接处理</Text>
         </View>
       </View>
     );
@@ -656,15 +676,7 @@ function InlineCreateSubtaskView({
 }
 
 function filterTasksByTab(tasks: readonly HubTaskItem[], tab: FilterTab): HubTaskItem[] {
-  const sorted = [...tasks].sort(
-    (a, b) => TASK_STATUS_ORDER.indexOf(a.status) - TASK_STATUS_ORDER.indexOf(b.status),
-  );
-  if (tab === "todo") return sorted.filter((t) => t.status === "todo");
-  if (tab === "attention") {
-    return sorted.filter((t) => t.status === "needs_decision" || t.status === "blocked");
-  }
-  if (tab === "done") return sorted.filter((t) => t.status === "done");
-  return sorted.filter((t) => t.status !== "done");
+  return tasks.filter((t) => t.status === tab);
 }
 
 function PopoverListView({
@@ -716,8 +728,7 @@ function PopoverListView({
   onToggleAddTodo: () => void;
   onOpenCoordinator: () => void;
 }): ReactElement {
-  const { activeTotal, todoCount, needsDecisionCount, blockedCount, doneCount } = snapshot.summary;
-  const attentionCount = needsDecisionCount + blockedCount;
+  const { inProgressCount, todoCount, blockedCount, doneCount } = snapshot.summary;
   const quickAddDisabled = busy || !todoDraft.trim();
 
   return (
@@ -753,6 +764,17 @@ function PopoverListView({
         </View>
       </View>
 
+      {snapshot.goal ? (
+        <Pressable accessibilityRole="button" onPress={onOpenSettings}>
+          <Text numberOfLines={4} style={themed.overviewText}>
+            {snapshot.goal}
+          </Text>
+        </Pressable>
+      ) : null}
+      {!snapshot.goal && snapshot.summaryGenerating ? (
+        <Text style={themed.overviewText}>正在自动生成工作区概览…</Text>
+      ) : null}
+
       <CurrentAgentStrip
         currentWorkingTask={currentWorkingTask}
         isCoordinator={isCoordinator}
@@ -765,23 +787,23 @@ function PopoverListView({
 
       <View style={styles.filterRow}>
         <FilterChip
-          value="active"
-          label={activeTotal > 0 ? `活跃 ${activeTotal}` : "活跃"}
-          active={filterTab === "active"}
+          value="in_progress"
+          label={inProgressCount > 0 ? `进行中 ${inProgressCount}` : "进行中"}
+          active={filterTab === "in_progress"}
           themed={themed}
           onSelect={onSelectFilter}
         />
         <FilterChip
           value="todo"
-          label={todoCount > 0 ? `待办 ${todoCount}` : "待办"}
+          label={todoCount > 0 ? `待推进 ${todoCount}` : "待推进"}
           active={filterTab === "todo"}
           themed={themed}
           onSelect={onSelectFilter}
         />
         <FilterChip
-          value="attention"
-          label={attentionCount > 0 ? `待拍板 ${attentionCount}` : "待拍板"}
-          active={filterTab === "attention"}
+          value="blocked"
+          label={blockedCount > 0 ? `阻塞中 ${blockedCount}` : "阻塞中"}
+          active={filterTab === "blocked"}
           themed={themed}
           onSelect={onSelectFilter}
         />
@@ -821,7 +843,7 @@ function PopoverListView({
             value={todoDraft}
             onChangeText={onChangeTodoDraft}
             onSubmitEditing={onSubmitQuickTodo}
-            placeholder="输入待办事项，回车添加…"
+            placeholder="输入任务标题，回车添加…"
             placeholderTextColor={theme.colors.foregroundMuted}
             autoFocus
             style={themed.inlineInput}
@@ -840,7 +862,7 @@ function PopoverListView({
       <View style={themed.footer}>
         <Pressable accessibilityRole="button" onPress={onToggleAddTodo} style={themed.footerGhost}>
           <Icon name="Plus" size={13} color={theme.colors.foregroundMuted} />
-          <Text style={themed.footerGhostText}>{addingTodo ? "收起输入" : "新建待办"}</Text>
+          <Text style={themed.footerGhostText}>{addingTodo ? "收起输入" : "新建任务"}</Text>
         </Pressable>
         {!isCoordinator ? (
           <Pressable
@@ -870,7 +892,7 @@ function HubComposerPopover({
   const workspaceLayout = useWorkspaceLayout(workspaceId);
   const composerSelector = useMemo(() => ({ agentId }), [agentId]);
   const composers = useComposers(composerSelector);
-  const snapshot = useHubSnapshot(workspaceId);
+  const snapshot = useHubSnapshot(workspaceId, true, agentId);
 
   const updateTask = useRpc(updateTaskRpc);
   const createTask = useRpc(createTaskRpc);
@@ -878,10 +900,13 @@ function HubComposerPopover({
   const openCoordinator = useRpc(openOrCreateCoordinatorRpc);
 
   const [route, setRoute] = useState<PopoverRoute>({ kind: "list" });
-  const [filterTab, setFilterTab] = useState<FilterTab>("active");
+  const [selectedFilterTab, setSelectedFilterTab] = useState<FilterTab | null>(null);
   const [addingTodo, setAddingTodo] = useState(false);
   const [todoDraft, setTodoDraft] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const filterTab: FilterTab =
+    selectedFilterTab ?? (snapshot ? pickDefaultFilterTab(snapshot.summary) : "in_progress");
 
   const themed = useMemo(
     () => createThemedStyles(theme, codeColumnMinWidth(snapshot?.prefix ?? "T")),
@@ -1009,8 +1034,8 @@ function HubComposerPopover({
         publishHubSnapshot(res.snapshot);
         setTodoDraft("");
         setAddingTodo(false);
-        setFilterTab("todo");
-        toast.show(`已添加待办 ${res.code}`, { variant: "success" });
+        setSelectedFilterTab("todo");
+        toast.show(`已添加任务 ${res.code}`, { variant: "success" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -1172,7 +1197,7 @@ function HubComposerPopover({
       busy={busy}
       theme={theme}
       themed={themed}
-      onSelectFilter={setFilterTab}
+      onSelectFilter={setSelectedFilterTab}
       onOpenExplorer={handleOpenExplorer}
       onOpenSettings={handleOpenSettings}
       onOpenCurrentDetail={handleOpenCurrentDetail}
@@ -1199,24 +1224,15 @@ function resolvePillPresentation(
 
   if (currentTask) {
     if (currentTask.status === "blocked") {
-      return { icon: "Ban", label: `${currentTask.code} · 阻塞` };
-    }
-    if (currentTask.status === "needs_decision") {
-      return { icon: "HelpCircle", label: `${currentTask.code} · 待拍板` };
-    }
-    if (summary.needsDecisionCount > 0) {
-      return {
-        icon: "HelpCircle",
-        label: `${currentTask.code} · ${summary.needsDecisionCount} 待拍板`,
-      };
+      return { icon: "Ban", label: `${currentTask.code} · 阻塞中` };
     }
     if (summary.blockedCount > 0) {
-      return { icon: "Ban", label: `${currentTask.code} · ${summary.blockedCount} 阻塞` };
+      return { icon: "Ban", label: `${currentTask.code} · ${summary.blockedCount} 阻塞中` };
     }
     if (summary.todoCount > 0) {
       return {
         icon: statusIconName(currentTask.status),
-        label: `${currentTask.code} · 余 ${summary.todoCount} 待办`,
+        label: `${currentTask.code} · ${summary.todoCount} 待推进`,
       };
     }
     return {
@@ -1226,35 +1242,32 @@ function resolvePillPresentation(
   }
 
   if (isCoordinator) {
-    if (summary.needsDecisionCount > 0) {
-      return { icon: "HelpCircle", label: `主对话 · ${summary.needsDecisionCount} 待拍板` };
-    }
-    if (summary.todoCount > 0) {
-      return { icon: "Compass", label: `主对话 · ${summary.todoCount} 待办` };
+    if (summary.blockedCount > 0) {
+      return { icon: "Ban", label: `主对话 · ${summary.blockedCount} 阻塞中` };
     }
     if (summary.inProgressCount > 0) {
       return { icon: "Compass", label: `主对话 · ${summary.inProgressCount} 进行中` };
     }
+    if (summary.todoCount > 0) {
+      return { icon: "Compass", label: `主对话 · ${summary.todoCount} 待推进` };
+    }
     return { icon: "Compass", label: "主对话" };
   }
 
-  if (summary.needsDecisionCount > 0) {
-    return { icon: "HelpCircle", label: `任务 · ${summary.needsDecisionCount} 待拍板` };
-  }
   if (summary.blockedCount > 0) {
-    return { icon: "Ban", label: `任务 · ${summary.blockedCount} 阻塞` };
-  }
-  if (summary.todoCount > 0) {
-    return { icon: "ListTodo", label: `待办 ${summary.todoCount}` };
+    return { icon: "Ban", label: `任务 · ${summary.blockedCount} 阻塞中` };
   }
   if (summary.inProgressCount > 0) {
     return { icon: "ListTodo", label: `任务 · ${summary.inProgressCount} 进行中` };
   }
+  if (summary.todoCount > 0) {
+    return { icon: "ListTodo", label: `任务 · ${summary.todoCount} 待推进` };
+  }
   return { icon: "ListTodo", label: "任务协同" };
 }
 
-function WarningPillIcon({ size, color }: PluginIconProps): ReactElement {
-  return <Icon name="HelpCircle" size={size} color={color} />;
+function BlockedPillIcon({ size, color }: PluginIconProps): ReactElement {
+  return <Icon name="Ban" size={size} color={color} />;
 }
 
 export function HubComposerPill({
@@ -1262,8 +1275,8 @@ export function HubComposerPill({
   agentId,
   openPopover,
 }: PluginComposerPillItemProps): ReactElement | null {
-  const badge = useHubBadge(workspaceId);
-  const snapshot = useHubSnapshot(workspaceId, Boolean(badge?.enabled));
+  const badge = useHubBadge(workspaceId, agentId);
+  const snapshot = useHubSnapshot(workspaceId, Boolean(badge?.enabled), agentId);
 
   const handlePress = useCallback(() => {
     openPopover(HubComposerPopover);
@@ -1279,9 +1292,9 @@ export function HubComposerPill({
   const { icon, label } = resolvePillPresentation(snapshot, badge, agentId);
   return (
     <ComposerPill
-      icon={icon === "HelpCircle" ? WarningPillIcon : icon}
+      icon={icon === "Ban" ? BlockedPillIcon : icon}
       label={label}
-      title="查看、筛选与推进工作空间待办"
+      title="查看、筛选与推进工作空间任务"
       onPress={handlePress}
     />
   );

@@ -114,12 +114,13 @@ test("workspace-hub injects incremental hidden reminders on revision changes and
       prefix: "HUB",
       goal: "打通跨对话增量同步",
     });
+    // 开启后已有活跃对话 workspace-hub-e2e-agent 自动收拢为 HUB-1，新建任务为 HUB-2
     const createdTask = (await client.invokePluginRpc("workspace-hub", "hub.create_task", {
       workspaceId,
       title: "验证增量注入机制",
       status: "in_progress",
     })) as { taskId: string; code: string };
-    expect(createdTask.code).toBe("HUB-1");
+    expect(createdTask.code).toBe("HUB-2");
 
     await client.invokePluginRpc("workspace-hub", "hub.add_constraint", {
       workspaceId,
@@ -133,6 +134,7 @@ test("workspace-hub injects incremental hidden reminders on revision changes and
     const secondTexts = promptToStrings(receivedPrompts[1]!);
     expect(secondTexts.some((t) => t.includes("<system-reminder>"))).toBe(true);
     expect(secondTexts.some((t) => t.includes("HUB-1"))).toBe(true);
+    expect(secondTexts.some((t) => t.includes("HUB-2"))).toBe(true);
     expect(secondTexts.some((t) => t.includes("隐藏上下文不能污染人类时间线"))).toBe(true);
     expect(secondTexts.some((t) => t.includes("请根据最新任务制定方案"))).toBe(true);
 
@@ -146,7 +148,7 @@ test("workspace-hub injects incremental hidden reminders on revision changes and
     await client.invokePluginRpc("workspace-hub", "hub.update_task", {
       workspaceId,
       taskId: createdTask.taskId,
-      status: "needs_decision",
+      status: "blocked",
       blockerNote: "待确认是否保留旧配置",
     });
     await client.sendMessage(agent.id, "现在卡在哪一步？");

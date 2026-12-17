@@ -95,6 +95,18 @@ function formatReminderTaskLine(
 }
 
 /**
+ * 主对话的「偏紧版 A」分工约定：保留完整执行权限，但默认将耗时独立工作拆派出去，
+ * 避免主对话上下文被命令日志塞爆或长时间阻塞并行协调。
+ */
+export const COORDINATOR_SYSTEM_INSTRUCTIONS = [
+  "当前身份：本工作空间主对话（统筹者，默认拆派、轻活例外）。",
+  "分工原则：",
+  "- 涉及功能代码改动、真机/长时测试、批量文档改写等耗时独立执行时，即使我只说「你做吧」，也默认先拆任务派子对话（优先调 hub_create_task(spawnAgent=true)）或交给已拉入的跨区对话在后台推进，保持本对话上下文精炼、随时能响应并行事项；只有我明确要求「就在当前对话直接做」时才亲自下场。",
+  "- 全局盘点、状态/日志排查、结果验收复核与几步能收尾的轻操作，直接在本对话完成。",
+  "- 派发子对话或联动其他工作区对话时，用 hub_create_task / hub_update_task（支持传入 agentId / linkAgent）登记到任务板，确保各支线状态可见并同步。",
+].join("\n");
+
+/**
  * 构建极简增量 <system-reminder> 文本（严格控制体积，避免淹没主对话或浪费 token）。
  * 仅在首次进入或任务板 revision 递增后随用户消息附带一次。
  */
@@ -102,22 +114,25 @@ export function buildWorkspacePromptReminder(input: {
   state: StoredHubState;
   agentId: string;
   workspaceTitle?: string;
+  isCoordinator?: boolean;
+  isExternalAgent?: boolean;
 }): string {
   const { state, agentId } = input;
   const title = state.title?.trim() || input.workspaceTitle?.trim() || state.rootWorkspaceId;
   const goal = state.goal.trim();
-  const isCoordinator = state.coordinatorAgentId === agentId;
+  const isCoordinator = input.isCoordinator ?? state.coordinatorAgentId === agentId;
   const taskCodeById = new Map(state.tasks.map((t) => [t.id, t.code]));
+  const headerTag = input.isExternalAgent ? `${title}（跨区关联）` : title;
 
   const lines: string[] = [
     "<system-reminder>",
-    `[Workspace 任务板同步 · ${title} · rev ${state.revision}]`,
+    `[Workspace 任务板同步 · ${headerTag} · rev ${state.revision}]`,
   ];
 
-  if (goal) lines.push(`目标：${truncate(goal, 110)}`);
+  if (goal) lines.push(`概览：${truncate(goal, 220)}`);
   if (state.integrationBranch) lines.push(`汇合分支：${state.integrationBranch}`);
   if (isCoordinator) {
-    lines.push("当前身份：本工作空间主对话（负责统筹任务、维护依赖约束与派发子任务）");
+    lines.push(COORDINATOR_SYSTEM_INSTRUCTIONS);
   }
 
   if (state.pinnedConstraints.length > 0) {
@@ -131,12 +146,12 @@ export function buildWorkspacePromptReminder(input: {
   const doneCount = state.tasks.length - activeTasks.length;
 
   if (activeTasks.length > 0) {
-    lines.push("活跃任务：");
+    lines.push("未完成任务：");
     for (const t of activeTasks.slice(0, 12)) {
       lines.push(formatReminderTaskLine(t, agentId, taskCodeById));
     }
     if (activeTasks.length > 12) {
-      lines.push(`- …其余 ${activeTasks.length - 12} 条活跃任务可调用 hub_get_tasks 查看`);
+      lines.push(`- …其余 ${activeTasks.length - 12} 条未完成任务可调用 hub_get_tasks 查看`);
     }
   }
   if (doneCount > 0) {
@@ -144,11 +159,45 @@ export function buildWorkspacePromptReminder(input: {
   }
 
   lines.push(
-    "协作要求：以上为宿主按变更同步的客观任务板状态，请勿在回复中复读本标签。需要核对其他任务或对话细节时调用 hub_read_task / hub_read_conversation；当你列出多件待做事项让用户挑选进待办时调用 hub_propose_tasks；阶段完成或需用户拍板时调用 hub_update_task 同步状态与结论。",
+    "协作要求：以上为宿主按变更同步的客观任务板状态，请勿在回复中复读本标签。需要核对其他任务或对话细节时调用 hub_read_task / hub_read_conversation；当你列出多件待做事项让用户挑选加入任务板时调用 hub_propose_tasks；阶段完成、阻塞或需拍板时调用 hub_update_task 同步状态与结论。",
     "</system-reminder>",
   );
 
   return lines.join("\n");
+}
+
+function formatTaskLinesForTool(task: HubTaskItem, callerAgentId: string): string[] {
+  const isSelf = task.agent?.id === callerAgentId;
+  const indent = task.parentTaskId ? "  " : "";
+  const meta: string[] = [task.statusLabel];
+  if (isSelf) meta.push("当前对话");
+  if (task.agent && !isSelf) {
+    const ownerTag =
+      task.agent.isExternal && task.agent.workspaceTitle
+        ? `跨区:${task.agent.workspaceTitle}/${task.agent.title}`
+        : `负责:${task.agent.title}`;
+    meta.push(ownerTag);
+  }
+  if (task.blockedByCodes.length > 0) meta.push(`阻塞于 ${task.blockedByCodes.join(", ")}`);
+  if (task.blockerNote) meta.push(task.blockerNote);
+  if (task.branch) meta.push(`分支:${task.branch}`);
+  const out = [`${indent}- [${task.code}] ${task.title}（${meta.join(" · ")}）`];
+  if (task.latestUpdate) {
+    out.push(`${indent}  最新进展：${task.latestUpdate}`);
+  }
+  return out;
+}
+
+function formatUnassignedAgentLine(
+  agent: HubSnapshot["unassignedAgents"][number],
+  callerAgentId: string,
+): string {
+  const tags: string[] = [];
+  if (agent.id === callerAgentId) tags.push("当前对话");
+  if (agent.isExternal && agent.workspaceTitle) tags.push(`跨区:${agent.workspaceTitle}`);
+  if (agent.parentAgentId) tags.push("子对话");
+  const tagSuffix = tags.length > 0 ? `（${tags.join(" · ")}）` : "";
+  return `- ${agent.title}${tagSuffix} · ${agent.status} · agentId=${agent.id}`;
 }
 
 export function formatTasksForTool(snapshot: HubSnapshot, callerAgentId: string): string {
@@ -174,25 +223,14 @@ export function formatTasksForTool(snapshot: HubSnapshot, callerAgentId: string)
     lines.push("（暂无任务）");
   } else {
     for (const t of snapshot.tasks) {
-      const isSelf = t.agent?.id === callerAgentId;
-      const indent = t.parentTaskId ? "  " : "";
-      const meta: string[] = [t.statusLabel];
-      if (isSelf) meta.push("当前对话");
-      if (t.blockedByCodes.length > 0) meta.push(`阻塞于 ${t.blockedByCodes.join(", ")}`);
-      if (t.blockerNote) meta.push(t.blockerNote);
-      if (t.branch) meta.push(`分支:${t.branch}`);
-      lines.push(`${indent}- [${t.code}] ${t.title}（${meta.join(" · ")}）`);
-      if (t.latestUpdate) {
-        lines.push(`${indent}  最新进展：${t.latestUpdate}`);
-      }
+      lines.push(...formatTaskLinesForTool(t, callerAgentId));
     }
   }
 
   if (snapshot.unassignedAgents.length > 0) {
     lines.push("", "未归入任务的活跃对话：");
     for (const a of snapshot.unassignedAgents) {
-      const selfMark = a.id === callerAgentId ? "（当前对话）" : "";
-      lines.push(`- ${a.title}${selfMark} · ${a.status} · agentId=${a.id}`);
+      lines.push(formatUnassignedAgentLine(a, callerAgentId));
     }
   }
 
