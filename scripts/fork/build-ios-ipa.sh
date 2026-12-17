@@ -93,7 +93,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for cmd in node npm xcodebuild security openssl plutil /usr/libexec/PlistBuddy pod; do
+for cmd in node npm xcodebuild security openssl plutil /usr/libexec/PlistBuddy pod otool; do
   command -v "$cmd" >/dev/null 2>&1 || {
     echo "Error: '$cmd' is required on macOS to build iOS .ipa." >&2
     exit 1
@@ -314,11 +314,36 @@ echo "==> Running Expo prebuild for iOS..."
   APP_VARIANT=production CI=1 npx expo prebuild --platform ios --clean --no-install --non-interactive
 )
 
-echo "==> Installing CocoaPods dependencies..."
-(
-  cd "${REPO_ROOT}/packages/app/ios"
-  LANG=en_US.UTF-8 COCOAPODS_DISABLE_STATS=1 pod install --ansi
-)
+POD_LOG="${OUTPUT_DIR}/pod-install.log"
+pod_ready=false
+for pod_attempt in 1 2; do
+  echo "==> Installing CocoaPods dependencies (attempt ${pod_attempt}/2)..."
+  set +e
+  (
+    cd "${REPO_ROOT}/packages/app/ios"
+    LANG=en_US.UTF-8 COCOAPODS_DISABLE_STATS=1 pod install --ansi
+  ) 2>&1 | tee "$POD_LOG"
+  pod_status="${PIPESTATUS[0]}"
+  set -e
+
+  if [[ "$pod_status" -eq 0 ]] &&
+    node scripts/fork/verify-ios-bundle.mjs verify-pods \
+      --ios-dir "${REPO_ROOT}/packages/app/ios" \
+      --pod-log "$POD_LOG"; then
+    pod_ready=true
+    break
+  fi
+
+  if [[ "$pod_attempt" -lt 2 ]]; then
+    echo "::warning::pod install failed or produced inconsistent React/Expo precompiled pods (attempt ${pod_attempt}/2); retrying in 5s..." >&2
+    sleep 5
+  fi
+done
+
+if [[ "$pod_ready" != "true" ]]; then
+  echo "::error::CocoaPods install failed or prebuilt React/Expo verification failed after 2 attempts (log: ${POD_LOG})." >&2
+  exit 1
+fi
 
 # 6. Discover generated Xcode workspace/project/scheme and patch manual signing on the main target only.
 WORKSPACE_PATH="$(find "${REPO_ROOT}/packages/app/ios" -maxdepth 1 -name '*.xcworkspace' -print | head -n 1)"
@@ -425,6 +450,15 @@ set -e
 if [[ "$export_status" -ne 0 ]]; then
   echo "::error::xcodebuild -exportArchive failed (exit ${export_status}). Last 120 lines:" >&2
   tail -n 120 "$EXPORT_LOG" >&2
+  DIST_LOG_BUNDLE="$(sed -nE 's/.*Created bundle at path "([^"]+\.xcdistributionlogs)".*/\1/p' "$EXPORT_LOG" | tail -n 1 || true)"
+  if [[ -n "$DIST_LOG_BUNDLE" && -d "$DIST_LOG_BUNDLE" ]]; then
+    mkdir -p "${OUTPUT_DIR}/export-distribution-logs"
+    cp -R "${DIST_LOG_BUNDLE}/." "${OUTPUT_DIR}/export-distribution-logs/" 2>/dev/null || true
+    if [[ -f "${DIST_LOG_BUNDLE}/IDEDistribution.standard.log" ]]; then
+      echo "=== IDEDistribution.standard.log (last 80 lines) ===" >&2
+      tail -n 80 "${DIST_LOG_BUNDLE}/IDEDistribution.standard.log" >&2
+    fi
+  fi
   exit "$export_status"
 fi
 
@@ -474,6 +508,8 @@ ACTUAL_EXEMPT_ENC="$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncry
 }
 
 codesign --verify --deep --strict "$APP_BUNDLE_PATH"
+echo "==> Verifying dynamic library @rpath closure inside ${APP_BUNDLE_PATH}..."
+node scripts/fork/verify-ios-bundle.mjs verify-rpath --app-bundle "$APP_BUNDLE_PATH"
 echo "Verified IPA: bundleId=${ACTUAL_BUNDLE_ID}, version=${ACTUAL_VERSION} (${ACTUAL_BUILD_NUM}), displayName=${ACTUAL_DISPLAY_NAME}"
 
 # Emit machine-readable summary JSON alongside the IPA.

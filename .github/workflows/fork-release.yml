@@ -58,7 +58,7 @@ on:
         default: ""
         type: string
       macos_runner:
-        description: "macOS arm64 GitHub Actions runner label"
+        description: "macOS arm64 GitHub Actions runner label (for desktop build)"
         required: false
         default: "paseo-macbook-release"
         type: choice
@@ -66,6 +66,15 @@ on:
           - paseo-macbook-release
           - macos-latest
           - macos-15
+      ios_runner:
+        description: "macOS GitHub Actions runner label for iOS TestFlight build"
+        required: false
+        default: "macos-latest"
+        type: choice
+        options:
+          - macos-latest
+          - macos-15
+          - paseo-macbook-release
 
 concurrency:
   group: fork-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'schedule' && 'draft-retry' || github.ref_name) }}-${{ github.event_name == 'workflow_dispatch' && inputs.ios_only && 'ios' || 'all' }}
@@ -81,6 +90,7 @@ env:
   IOS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_only }}
   IOS_BUILD_NUMBER_OVERRIDE: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_build_number || '' }}
   MACOS_ARM64_RUNNER: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'paseo-macbook-release' }}
+  IOS_RUNNER: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_runner || 'macos-latest' }}
   RUN_SMOKE: ${{ github.event_name != 'workflow_dispatch' || inputs.run_smoke }}
   ROLLOUT_HOURS: ${{ github.event_name == 'workflow_dispatch' && inputs.rollout_hours || '0' }}
   DESKTOP_PACKAGE_PATH: "packages/desktop"
@@ -98,6 +108,7 @@ jobs:
       resolved_sha: ${{ steps.meta.outputs.resolved_sha }}
       matrix: ${{ steps.matrix.outputs.matrix }}
       macos_arm64_runner: ${{ steps.matrix.outputs.macos_arm64_runner }}
+      ios_runner: ${{ steps.matrix.outputs.ios_runner }}
       should_build_desktop: ${{ steps.targets.outputs.should_build_desktop }}
       should_build_ios: ${{ steps.targets.outputs.should_build_ios }}
     steps:
@@ -262,7 +273,9 @@ jobs:
         run: |
           set -euo pipefail
           arm64_runner="${MACOS_ARM64_RUNNER:-paseo-macbook-release}"
+          ios_runner="${IOS_RUNNER:-macos-latest}"
           echo "macos_arm64_runner=${arm64_runner}" >> "$GITHUB_OUTPUT"
+          echo "ios_runner=${ios_runner}" >> "$GITHUB_OUTPUT"
           if [[ "$INCLUDE_INTEL" == "true" ]]; then
             echo "matrix=[{\"runner\":\"${arm64_runner}\",\"electron_arch\":\"arm64\",\"node_heap_mb\":4096},{\"runner\":\"macos-26-intel\",\"electron_arch\":\"x64\",\"node_heap_mb\":8192}]" >> "$GITHUB_OUTPUT"
           else
@@ -855,7 +868,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    runs-on: ${{ needs.prepare.outputs.macos_arm64_runner }}
+    runs-on: ${{ needs.prepare.outputs.ios_runner }}
     timeout-minutes: 60
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
@@ -943,6 +956,7 @@ jobs:
           name: fork-ios-build-logs-${{ needs.prepare.outputs.fork_version }}
           path: |
             release-ios/*.log
+            release-ios/export-distribution-logs/**
             release-ios/ios-build-summary.json
           if-no-files-found: ignore
           retention-days: 7
