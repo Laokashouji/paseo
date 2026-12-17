@@ -12,12 +12,16 @@ import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   advanceTaskRpc,
+  createHubRpc,
   createTaskRpc,
+  joinHubRpc,
+  leaveHubRpc,
   openOrCreateCoordinatorRpc,
   updateTaskRpc,
 } from "../shared/rpc.js";
 import {
   TASK_STATUS_LABEL,
+  type HubListItem,
   type HubSnapshot,
   type HubSummaryBadge,
   type HubTaskItem,
@@ -32,6 +36,7 @@ import {
   openAgentInMainPane,
   openExplorerTasks,
   pickDefaultFilterTab,
+  resolveCoordinatorWorkspaceId,
   statusColor,
   statusIconName,
   withAlpha,
@@ -41,6 +46,7 @@ type FilterTab = TaskStatus;
 
 type PopoverRoute =
   | { kind: "list" }
+  | { kind: "switcher" }
   | { kind: "detail"; taskId: string }
   | { kind: "settings" }
   | { kind: "create_subtask"; parentTaskId: string };
@@ -339,6 +345,42 @@ function createThemedStyles(theme: PluginTheme, codeMinWidth: number) {
       fontSize: 12,
       fontWeight: "500",
       color: accent,
+    },
+    switcherRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 9,
+      paddingVertical: 8,
+      borderRadius: 7,
+      borderWidth: 1,
+      borderColor: borderSoft,
+      backgroundColor: theme.colors.surface0,
+    },
+    switcherRowActive: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 9,
+      paddingVertical: 8,
+      borderRadius: 7,
+      borderWidth: 1,
+      borderColor: withAlpha(inProgressBlue, 0.5),
+      backgroundColor: withAlpha(inProgressBlue, 0.1),
+    },
+    switcherTitle: {
+      fontSize: 12.5,
+      fontWeight: "500",
+      color: fg,
+    },
+    switcherSub: {
+      fontSize: 11,
+      color: muted,
+    },
+    dangerGhostText: {
+      fontSize: 12,
+      fontWeight: "500",
+      color: theme.colors.statusDanger,
     },
   });
 }
@@ -679,6 +721,192 @@ function filterTasksByTab(tasks: readonly HubTaskItem[], tab: FilterTab): HubTas
   return tasks.filter((t) => t.status === tab);
 }
 
+function SwitcherHubRow({
+  item,
+  active,
+  busy,
+  theme,
+  themed,
+  onSelect,
+}: {
+  item: HubListItem;
+  active: boolean;
+  busy: boolean;
+  theme: PluginTheme;
+  themed: PopoverThemed;
+  onSelect: (hub: HubListItem) => void;
+}): ReactElement {
+  const handlePress = useCallback(() => onSelect(item), [item, onSelect]);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={busy || active}
+      onPress={handlePress}
+      style={active ? themed.switcherRowActive : themed.switcherRow}
+    >
+      <View style={styles.rowTextCol}>
+        <Text numberOfLines={1} style={themed.switcherTitle}>
+          {item.title}
+        </Text>
+        <Text numberOfLines={1} style={themed.switcherSub}>
+          {item.summary.compactLabel || "暂无任务"}
+        </Text>
+      </View>
+      {active ? (
+        <Icon name="Check" size={14} color={statusColor(theme, "in_progress")} />
+      ) : (
+        <Text style={themed.currentTag}>切换</Text>
+      )}
+    </Pressable>
+  );
+}
+
+function InlineHubSwitcherView({
+  snapshot,
+  workspaceId,
+  agentId,
+  theme,
+  themed,
+  onBack,
+  onSwitched,
+  onLeft,
+}: {
+  snapshot: HubSnapshot;
+  workspaceId: string;
+  agentId: string;
+  theme: PluginTheme;
+  themed: PopoverThemed;
+  onBack: () => void;
+  onSwitched: () => void;
+  onLeft: () => void;
+}): ReactElement {
+  const toast = useToast();
+  const joinHub = useRpc(joinHubRpc);
+  const createHub = useRpc(createHubRpc);
+  const leaveHub = useRpc(leaveHubRpc);
+
+  const [newTitle, setNewTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const currentHubId = snapshot.hubId || snapshot.rootWorkspaceId;
+
+  const handleJoin = useCallback(
+    (hub: HubListItem) => {
+      if (busy || hub.hubId === currentHubId) return;
+      const run = async () => {
+        setBusy(true);
+        try {
+          const next = await joinHub({ hubId: hub.hubId, agentId, workspaceId });
+          publishHubSnapshot(next, { workspaceId, agentId });
+          toast.show(`已切换到工作项「${hub.title}」`, { variant: "success" });
+          onSwitched();
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(false);
+        }
+      };
+      void run();
+    },
+    [agentId, busy, currentHubId, joinHub, onSwitched, toast, workspaceId],
+  );
+
+  const handleCreate = useCallback(() => {
+    const trimmed = newTitle.trim();
+    if (!trimmed || busy) return;
+    const run = async () => {
+      setBusy(true);
+      try {
+        const next = await createHub({
+          title: trimmed,
+          homeWorkspaceId: workspaceId,
+          initialAgentId: agentId,
+        });
+        publishHubSnapshot(next, { workspaceId, agentId });
+        setNewTitle("");
+        toast.show(`已新建并切入工作项「${next.title}」`, { variant: "success" });
+        onSwitched();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+    void run();
+  }, [agentId, busy, createHub, newTitle, onSwitched, toast, workspaceId]);
+
+  const handleLeave = useCallback(() => {
+    if (busy) return;
+    const run = async () => {
+      setBusy(true);
+      try {
+        const next = await leaveHub({ hubId: currentHubId, agentId, workspaceId });
+        publishHubSnapshot(next, { workspaceId, agentId });
+        toast.show("已将当前对话移出工作项", { variant: "info" });
+        onLeft();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+    void run();
+  }, [agentId, busy, currentHubId, leaveHub, onLeft, toast, workspaceId]);
+
+  const createDisabled = busy || !newTitle.trim();
+
+  return (
+    <View style={themed.popoverBox}>
+      <SubPageHeader title="切换工作项" theme={theme} themed={themed} onBack={onBack} />
+
+      <ScrollView style={styles.switcherList} contentContainerStyle={styles.switcherListContent}>
+        {snapshot.availableHubs.map((item) => (
+          <SwitcherHubRow
+            key={item.hubId}
+            item={item}
+            active={item.hubId === currentHubId}
+            busy={busy}
+            theme={theme}
+            themed={themed}
+            onSelect={handleJoin}
+          />
+        ))}
+      </ScrollView>
+
+      <View style={styles.quickAddRow}>
+        <TextInput
+          value={newTitle}
+          onChangeText={setNewTitle}
+          onSubmitEditing={handleCreate}
+          placeholder="新建独立工作项名称…"
+          placeholderTextColor={theme.colors.foregroundMuted}
+          style={themed.inlineInput}
+        />
+        <Pressable
+          accessibilityRole="button"
+          disabled={createDisabled}
+          onPress={handleCreate}
+          style={createDisabled ? themed.primaryMiniBtnDisabled : themed.primaryMiniBtn}
+        >
+          <Text style={themed.primaryMiniBtnText}>新建</Text>
+        </Pressable>
+      </View>
+
+      <View style={themed.footer}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={handleLeave}
+          style={themed.footerGhost}
+        >
+          <Icon name="LogOut" size={13} color={theme.colors.statusDanger} />
+          <Text style={themed.dangerGhostText}>移出当前工作项</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function PopoverListView({
   snapshot,
   agentId,
@@ -692,6 +920,7 @@ function PopoverListView({
   theme,
   themed,
   onSelectFilter,
+  onOpenSwitcher,
   onOpenExplorer,
   onOpenSettings,
   onOpenCurrentDetail,
@@ -716,6 +945,7 @@ function PopoverListView({
   theme: PluginTheme;
   themed: PopoverThemed;
   onSelectFilter: (tab: FilterTab) => void;
+  onOpenSwitcher: () => void;
   onOpenExplorer: () => void;
   onOpenSettings: () => void;
   onOpenCurrentDetail: () => void;
@@ -734,14 +964,22 @@ function PopoverListView({
   return (
     <View style={themed.popoverBox}>
       <View style={themed.header}>
-        <View style={styles.rowTextCol}>
-          <Text numberOfLines={1} style={themed.title}>
-            {snapshot.title}
-          </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="切换工作项"
+          onPress={onOpenSwitcher}
+          style={styles.titlePickerCol}
+        >
+          <View style={styles.titlePickerRow}>
+            <Text numberOfLines={1} style={themed.title}>
+              {snapshot.title}
+            </Text>
+            <Icon name="ChevronDown" size={13} color={theme.colors.foregroundMuted} />
+          </View>
           <Text numberOfLines={1} style={themed.mutedText}>
             {snapshot.summary.compactLabel || "暂无任务"}
           </Text>
-        </View>
+        </Pressable>
         <View style={styles.headerActions}>
           <Pressable
             accessibilityRole="button"
@@ -754,7 +992,7 @@ function PopoverListView({
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="工作空间配置"
+            accessibilityLabel="工作项配置"
             onPress={onOpenSettings}
             hitSlop={4}
             style={themed.headerIconBtn}
@@ -772,7 +1010,7 @@ function PopoverListView({
         </Pressable>
       ) : null}
       {!snapshot.goal && snapshot.summaryGenerating ? (
-        <Text style={themed.overviewText}>正在自动生成工作区概览…</Text>
+        <Text style={themed.overviewText}>正在自动生成工作项概览…</Text>
       ) : null}
 
       <CurrentAgentStrip
@@ -925,6 +1163,7 @@ function HubComposerPopover({
   );
 
   const handleBackToList = useCallback(() => setRoute({ kind: "list" }), []);
+  const handleOpenSwitcher = useCallback(() => setRoute({ kind: "switcher" }), []);
   const handleOpenSettings = useCallback(() => setRoute({ kind: "settings" }), []);
   const handleOpenDetail = useCallback((taskId: string) => {
     setRoute({ kind: "detail", taskId });
@@ -1053,17 +1292,24 @@ function HubComposerPopover({
         workspaceLayout,
         workspaceId,
         snapshot.coordinatorAgentId,
-        snapshot.rootWorkspaceId,
+        resolveCoordinatorWorkspaceId(snapshot, workspaceId),
       );
       return;
     }
     const run = async () => {
       setBusy(true);
       try {
-        const res = await openCoordinator({ workspaceId: snapshot.rootWorkspaceId });
+        const res = await openCoordinator({
+          workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
+        });
         publishHubSnapshot(res.snapshot);
         close();
-        openAgentInMainPane(workspaceLayout, workspaceId, res.agentId, snapshot.rootWorkspaceId);
+        openAgentInMainPane(
+          workspaceLayout,
+          workspaceId,
+          res.agentId,
+          resolveCoordinatorWorkspaceId(res.snapshot, workspaceId),
+        );
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -1148,11 +1394,26 @@ function HubComposerPopover({
     );
   }
 
+  if (route.kind === "switcher") {
+    return (
+      <InlineHubSwitcherView
+        snapshot={snapshot}
+        workspaceId={workspaceId}
+        agentId={agentId}
+        theme={theme}
+        themed={themed}
+        onBack={handleBackToList}
+        onSwitched={handleBackToList}
+        onLeft={close}
+      />
+    );
+  }
+
   if (route.kind === "settings") {
     return (
       <View style={subPageStyle}>
         <SubPageHeader
-          title="工作空间配置"
+          title="工作项配置"
           leadingIcon={settingsIcon}
           theme={theme}
           themed={themed}
@@ -1198,6 +1459,7 @@ function HubComposerPopover({
       theme={theme}
       themed={themed}
       onSelectFilter={setSelectedFilterTab}
+      onOpenSwitcher={handleOpenSwitcher}
       onOpenExplorer={handleOpenExplorer}
       onOpenSettings={handleOpenSettings}
       onOpenCurrentDetail={handleOpenCurrentDetail}
@@ -1301,6 +1563,21 @@ export function HubComposerPill({
 }
 
 const styles = StyleSheet.create({
+  titlePickerCol: {
+    flex: 1,
+    gap: 1,
+  },
+  titlePickerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  switcherList: {
+    maxHeight: 200,
+  },
+  switcherListContent: {
+    gap: 6,
+  },
   headerActions: {
     flexDirection: "row",
     alignItems: "center",

@@ -10,43 +10,72 @@ import { syncHeaderLabelsFromBadge, syncHeaderLabelsFromSnapshot } from "./theme
 
 const RELEASE_GRACE_MS = 5_000;
 
-interface StoreEntry {
+interface SnapshotEntry {
   workspaceId: string;
   agentId?: string;
+  hubId?: string;
   snapshot: HubSnapshot | null;
-  badge: HubSummaryBadge | null;
-  badgeLoaded: boolean;
   refCount: number;
   sub: PluginSubscriptionHandle | null;
   releaseTimer: ReturnType<typeof setTimeout> | null;
-  badgeInFlight: Promise<void> | null;
+}
+
+interface BadgeEntry {
+  workspaceId: string;
+  agentId?: string;
+  badge: HubSummaryBadge | null;
+  loaded: boolean;
+  inFlight: Promise<void> | null;
 }
 
 let boundClient: PluginClientContext | null = null;
 let activationSub: PluginSubscriptionHandle | null = null;
-const entries = new Map<string, StoreEntry>();
+const snapshotEntries = new Map<string, SnapshotEntry>();
+const badgeEntries = new Map<string, BadgeEntry>();
 const listenersByKey = new Map<string, Set<() => void>>();
 
-function makeStoreKey(workspaceId: string, agentId?: string): string {
-  return agentId ? `${workspaceId}::${agentId}` : workspaceId;
+function makeSnapshotKey(workspaceId: string, agentId?: string, hubId?: string): string {
+  return `snap::${workspaceId}::${agentId ?? ""}::${hubId ?? ""}`;
 }
 
-function getOrCreateEntry(workspaceId: string, agentId?: string): StoreEntry {
-  const key = makeStoreKey(workspaceId, agentId);
-  let entry = entries.get(key);
+function makeBadgeKey(workspaceId: string, agentId?: string): string {
+  return agentId ? `badge::${workspaceId}::${agentId}` : `sidebar::${workspaceId}`;
+}
+
+function getOrCreateSnapshotEntry(
+  workspaceId: string,
+  agentId?: string,
+  hubId?: string,
+): SnapshotEntry {
+  const key = makeSnapshotKey(workspaceId, agentId, hubId);
+  let entry = snapshotEntries.get(key);
   if (!entry) {
     entry = {
       workspaceId,
       agentId,
+      hubId,
       snapshot: null,
-      badge: null,
-      badgeLoaded: false,
       refCount: 0,
       sub: null,
       releaseTimer: null,
-      badgeInFlight: null,
     };
-    entries.set(key, entry);
+    snapshotEntries.set(key, entry);
+  }
+  return entry;
+}
+
+function getOrCreateBadgeEntry(workspaceId: string, agentId?: string): BadgeEntry {
+  const key = makeBadgeKey(workspaceId, agentId);
+  let entry = badgeEntries.get(key);
+  if (!entry) {
+    entry = {
+      workspaceId,
+      agentId,
+      badge: null,
+      loaded: false,
+      inFlight: null,
+    };
+    badgeEntries.set(key, entry);
   }
   return entry;
 }
@@ -59,71 +88,174 @@ function emit(key: string): void {
   }
 }
 
-export function publishHubSnapshot(snapshot: HubSnapshot): void {
-  syncHeaderLabelsFromSnapshot(snapshot);
-  const memberIds = new Set<string>([snapshot.rootWorkspaceId]);
-  for (const ws of snapshot.workspaces) {
-    memberIds.add(ws.id);
-  }
-  const activeAgentIds = new Set(snapshot.activeAgents.map((a) => a.id));
+async function fetchBadge(workspaceId: string, agentId?: string, force = false): Promise<void> {
+  if (!boundClient) return;
+  const key = makeBadgeKey(workspaceId, agentId);
+  const entry = getOrCreateBadgeEntry(workspaceId, agentId);
+  if (!force && entry.loaded) return;
+  if (entry.inFlight) return entry.inFlight;
 
-  for (const id of memberIds) {
-    const entry = getOrCreateEntry(id);
-    entry.snapshot = snapshot;
-    entry.badge = snapshot.summary;
-    entry.badgeLoaded = true;
-    emit(id);
+  const client = boundClient;
+  let task: Promise<void> | null = null;
+  task = (async () => {
+    try {
+      const next = await client.rpc(getHubBadgeRpc, {
+        workspaceId,
+        ...(agentId ? { agentId } : {}),
+      });
+      entry.badge = next;
+      entry.loaded = true;
+      if (!agentId) {
+        syncHeaderLabelsFromBadge(workspaceId, next);
+      }
+      emit(key);
+    } catch {
+      // 忽略瞬时拉取失败
+    } finally {
+      if (entry.inFlight === task) {
+        entry.inFlight = null;
+      }
+    }
+  })();
+  entry.inFlight = task;
+  return task;
+}
+
+function refreshAffectedSidebarBadges(snapshot: HubSnapshot): void {
+  const touchedWsIds = new Set<string>();
+  if (snapshot.homeWorkspaceId) touchedWsIds.add(snapshot.homeWorkspaceId);
+  if (snapshot.currentWorkspaceId) touchedWsIds.add(snapshot.currentWorkspaceId);
+  for (const ws of snapshot.workspaces) {
+    touchedWsIds.add(ws.id);
+  }
+
+  for (const [key, entry] of badgeEntries.entries()) {
+    if (entry.agentId) continue;
+    const matchesHub = Boolean(snapshot.hubId && entry.badge?.hubId === snapshot.hubId);
+    if (!touchedWsIds.has(entry.workspaceId) && !matchesHub) continue;
+    if (!listenersByKey.has(key) && !entry.loaded) continue;
+    void fetchBadge(entry.workspaceId, undefined, true);
+  }
+}
+
+function syncAgentBadgeEntriesFromSnapshot(
+  snapshot: HubSnapshot,
+  activeAgentIds: ReadonlySet<string>,
+  target?: { workspaceId?: string; agentId?: string },
+): void {
+  if (target?.workspaceId && target?.agentId) {
+    const targetKey = makeBadgeKey(target.workspaceId, target.agentId);
+    if (badgeEntries.has(targetKey) || listenersByKey.has(targetKey)) {
+      const entry = getOrCreateBadgeEntry(target.workspaceId, target.agentId);
+      entry.badge = snapshot.enabled && snapshot.currentAgentInHub ? snapshot.summary : null;
+      entry.loaded = true;
+      emit(targetKey);
+    }
   }
 
   for (const agent of snapshot.activeAgents) {
-    const agentKey = makeStoreKey(agent.workspaceId, agent.id);
-    if (entries.has(agentKey) || listenersByKey.has(agentKey)) {
-      const entry = getOrCreateEntry(agent.workspaceId, agent.id);
-      entry.snapshot = snapshot;
-      entry.badge = snapshot.summary;
-      entry.badgeLoaded = true;
-      emit(agentKey);
-    }
+    const key = makeBadgeKey(agent.workspaceId, agent.id);
+    if (!badgeEntries.has(key) && !listenersByKey.has(key)) continue;
+    const entry = getOrCreateBadgeEntry(agent.workspaceId, agent.id);
+    entry.badge = snapshot.enabled ? snapshot.summary : null;
+    entry.loaded = true;
+    emit(key);
   }
 
-  // 同步已有按 agentId 订阅的缓存条目（含解除跨区关联后的清理）
-  for (const [key, entry] of entries.entries()) {
+  if (!snapshot.hubId) return;
+  for (const [key, entry] of badgeEntries.entries()) {
     if (!entry.agentId) continue;
-    if (memberIds.has(entry.workspaceId) || activeAgentIds.has(entry.agentId)) {
-      entry.snapshot = snapshot;
-      entry.badge = snapshot.summary;
-      entry.badgeLoaded = true;
-      emit(key);
-    } else if (entry.snapshot?.rootWorkspaceId === snapshot.rootWorkspaceId) {
-      entry.snapshot = null;
+    if (entry.badge?.hubId === snapshot.hubId && !activeAgentIds.has(entry.agentId)) {
       entry.badge = null;
-      entry.badgeLoaded = true;
+      entry.loaded = true;
       emit(key);
     }
   }
 }
 
-export function getCachedHubSnapshot(workspaceId: string, agentId?: string): HubSnapshot | null {
-  return (
-    entries.get(makeStoreKey(workspaceId, agentId))?.snapshot ??
-    entries.get(workspaceId)?.snapshot ??
-    null
-  );
+export function publishHubSnapshot(
+  snapshot: HubSnapshot,
+  target?: { workspaceId?: string; agentId?: string; hubId?: string },
+): void {
+  syncHeaderLabelsFromSnapshot(snapshot);
+  const hubId = snapshot.hubId || snapshot.rootWorkspaceId;
+  const activeAgentIds = new Set(snapshot.activeAgents.map((a) => a.id));
+
+  if (target?.workspaceId) {
+    const targetKey = makeSnapshotKey(target.workspaceId, target.agentId, target.hubId);
+    const targetEntry = getOrCreateSnapshotEntry(target.workspaceId, target.agentId, target.hubId);
+    targetEntry.snapshot = snapshot;
+    emit(targetKey);
+  }
+
+  for (const [key, entry] of snapshotEntries.entries()) {
+    if (entry.hubId) {
+      if (snapshot.hubId && entry.hubId === snapshot.hubId) {
+        entry.snapshot = snapshot;
+        emit(key);
+      }
+      continue;
+    }
+
+    if (entry.workspaceId === hubId && !entry.agentId) {
+      entry.snapshot = snapshot;
+      emit(key);
+      continue;
+    }
+
+    if (entry.agentId) {
+      if (activeAgentIds.has(entry.agentId)) {
+        entry.snapshot = snapshot;
+        emit(key);
+      } else if (snapshot.hubId && entry.snapshot?.hubId === snapshot.hubId && !snapshot.enabled) {
+        entry.snapshot = snapshot;
+        emit(key);
+      }
+      continue;
+    }
+
+    if (
+      entry.workspaceId === snapshot.currentWorkspaceId ||
+      (snapshot.homeWorkspaceId && entry.workspaceId === snapshot.homeWorkspaceId)
+    ) {
+      entry.snapshot = snapshot;
+      emit(key);
+    }
+  }
+
+  syncAgentBadgeEntriesFromSnapshot(snapshot, activeAgentIds, target);
+  refreshAffectedSidebarBadges(snapshot);
 }
 
-function startSubscription(entry: StoreEntry): void {
+export function getCachedHubSnapshot(
+  workspaceId: string,
+  agentId?: string,
+  hubId?: string,
+): HubSnapshot | null {
+  return snapshotEntries.get(makeSnapshotKey(workspaceId, agentId, hubId))?.snapshot ?? null;
+}
+
+function startSubscription(entry: SnapshotEntry): void {
   if (!boundClient || entry.sub) return;
   entry.sub = boundClient.subscribe(
     watchHubSubscription,
-    { workspaceId: entry.workspaceId, ...(entry.agentId ? { agentId: entry.agentId } : {}) },
+    {
+      workspaceId: entry.workspaceId,
+      ...(entry.agentId ? { agentId: entry.agentId } : {}),
+      ...(entry.hubId ? { hubId: entry.hubId } : {}),
+    },
     (snapshot) => {
-      publishHubSnapshot(snapshot);
+      publishHubSnapshot(snapshot, {
+        workspaceId: entry.workspaceId,
+        agentId: entry.agentId,
+        hubId: entry.hubId,
+      });
     },
   );
 }
 
-function retainSnapshot(workspaceId: string, agentId?: string): () => void {
-  const entry = getOrCreateEntry(workspaceId, agentId);
+function retainSnapshot(workspaceId: string, agentId?: string, hubId?: string): () => void {
+  const entry = getOrCreateSnapshotEntry(workspaceId, agentId, hubId);
   entry.refCount += 1;
   if (entry.releaseTimer) {
     clearTimeout(entry.releaseTimer);
@@ -146,39 +278,6 @@ function retainSnapshot(workspaceId: string, agentId?: string): () => void {
   };
 }
 
-async function ensureBadgeLoaded(workspaceId: string, agentId?: string): Promise<void> {
-  if (!boundClient) return;
-  const key = makeStoreKey(workspaceId, agentId);
-  const entry = getOrCreateEntry(workspaceId, agentId);
-  if (entry.snapshot || entry.badgeLoaded) return;
-  if (entry.badgeInFlight) return entry.badgeInFlight;
-
-  const client = boundClient;
-  let task: Promise<void> | null = null;
-  task = (async () => {
-    try {
-      const next = await client.rpc(getHubBadgeRpc, {
-        workspaceId,
-        ...(agentId ? { agentId } : {}),
-      });
-      entry.badge = next;
-      entry.badgeLoaded = true;
-      if (next && !agentId) {
-        syncHeaderLabelsFromBadge(workspaceId, next);
-      }
-      emit(key);
-    } catch {
-      // 忽略瞬时拉取失败
-    } finally {
-      if (entry.badgeInFlight === task) {
-        entry.badgeInFlight = null;
-      }
-    }
-  })();
-  entry.badgeInFlight = task;
-  return task;
-}
-
 function subscribeStoreKey(key: string, listener: () => void): () => void {
   let set = listenersByKey.get(key);
   if (!set) {
@@ -199,21 +298,29 @@ export function initHubStore(client: PluginClientContext): () => void {
   activationSub = client.subscribe(watchHubActivationSubscription, {}, (event) => {
     const wsSet = new Set(event.affectedWorkspaceIds);
     const agentSet = new Set(event.affectedAgentIds);
-    for (const entry of entries.values()) {
+
+    for (const [key, entry] of badgeEntries.entries()) {
       const matched =
         wsSet.has(entry.workspaceId) ||
         (entry.agentId ? agentSet.has(entry.agentId) : false) ||
-        entry.snapshot?.rootWorkspaceId === event.rootWorkspaceId;
-      if (!matched || entry.sub) continue;
-      entry.snapshot = null;
-      entry.badgeLoaded = false;
-      if (!event.enabled) {
-        entry.badge = null;
-        emit(makeStoreKey(entry.workspaceId, entry.agentId));
+        Boolean(event.hubId && entry.badge?.hubId === event.hubId);
+      if (!matched) continue;
+      if (!listenersByKey.has(key) && !entry.loaded) continue;
+      void fetchBadge(entry.workspaceId, entry.agentId, true);
+    }
+
+    for (const entry of snapshotEntries.values()) {
+      if (entry.sub) continue;
+      const matched =
+        wsSet.has(entry.workspaceId) ||
+        (entry.agentId ? agentSet.has(entry.agentId) : false) ||
+        Boolean(event.hubId && entry.snapshot?.hubId === event.hubId);
+      if (matched) {
+        entry.snapshot = null;
       }
-      void ensureBadgeLoaded(entry.workspaceId, entry.agentId);
     }
   });
+
   return () => {
     if (boundClient === client) {
       boundClient = null;
@@ -223,7 +330,7 @@ export function initHubStore(client: PluginClientContext): () => void {
       activationSub = null;
       void sub.release().catch(() => {});
     }
-    for (const entry of entries.values()) {
+    for (const entry of snapshotEntries.values()) {
       if (entry.releaseTimer) {
         clearTimeout(entry.releaseTimer);
         entry.releaseTimer = null;
@@ -234,61 +341,56 @@ export function initHubStore(client: PluginClientContext): () => void {
         void handle.release().catch(() => {});
       }
     }
-    entries.clear();
+    snapshotEntries.clear();
+    badgeEntries.clear();
     listenersByKey.clear();
   };
 }
 
 /**
- * 订阅并返回共享工作空间快照（同步读取内存缓存，0ms 响应弹层打开与对话切换）。
- * 传入 agentId 时同时支持跨工作区拉入的单个对话看到所属任务组快照。
+ * 订阅并返回工作项快照（支持按聚焦对话 agentId 自动跟随，或显式切换查看 hubId）。
  */
 export function useHubSnapshot(
   workspaceId: string,
   enabled = true,
   agentId?: string,
+  hubId?: string,
 ): HubSnapshot | null {
-  const key = workspaceId ? makeStoreKey(workspaceId, agentId) : "";
+  const key = workspaceId ? makeSnapshotKey(workspaceId, agentId, hubId) : "";
 
   useEffect(() => {
     if (!enabled || !workspaceId) return;
-    return retainSnapshot(workspaceId, agentId);
-  }, [agentId, enabled, workspaceId]);
+    return retainSnapshot(workspaceId, agentId, hubId);
+  }, [agentId, enabled, hubId, workspaceId]);
 
   return useSyncExternalStore(
     (listener) => (key ? subscribeStoreKey(key, listener) : () => {}),
-    () => (key ? (entries.get(key)?.snapshot ?? entries.get(workspaceId)?.snapshot ?? null) : null),
+    () => (key ? (snapshotEntries.get(key)?.snapshot ?? null) : null),
     () => null,
   );
 }
 
 /**
- * 轻量摘要读取：未启用工作空间仅拉 1 次零 Git 的 badge，不建立全量订阅；
- * 已启用工作空间或被跨区拉入的单个对话复用共享快照订阅，零重复请求。
+ * 轻量摘要读取：
+ * - 不传 agentId（侧边栏工作区行）：仅走零 Git 的 getHubBadgeRpc，严格区分主工作区、参与工作区与多工作项混用工作区；
+ * - 传 agentId（输入框胶囊）：按当前对话归属读取，已加入工作项时预热快照订阅以实现 0ms 打开弹层。
  */
 export function useHubBadge(workspaceId: string, agentId?: string): HubSummaryBadge | null {
-  const key = workspaceId ? makeStoreKey(workspaceId, agentId) : "";
+  const key = workspaceId ? makeBadgeKey(workspaceId, agentId) : "";
 
   const badge = useSyncExternalStore(
     (listener) => (key ? subscribeStoreKey(key, listener) : () => {}),
-    () => {
-      if (!key) return null;
-      const entry = entries.get(key);
-      if (entry?.snapshot?.summary) return entry.snapshot.summary;
-      if (entry?.badge !== undefined && entry?.badge !== null) return entry.badge;
-      const wsEntry = entries.get(workspaceId);
-      return wsEntry?.snapshot?.summary ?? wsEntry?.badge ?? null;
-    },
+    () => (key ? (badgeEntries.get(key)?.badge ?? null) : null),
     () => null,
   );
 
   useEffect(() => {
     if (!workspaceId) return;
-    void ensureBadgeLoaded(workspaceId, agentId);
+    void fetchBadge(workspaceId, agentId);
   }, [agentId, workspaceId]);
 
   useEffect(() => {
-    if (!workspaceId || !badge?.enabled) return;
+    if (!workspaceId || !agentId || !badge?.enabled) return;
     return retainSnapshot(workspaceId, agentId);
   }, [agentId, badge?.enabled, workspaceId]);
 

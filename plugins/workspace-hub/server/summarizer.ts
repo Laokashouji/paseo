@@ -278,8 +278,11 @@ export async function generateWorkspaceSummary(
   const modelCfg = await resolveSummaryModelConfig(paseo, settings);
   if (!modelCfg) return null;
 
+  const targetWsId =
+    snapshot.homeWorkspaceId || snapshot.workspaces[0]?.id || snapshot.currentWorkspaceId;
+  if (!targetWsId || targetWsId.startsWith("hub_")) return null;
   const prompt = await buildSummaryPrompt(paseo, snapshot, modelCfg.hostInstructions);
-  const handle = await paseo.workspaces.ref(snapshot.rootWorkspaceId).agents.create({
+  const handle = await paseo.workspaces.ref(targetWsId).agents.create({
     background: true,
     title: "[workspace-hub] 自动概览",
     config: {

@@ -34,10 +34,20 @@ export function getHubTasksMarkdownPath(rootWorkspaceId: string): string {
   return path.join(getHubDir(rootWorkspaceId), "TASKS.md");
 }
 
-export function createEmptyStoredHub(rootWorkspaceId: string, title?: string): StoredHubState {
+export function createEmptyStoredHub(
+  hubId: string,
+  title?: string,
+  homeWorkspaceId?: string | null,
+): StoredHubState {
+  let resolvedHome: string | null = hubId.startsWith("hub_") ? null : hubId;
+  if (homeWorkspaceId !== undefined) {
+    resolvedHome = homeWorkspaceId;
+  }
   return {
-    version: 4,
-    rootWorkspaceId,
+    version: 5,
+    id: hubId,
+    homeWorkspaceId: resolvedHome,
+    rootWorkspaceId: hubId,
     enabled: false,
     revision: 1,
     ...(title ? { title } : {}),
@@ -51,9 +61,7 @@ export function createEmptyStoredHub(rootWorkspaceId: string, title?: string): S
     tasks: [],
     proposals: [],
     nextTaskNumber: 1,
-    attachedWorkspaceIds: [],
-    detachedWorkspaceIds: [],
-    linkedAgentIds: [],
+    memberAgentIds: [],
     dismissedAgentIds: [],
     lastInjectedRevisionByAgent: {},
     updatedAt: new Date().toISOString(),
@@ -99,31 +107,72 @@ function normalizeLegacyTask(raw: unknown): Record<string, unknown> | null {
   };
 }
 
+function collectInitialMemberIds(
+  raw: Record<string, unknown>,
+  tasks: readonly Record<string, unknown>[],
+): string[] {
+  const members = new Set<string>();
+  const rawMember = Array.isArray(raw.memberAgentIds) ? raw.memberAgentIds : [];
+  const rawLinked = Array.isArray(raw.linkedAgentIds) ? raw.linkedAgentIds : [];
+  for (const id of [...rawMember, ...rawLinked]) {
+    if (typeof id === "string" && id.trim()) members.add(id.trim());
+  }
+  if (typeof raw.coordinatorAgentId === "string" && raw.coordinatorAgentId.trim()) {
+    members.add(raw.coordinatorAgentId.trim());
+  }
+  for (const t of tasks) {
+    if (typeof t.agentId === "string" && t.agentId.trim()) {
+      members.add(t.agentId.trim());
+    }
+  }
+  return Array.from(members);
+}
+
+function extractLegacyHubIdentity(
+  raw: Record<string, unknown>,
+): { hubId: string; homeWorkspaceId: string | null } | null {
+  const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+  const rawRoot = typeof raw.rootWorkspaceId === "string" ? raw.rootWorkspaceId.trim() : "";
+  const hubId = rawId || rawRoot;
+  if (!hubId) return null;
+
+  let homeWorkspaceId: string | null = null;
+  if (typeof raw.homeWorkspaceId === "string" && raw.homeWorkspaceId.trim()) {
+    homeWorkspaceId = raw.homeWorkspaceId.trim();
+  } else if (raw.homeWorkspaceId !== null && rawRoot && !rawRoot.startsWith("hub_")) {
+    homeWorkspaceId = rawRoot;
+  }
+  return { hubId, homeWorkspaceId };
+}
+
+function extractLegacyGoal(raw: Record<string, unknown>): string {
+  if (typeof raw.goal === "string" && raw.goal.trim()) return raw.goal.trim();
+  if (typeof raw.aiGoal === "string") return raw.aiGoal.trim();
+  return "";
+}
+
 function parseStoredHub(raw: unknown): StoredHubState | null {
   const direct = StoredHubStateSchema.safeParse(raw);
   if (direct.success) return direct.data;
-  if (
-    !isRecord(raw) ||
-    (raw.version !== 3 && raw.version !== 4) ||
-    typeof raw.rootWorkspaceId !== "string"
-  ) {
+  if (!isRecord(raw) || (raw.version !== 3 && raw.version !== 4 && raw.version !== 5)) {
     return null;
   }
+  const identity = extractLegacyHubIdentity(raw);
+  if (!identity) return null;
+
   const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : [];
   const tasks = rawTasks
     .map(normalizeLegacyTask)
     .filter((task): task is Record<string, unknown> => task !== null);
-  let goal = "";
-  if (typeof raw.goal === "string" && raw.goal.trim()) {
-    goal = raw.goal.trim();
-  } else if (typeof raw.aiGoal === "string") {
-    goal = raw.aiGoal.trim();
-  }
   const upgraded = StoredHubStateSchema.safeParse({
     ...raw,
-    version: 4,
-    goal,
+    version: 5,
+    id: identity.hubId,
+    homeWorkspaceId: identity.homeWorkspaceId,
+    rootWorkspaceId: identity.hubId,
+    goal: extractLegacyGoal(raw),
     tasks,
+    memberAgentIds: collectInitialMemberIds(raw, tasks),
   });
   return upgraded.success ? upgraded.data : null;
 }
@@ -166,15 +215,15 @@ async function atomicWriteFile(filePath: string, content: string): Promise<void>
 }
 
 export async function writeStoredHub(state: StoredHubState): Promise<StoredHubState> {
+  const hubId = state.id || state.rootWorkspaceId;
   const normalized = StoredHubStateSchema.parse({
     ...state,
-    version: 4,
+    version: 5,
+    id: hubId,
+    rootWorkspaceId: hubId,
     updatedAt: new Date().toISOString(),
   });
-  await atomicWriteFile(
-    getHubStatePath(normalized.rootWorkspaceId),
-    `${JSON.stringify(normalized, null, 2)}\n`,
-  );
+  await atomicWriteFile(getHubStatePath(normalized.id), `${JSON.stringify(normalized, null, 2)}\n`);
   return normalized;
 }
 
@@ -246,7 +295,7 @@ export async function writeTasksMarkdown(snapshot: HubSnapshot): Promise<void> {
   }
 
   await atomicWriteFile(
-    getHubTasksMarkdownPath(snapshot.rootWorkspaceId),
+    getHubTasksMarkdownPath(snapshot.hubId || snapshot.rootWorkspaceId),
     `${lines.join("\n").trim()}\n`,
   );
 }
