@@ -69,12 +69,12 @@ on:
       ios_runner:
         description: "macOS GitHub Actions runner label for iOS TestFlight build"
         required: false
-        default: "macos-latest"
+        default: "paseo-macbook-release"
         type: choice
         options:
+          - paseo-macbook-release
           - macos-latest
           - macos-15
-          - paseo-macbook-release
 
 concurrency:
   group: fork-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'schedule' && 'draft-retry' || github.ref_name) }}-${{ github.event_name == 'workflow_dispatch' && inputs.ios_only && 'ios' || 'all' }}
@@ -90,7 +90,7 @@ env:
   IOS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_only }}
   IOS_BUILD_NUMBER_OVERRIDE: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_build_number || '' }}
   MACOS_ARM64_RUNNER: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'paseo-macbook-release' }}
-  IOS_RUNNER: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_runner || 'macos-latest' }}
+  IOS_RUNNER: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_runner || 'paseo-macbook-release' }}
   RUN_SMOKE: ${{ github.event_name != 'workflow_dispatch' || inputs.run_smoke }}
   ROLLOUT_HOURS: ${{ github.event_name == 'workflow_dispatch' && inputs.rollout_hours || '0' }}
   DESKTOP_PACKAGE_PATH: "packages/desktop"
@@ -273,7 +273,7 @@ jobs:
         run: |
           set -euo pipefail
           arm64_runner="${MACOS_ARM64_RUNNER:-paseo-macbook-release}"
-          ios_runner="${IOS_RUNNER:-macos-latest}"
+          ios_runner="${IOS_RUNNER:-paseo-macbook-release}"
           echo "macos_arm64_runner=${arm64_runner}" >> "$GITHUB_OUTPUT"
           echo "ios_runner=${ios_runner}" >> "$GITHUB_OUTPUT"
           if [[ "$INCLUDE_INTEL" == "true" ]]; then

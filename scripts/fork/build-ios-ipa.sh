@@ -439,6 +439,9 @@ EOF
 
 echo "==> Exporting signed .ipa (full log: ${EXPORT_LOG})..."
 set +e
+# Prepend /usr/bin so Apple's openrsync (-E) spawns /usr/bin/rsync --server rather than
+# Homebrew GNU rsync 3.x, which rejects --extended-attributes with "Copy failed".
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH}" \
 xcodebuild -exportArchive \
   -archivePath "$ARCHIVE_PATH" \
   -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
@@ -454,10 +457,12 @@ if [[ "$export_status" -ne 0 ]]; then
   if [[ -n "$DIST_LOG_BUNDLE" && -d "$DIST_LOG_BUNDLE" ]]; then
     mkdir -p "${OUTPUT_DIR}/export-distribution-logs"
     cp -R "${DIST_LOG_BUNDLE}/." "${OUTPUT_DIR}/export-distribution-logs/" 2>/dev/null || true
-    if [[ -f "${DIST_LOG_BUNDLE}/IDEDistribution.standard.log" ]]; then
-      echo "=== IDEDistribution.standard.log (last 80 lines) ===" >&2
-      tail -n 80 "${DIST_LOG_BUNDLE}/IDEDistribution.standard.log" >&2
-    fi
+    for dist_log in IDEDistributionPipeline.log IDEDistribution.standard.log; do
+      if [[ -f "${DIST_LOG_BUNDLE}/${dist_log}" ]]; then
+        echo "=== ${dist_log} (last 60 lines) ===" >&2
+        tail -n 60 "${DIST_LOG_BUNDLE}/${dist_log}" >&2
+      fi
+    done
   fi
   exit "$export_status"
 fi
