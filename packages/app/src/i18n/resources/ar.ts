@@ -272,7 +272,7 @@ export const ar: TranslationResources = {
       archiveAgent: "أرشفة الوكيل الحالي",
       freshDraft: "أرشفة هذا الوكيل وابدأ مسودة جديدة",
       branchAgent: "تفريع هذه المحادثة في علامة تبويب فرع جديدة",
-      sideQuestion: "اطرح سؤالاً جانبياً مؤقتاً يشارك ذاكرة التخزين المؤقت لهذه المحادثة",
+      sideQuestion: "اطرح سؤالًا جانبيًا عن هذه المحادثة",
     },
     github: {
       searching: "جارٍ البحث...",
@@ -2497,7 +2497,7 @@ export const ar: TranslationResources = {
     archiveTooltip: "أرشفة الفرع",
   },
   sideQuestion: {
-    ephemeralHint: "ذاكرة مشتركة · لا يُحفظ في المحادثة",
+    ephemeralHint: "سياق مشترك · لا يُضاف إلى سجل المحادثة",
     minimize: "تصغير بطاقة BTW",
     close: "إغلاق لوحة BTW (اكتب /btw أو اضغط BTW لإعادة الفتح)",
     thinking: "جارٍ التفكير…",
@@ -2513,9 +2513,9 @@ export const ar: TranslationResources = {
     pillCount: "BTW · {{count}}",
     clearHistory: "مسح السجل",
     triggerLabel: "BTW",
-    triggerTooltip: "سؤال جانبي (/btw) · ذاكرة مشتركة ولا يُضاف للمحادثة",
+    triggerTooltip: "سؤال جانبي (/btw) · يستخدم سياق المحادثة دون إضافته إلى سجلها",
     askPlaceholder: "اطرح سؤالاً جانبياً…",
-    emptyHint: "اسأل حول هذه المحادثة دون إضافتها للسجل مع إعادة استخدام الذاكرة المؤقتة.",
+    emptyHint: "اطرح سؤالًا عن هذه المحادثة أثناء استمرار المهمة الرئيسية.",
     continueInBranch: "المتابعة في فرع جديد",
   },
   subagents: {

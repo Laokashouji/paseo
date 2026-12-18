@@ -37,6 +37,8 @@ import {
   type AgentClientInstallation,
   type AgentSession,
   type AgentSessionConfig,
+  type AgentSideQuestionInput,
+  type AgentSideQuestionResult,
   type SteerActiveTurnOptions,
   type SteerResult,
   type AgentSlashCommand,
@@ -71,6 +73,8 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
+import { sideQuestionPrompt } from "./side-question.js";
+import { askCodexSideQuestion } from "./codex/side-question.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
 import {
@@ -122,7 +126,7 @@ import {
   type CodexThreadRollbackResponse,
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
-import { codexAppServerStartup } from "./codex/app-server-startup.js";
+import { codexAppServerStartup, waitForSignal } from "./codex/app-server-startup.js";
 import {
   type CodexUserMessageTurnIndex,
   forkCodexConversation,
@@ -258,6 +262,11 @@ function parseCodexVersion(versionOutput: string): [number, number, number] | nu
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
+function supportsCodexSideQuestion(userAgent: unknown, ephemeral: boolean): boolean {
+  // 旧版可能忽略 ephemeral，把旁问保存为普通会话。
+  return !ephemeral && typeof userAgent === "string" && codexVersionAtLeast(userAgent, [0, 143, 0]);
+}
+
 function codexVersionAtLeast(
   versionOutput: string,
   min: readonly [number, number, number],
@@ -314,6 +323,7 @@ const CODEX_APP_SERVER_CAPABILITIES: AgentCapabilityFlags = {
   supportsRewindFiles: false,
   supportsRewindBoth: false,
   supportsNativeFork: true,
+  supportsSideQuestion: true,
 };
 
 const CODEX_MODES: AgentMode[] = [
@@ -3869,7 +3879,8 @@ interface ConsumedRootCompaction {
 
 export class CodexAppServerAgentSession implements AgentSession {
   readonly provider = CODEX_PROVIDER;
-  readonly capabilities = CODEX_APP_SERVER_CAPABILITIES;
+  readonly capabilities = { ...CODEX_APP_SERVER_CAPABILITIES };
+  private inFlightSideQuestions = 0;
   readonly persistenceUpdatedOnResume = true;
 
   private readonly logger: Logger;
@@ -4042,6 +4053,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     private readonly initialResumePurpose: "interactive" | "history" = "interactive",
     importOptions?: { readImportedSettings: boolean },
   ) {
+    this.capabilities.supportsSideQuestion = !ephemeral;
     this.readImportedSettings = importOptions?.readImportedSettings ?? false;
     this.logger = logger.child({
       module: "agent",
@@ -4165,6 +4177,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     try {
       const userAgent = toObjectRecord(initialized)?.userAgent;
       this.threadRollbackAvailable = codexServerHasThreadRollback(userAgent);
+      this.capabilities.supportsSideQuestion = supportsCodexSideQuestion(userAgent, this.ephemeral);
       this.supportsUnadvertisedFlex =
         typeof userAgent === "string" &&
         codexVersionAtLeast(userAgent, CODEX_UNADVERTISED_FLEX_MIN_VERSION);
@@ -4593,17 +4606,29 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async readArchivedHistory(): Promise<CodexThreadHistory> {
-    const { client } = await codexAppServerStartup.start({
+    return this.withTemporaryClient(this.startupAbort.signal, (client) =>
+      this.readThreadHistory(client),
+    );
+  }
+
+  private async withTemporaryClient<T>(
+    signal: AbortSignal,
+    run: (client: CodexAppServerClient, initialized: unknown) => Promise<T>,
+  ): Promise<T> {
+    const { client, initialized } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(this.harnessEnvironment),
       spawn: this.spawnAppServer,
       createClient: (child) =>
-        new CodexAppServerClient(child, this.logger, () => this.traceContext()),
+        new CodexAppServerClient(child, this.logger, () => this.traceContext(), {
+          ownsProcessGroup: ownedProcessGroupChildren.has(child),
+        }),
       initializeParams: buildCodexAppServerInitializeParams(),
       logger: this.logger,
-      signal: this.startupAbort.signal,
+      signal,
     });
     try {
-      return await this.readThreadHistory(client);
+      signal.throwIfAborted();
+      return await waitForSignal(run(client, initialized), signal);
     } finally {
       await client.dispose();
     }
@@ -5884,6 +5909,35 @@ export class CodexAppServerAgentSession implements AgentSession {
     return cut ?? { kind: "unreported" };
   }
 
+  async askSideQuestion(input: AgentSideQuestionInput): Promise<AgentSideQuestionResult> {
+    const prompt = sideQuestionPrompt(input);
+    const signal = AbortSignal.any([
+      this.startupAbort.signal,
+      AbortSignal.timeout(110_000),
+      ...(input.signal ? [input.signal] : []),
+    ]);
+    signal.throwIfAborted();
+    this.inFlightSideQuestions++;
+    try {
+      // 独立连接隔离通知、审批与取消，退出时一并回收临时线程。
+      return await this.withTemporaryClient(signal, async (client, initialized) => {
+        if (!supportsCodexSideQuestion(toObjectRecord(initialized)?.userAgent, this.ephemeral)) {
+          throw new Error("Update Codex to 0.143.0 or newer for /btw");
+        }
+        return askCodexSideQuestion(client, {
+          threadId: this.currentThreadId,
+          prompt,
+          cwd: this.config.cwd,
+          model: this.config.model,
+          developerInstructions: this.threadDeveloperInstructions(),
+          customConfig: this.deps.customCodexConfig,
+        });
+      });
+    } finally {
+      this.inFlightSideQuestions--;
+    }
+  }
+
   async forkSession(input: {
     nextUserMessageId?: string;
     targetCwd?: string;
@@ -6174,6 +6228,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async canStopRuntime(): Promise<boolean> {
+    if (this.inFlightSideQuestions) return false;
     // A history session released its app-server once it read the thread, so nothing runs.
     if (this.connectionState === "history-ready") return true;
     if (

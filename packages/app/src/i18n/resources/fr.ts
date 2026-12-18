@@ -267,7 +267,7 @@ export const fr: TranslationResources = {
       archiveAgent: "Archiver l’agent actuel",
       freshDraft: "Archiver cet agent et démarrer un nouveau brouillon",
       branchAgent: "Forker cette conversation dans un nouvel onglet de branche",
-      sideQuestion: "Poser une question annexe éphémère en partageant le cache de ce chat",
+      sideQuestion: "Poser une question à part sur cette conversation",
     },
     github: {
       searching: "Recherche…",
@@ -2528,7 +2528,7 @@ export const fr: TranslationResources = {
     archiveTooltip: "Archiver la branche",
   },
   sideQuestion: {
-    ephemeralHint: "Cache partagé · non ajouté au chat",
+    ephemeralHint: "Contexte partagé · hors historique",
     minimize: "Réduire le panneau BTW",
     close: "Fermer le panneau BTW (tapez /btw ou cliquez sur BTW pour rouvrir)",
     thinking: "Réflexion…",
@@ -2544,10 +2544,10 @@ export const fr: TranslationResources = {
     pillCount: "BTW · {{count}}",
     clearHistory: "Effacer l’historique",
     triggerLabel: "BTW",
-    triggerTooltip: "Question annexe (/btw) · cache partagé, hors historique",
+    triggerTooltip: "Question annexe (/btw) · contexte partagé, hors historique",
     askPlaceholder: "Poser une question annexe…",
     emptyHint:
-      "Posez une question sur cette conversation sans l’ajouter à l’historique, en réutilisant le cache.",
+      "Posez une question sur cette conversation pendant que la tâche principale se poursuit.",
     continueInBranch: "Continuer dans une branche",
   },
   subagents: {

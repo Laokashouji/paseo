@@ -270,7 +270,7 @@ export const ru: TranslationResources = {
       archiveAgent: "Архивировать текущего агента",
       freshDraft: "Архивировать этого агента и создать новый черновик",
       branchAgent: "Создать ветку этого диалога в новой вкладке",
-      sideQuestion: "Задать временный побочный вопрос с общим кэшем этого чата",
+      sideQuestion: "Задать отдельный вопрос по текущему чату",
     },
     github: {
       searching: "Идет поиск...",
@@ -2524,7 +2524,7 @@ export const ru: TranslationResources = {
     archiveTooltip: "Архивировать ветку",
   },
   sideQuestion: {
-    ephemeralHint: "Общий кэш · не добавляется в чат",
+    ephemeralHint: "Общий контекст · без записи в чат",
     minimize: "Свернуть панель BTW",
     close: "Закрыть панель BTW (введите /btw или нажмите BTW для повторного открытия)",
     thinking: "Думаю…",
@@ -2540,10 +2540,9 @@ export const ru: TranslationResources = {
     pillCount: "BTW · {{count}}",
     clearHistory: "Очистить историю",
     triggerLabel: "BTW",
-    triggerTooltip: "Побочный вопрос (/btw) · общий кэш, не добавляется в чат",
+    triggerTooltip: "Отдельный вопрос (/btw) · общий контекст, без записи в чат",
     askPlaceholder: "Задайте побочный вопрос…",
-    emptyHint:
-      "Задавайте вопросы по контексту диалога без записи в основную историю, используя кэш.",
+    emptyHint: "Задайте вопрос по текущему диалогу, пока продолжается основная задача.",
     continueInBranch: "Продолжить в новой ветке",
   },
   subagents: {

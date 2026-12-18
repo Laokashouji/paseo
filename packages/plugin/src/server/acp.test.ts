@@ -10239,9 +10239,17 @@ lines.on("line", (line) => {
     });
     const connection = await registration.connect({
       versions: [1],
-      capabilities: ["prompt.message", "session.persistence", "session.fork"],
+      capabilities: [
+        "prompt.message",
+        "session.persistence",
+        "session.fork",
+        "session.fork_at_message",
+        "session.side_question",
+      ],
     });
     expect(connection.capabilities).toContain("session.fork");
+    expect(connection.capabilities).not.toContain("session.fork_at_message");
+    expect(connection.capabilities).not.toContain("session.side_question");
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
     try {

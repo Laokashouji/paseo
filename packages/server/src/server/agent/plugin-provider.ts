@@ -58,6 +58,8 @@ import type {
   AgentSession,
   AgentSessionConfig,
   AgentSessionForkInput,
+  AgentSideQuestionInput,
+  AgentSideQuestionResult,
   AgentSlashCommand,
   AgentStreamEvent,
   AgentTimelineItem,
@@ -92,6 +94,7 @@ import {
 import { LaunchWrapUnsupportedError } from "./provider-options.js";
 import { preapprovedMcpTools } from "./tool-policy.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
+import { sideQuestionPrompt } from "./providers/side-question.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -163,7 +166,7 @@ function providerError(error: ProviderError): Error {
   });
 }
 
-function isProviderRequestReply(event: ProviderEvent): event is Extract<
+type ProviderRequestReply = Extract<
   ProviderEvent,
   {
     type:
@@ -171,14 +174,18 @@ function isProviderRequestReply(event: ProviderEvent): event is Extract<
       | "catalog"
       | "sessions"
       | "session.can_stop_runtime"
+      | "session.side_answer"
       | "session.forked";
   }
-> {
+>;
+
+function isProviderRequestReply(event: ProviderEvent): event is ProviderRequestReply {
   return (
     event.type === "request.completed" ||
     event.type === "catalog" ||
     event.type === "sessions" ||
     event.type === "session.can_stop_runtime" ||
+    event.type === "session.side_answer" ||
     event.type === "session.forked"
   );
 }
@@ -791,33 +798,20 @@ class ProviderRuntime {
     this.sessions.get(sessionId)?.requestFailed(event);
   }
 
-  private finishRequest(
-    event: Extract<
-      ProviderEvent,
-      {
-        type:
-          | "request.completed"
-          | "catalog"
-          | "sessions"
-          | "session.can_stop_runtime"
-          | "session.forked";
-      }
-    >,
-  ): void {
+  private finishRequest(event: ProviderRequestReply): void {
     const request = this.requests.get(event.requestId);
     if (!request) return;
     if (
-      (event.type === "session.can_stop_runtime" || event.type === "session.forked") &&
+      "sessionId" in event &&
       this.providerSessions.get(event.sessionId)?.id !== request.sessionId
     ) {
       this.requests.delete(event.requestId);
-      request.reject(
-        new Error(
-          event.type === "session.forked"
-            ? "Session fork response belongs to another session"
-            : "Runtime safety response belongs to another session",
-        ),
-      );
+      const reply = {
+        "session.side_answer": "Side answer",
+        "session.forked": "Session fork response",
+        "session.can_stop_runtime": "Runtime safety response",
+      }[event.type];
+      request.reject(new Error(`${reply} belongs to another session`));
       return;
     }
     this.requests.delete(event.requestId);
@@ -951,7 +945,31 @@ class ProviderRuntimeSession {
     await this.runtime.complete(input);
   }
 
-  async fork(options: { cwd?: string; title?: string }): Promise<ProviderPersistence> {
+  async askSideQuestion(input: AgentSideQuestionInput): Promise<AgentSideQuestionResult> {
+    this.assertLiveForRequest();
+    const request = {
+      type: "session.side_question" as const,
+      requestId: randomUUID(),
+      sessionId: this.providerSessionId,
+      prompt: sideQuestionPrompt(input),
+    };
+    requireProviderCapabilities(this.capabilities, request);
+    const signal = AbortSignal.timeout(110_000);
+    const event = await this.runtime.complete(
+      request,
+      input.signal ? AbortSignal.any([signal, input.signal]) : signal,
+    );
+    if (event.type !== "session.side_answer" || !event.response.trim()) {
+      throw new Error("Invalid side question response");
+    }
+    return { response: event.response, model: this.config.model ?? null };
+  }
+
+  async fork(options: {
+    cwd?: string;
+    title?: string;
+    messageId?: string;
+  }): Promise<ProviderPersistence> {
     this.assertLiveForRequest();
     const input: Extract<ProviderInput, { type: "session.fork" }> = {
       type: "session.fork",
@@ -959,6 +977,7 @@ class ProviderRuntimeSession {
       sessionId: this.providerSessionId,
       ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(options.title ? { title: options.title } : {}),
+      ...(options.messageId ? { messageId: options.messageId } : {}),
     };
     requireProviderCapabilities(this.capabilities, input);
     const event = await this.runtime.complete(input);
@@ -1880,18 +1899,24 @@ class PluginAgentSession implements AgentSession {
     return { kind: "at_target" };
   }
 
+  async askSideQuestion(input: AgentSideQuestionInput): Promise<AgentSideQuestionResult> {
+    this.assertReplayComplete();
+    return this.bridge.askSideQuestion(input);
+  }
+
   async forkSession(input: AgentSessionForkInput): Promise<AgentPersistenceHandle> {
     this.assertReplayComplete();
+    const messageId = input.boundaryAssistantMessageId;
     if (
-      input.nextUserMessageId ||
-      input.currentTurnUserMessageId ||
-      input.boundaryAssistantMessageId
+      (input.nextUserMessageId || input.currentTurnUserMessageId || messageId) &&
+      (!messageId || !this.bridge.negotiatedCapabilities.includes("session.fork_at_message"))
     ) {
       throw new Error(
         `Provider '${this.provider}' only supports native session fork from the latest turn.`,
       );
     }
     const persistence = await this.bridge.fork({
+      messageId,
       cwd: input.targetCwd,
       title: input.title,
     });
@@ -2375,6 +2400,7 @@ function agentCapabilities(capabilities: readonly string[]): AgentCapabilityFlag
     supportsRewindFiles: supports("session.revert.files"),
     supportsRewindBoth: supports("session.revert.both"),
     supportsNativeFork: supports("session.fork"),
+    supportsSideQuestion: supports("session.side_question"),
     supportsActiveTurnSteering: supports("prompt.steer"),
   };
 }

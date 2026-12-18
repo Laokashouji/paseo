@@ -974,9 +974,8 @@ export interface AgentSession {
    */
   forkSession?(input: AgentSessionForkInput): Promise<AgentPersistenceHandle>;
   /**
-   * Ask an ephemeral read-only side question (/btw) that shares the live session's
-   * prompt cache and full context without mutating the main timeline or interrupting
-   * an in-flight turn.
+   * Ask an ephemeral read-only side question (/btw) using the session's context
+   * without mutating the main timeline or interrupting an in-flight turn.
    */
   askSideQuestion?(input: AgentSideQuestionInput): Promise<AgentSideQuestionResult>;
   /**

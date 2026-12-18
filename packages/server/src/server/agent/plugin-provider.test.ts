@@ -4721,6 +4721,46 @@ test("surfaces inline session.runtime_failed before session.prompt_result withou
   }
 });
 
+test("routes /btw replies by request and session without publishing timeline items", async () => {
+  const harness = createProviderHarness({
+    capabilities: [...CAPABILITIES, "session.side_question"],
+    async handleInput(input, emit) {
+      if (input.type !== "session.side_question") return false;
+      emit({
+        type: "session.side_answer",
+        requestId: input.requestId,
+        sessionId: input.prompt.includes("misdirect") ? "child-1" : input.sessionId,
+        response: input.prompt.includes("prior answer") ? "received history" : "missing history",
+      });
+      return true;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const session = await registry.clients()[harness.registration.id]!.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  try {
+    expect(session.capabilities.supportsSideQuestion).toBe(true);
+    await expect(
+      session.askSideQuestion!({
+        question: "follow up",
+        history: [{ question: "first", response: "prior answer" }],
+      }),
+    ).resolves.toMatchObject({ response: "received history", model: "plugin-model" });
+    await expect(session.askSideQuestion!({ question: "misdirect" })).rejects.toThrow(
+      "another session",
+    );
+    expect(events).toEqual([]);
+  } finally {
+    await session.close();
+    await registry.shutdown();
+  }
+});
+
 test("bridges plugin session.fork to AgentManager.forkAgent at latest turn and rejects mid-history cut", async () => {
   const dir = await mkdtemp(join(tmpdir(), "paseo-plugin-fork-"));
   const logger = createTestLogger();
@@ -4835,6 +4875,41 @@ test("bridges plugin session.fork to AgentManager.forkAgent at latest turn and r
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
     await plugins.shutdown();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("sends an inclusive assistant ID only to plugins supporting per-message forks", async () => {
+  const harness = createProviderHarness({
+    capabilities: [...CAPABILITIES, "session.fork", "session.fork_at_message"],
+    async handleInput(input, emit) {
+      if (input.type !== "session.fork") return false;
+      expect(input.messageId).toBe("step-3");
+      emit({
+        type: "session.forked",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        persistence: { version: 1, data: { sessionId: "branch" } },
+      });
+      return true;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const session = await registry.clients()[harness.registration.id]!.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  try {
+    await expect(session.forkSession!({ nextUserMessageId: "user-2" })).rejects.toThrow();
+    await expect(
+      session.forkSession!({
+        nextUserMessageId: "user-2",
+        boundaryAssistantMessageId: "step-3",
+      }),
+    ).resolves.toMatchObject({ provider: harness.registration.id });
+  } finally {
+    await session.close();
+    await registry.shutdown();
   }
 });
 

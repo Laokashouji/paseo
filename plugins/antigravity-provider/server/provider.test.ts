@@ -43,6 +43,194 @@ it("uses clean agy acp command without --disable-telemetry and on_demand catalog
   expect(provider.catalogRefresh).toBe("on_demand");
 });
 
+it.each([
+  ["1.5.27", false],
+  ["unknown", false],
+  ["1.5.28", true],
+  ["1.6.0", true],
+] as const)("negotiates native historical forks with agy %s", async (version, supported) => {
+  const { directory, launch } = await launchAgent(`
+    const send = data => console.log(JSON.stringify({jsonrpc:"2.0", ...data}));
+    require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") {
+        send({id,result:{protocolVersion:1,agentInfo:{name:"Antigravity ACP Server",version:"${version}"},
+          agentCapabilities:{loadSession:true,sessionCapabilities:{fork:{}}}}});
+      } else if (method === "session/new") {
+        send({id,result:{sessionId:"parent", modes:{currentModeId:"default",availableModes:[{id:"default",name:"Default"}]}}});
+        send({method:"session/update",params:{sessionId:"parent",update:{
+          sessionUpdate:"available_commands_update",availableCommands:[]}}});
+      } else if (method === "session/fork") {
+        require("node:fs").writeFileSync(process.env.CAPTURE,JSON.stringify(params));
+        send({id,result:{sessionId:"forked"}});
+      } else if (method === "session/close") send({id,result:{}});
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: [
+      "session.fork",
+      "session.fork_at_message",
+      "session.persistence",
+      "session.configure",
+    ],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    expect(connection.capabilities).toContain("session.fork");
+    expect(connection.capabilities.includes("session.fork_at_message")).toBe(supported);
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "root",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+    });
+    await expect
+      .poll(
+        () =>
+          events.find((event) => event.type === "session.ready" || event.type === "request.failed"),
+        { timeout: 4000 },
+      )
+      .toMatchObject({ type: "session.ready" });
+    await connection.send({
+      type: "session.fork",
+      requestId: "fork",
+      sessionId: "root",
+      ...(supported ? { messageId: "step-3" } : {}),
+    });
+    await expect.poll(() => events.some((event) => event.type === "session.forked")).toBe(true);
+    expect(JSON.parse(await readFile(launch.env.CAPTURE, "utf8"))).toEqual({
+      sessionId: "parent",
+      cwd: directory,
+      mcpServers: [],
+      ...(supported ? { _meta: { jetbrains: { air: { fork: { messageId: "step-3" } } } } } : {}),
+    });
+  } finally {
+    await connection.close();
+  }
+});
+
+it.each(["success", "failure", "cancel", "same-id"])(
+  "isolates /btw from the live ACP session on %s",
+  async (scenario) => {
+    const parent = "b8b9f496-441b-49a2-b247-04e697f62882";
+    const fork = "5ebfecf3-b6b1-4cf1-b6c9-3fe52928b4ce";
+    const { directory, launch } = await launchAgent(`
+      const fs = require("node:fs");
+      const record = data => fs.appendFileSync(process.env.CAPTURE, JSON.stringify(data) + "\\n");
+      const send = data => console.log(JSON.stringify({jsonrpc:"2.0", ...data}));
+      const args = process.argv.slice(2);
+      if (args[0] === "conversations") {
+        record(args);
+      } else {
+        require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+          const { id, method, params, message } = JSON.parse(line);
+          if (args[0] === "--conversation") {
+            record({args, text: message.content});
+            if ("${scenario}" === "cancel") { setTimeout(() => process.exit(1), 12000); return; }
+            if ("${scenario}" === "failure") process.exit(1);
+            console.log(JSON.stringify({event:"result", result:{
+              conversation_id:args[1], status:"SUCCESS", response:"answer"
+            }}));
+          } else if (method === "initialize") {
+            send({id, result:{protocolVersion:1, agentCapabilities:{loadSession:true,
+              sessionCapabilities:{fork:{},close:{}}}}});
+          } else if (method === "session/new") {
+            send({id,result:{sessionId:"${parent}", modes:{currentModeId:"default",availableModes:[{id:"default",name:"Default"}]}}});
+            send({method:"session/update",params:{sessionId:"${parent}",update:{
+              sessionUpdate:"available_commands_update",availableCommands:[]}}});
+          } else if (method === "session/fork") {
+            record(params);
+            send({id,result:{sessionId:"${scenario === "same-id" ? parent : fork}"}});
+          } else if (method === "session/close") {
+            record(["close",params.sessionId]);
+            send({id,result:{}});
+          }
+        });
+      }
+    `);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: [
+        "session.side_question",
+        "request.cancel",
+        "session.persistence",
+        "session.configure",
+      ],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const records = async () =>
+      (await readFile(launch.env.CAPTURE, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    try {
+      expect(connection.capabilities).toContain("session.side_question");
+      await connection.send({
+        type: "session.open",
+        requestId: "open",
+        sessionId: "main",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect
+        .poll(
+          () =>
+            events.find(
+              (event) => event.type === "session.ready" || event.type === "request.failed",
+            ),
+          { timeout: 4000 },
+        )
+        .toMatchObject({ type: "session.ready" });
+      await connection.send({
+        type: "session.side_question",
+        requestId: "side",
+        sessionId: "main",
+        prompt: "private question",
+      });
+      if (scenario === "cancel") {
+        await expect.poll(async () => (await records()).length).toBe(3);
+        await connection.send({ type: "request.cancel", requestId: "side" });
+        await expect.poll(async () => (await records()).length).toBe(4);
+      } else {
+        await expect
+          .poll(() => events.find((event) => "requestId" in event && event.requestId === "side"))
+          .toMatchObject(
+            scenario === "success"
+              ? { type: "session.side_answer", sessionId: "main", response: "answer" }
+              : { type: "request.failed" },
+          );
+      }
+      const calls = await records();
+      expect(calls[0]).toEqual({ sessionId: parent, cwd: directory, mcpServers: [] });
+      if (scenario === "same-id") {
+        expect(calls).toHaveLength(1);
+        return;
+      }
+      expect(calls[1]).toEqual(["close", fork]);
+      expect(calls[2].text).toBe("private question");
+      const args = calls[2].args;
+      expect(args.slice(0, 2)).toEqual(["--conversation", fork]);
+      expect(args).not.toContain("private question");
+      expect(JSON.parse(args[args.indexOf("--settings") + 1]).permissions.deny).toEqual(
+        expect.arrayContaining(["command(*)", "write_file(*)", "mcp(*)"]),
+      );
+      expect(calls[3]).toEqual(["conversations", "clean", "--yes", fork]);
+      expect(events.some((e) => e.type === "timeline.item" || e.type === "session.turn")).toBe(
+        false,
+      );
+    } finally {
+      await connection.close();
+    }
+  },
+  15_000,
+);
+
 it("does not reuse a catalog cached before its modes carried permissionTier and icons", async () => {
   const { launch } = await launchAgent("");
   const options = { scope: "global" as const, force: false, launch };

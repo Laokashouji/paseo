@@ -124,6 +124,22 @@ describe("resolveNativeForkBoundary", () => {
     ).toThrow("Selected timeline position is no longer available.");
   });
 
+  it("never borrows an assistant ID from a previous turn with a different prompt", () => {
+    const result = resolveNativeForkBoundary({
+      rows: [
+        ...rows.slice(0, 3),
+        makeRow(4, { type: "user_message", messageId: "u-3", text: "Next" }),
+      ],
+      activeSegmentStartSeq: 0,
+      timelineEpoch: "epoch-1",
+      boundaryCursor: { epoch: "epoch-1", seq: 3 },
+    });
+    expect(result.anchors).toEqual({
+      currentTurnUserMessageId: "prov-u-2",
+      nextUserMessageId: "u-3",
+    });
+  });
+
   it("rejects unacknowledged client user prompts following the boundary", () => {
     const unackedRows: AgentTimelineRow[] = [
       makeRow(

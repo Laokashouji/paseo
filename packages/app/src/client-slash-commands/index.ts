@@ -63,7 +63,7 @@ export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
   {
     name: "btw",
     aliases: [],
-    description: "Ask an ephemeral side question sharing this chat's cache",
+    description: "Ask a side question about this chat",
     descriptionKey: "composer.clientCommands.sideQuestion",
     argumentHint: "[question]",
     kind: "side-question",
