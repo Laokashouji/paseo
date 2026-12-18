@@ -2,6 +2,12 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.21.514 - 2026-12-18
+
+### 修复
+
+- 通过任务协同工具 `hub_create_task(spawnAgent=true)` 派发子对话时，默认自动为发起对话订阅完成通知，子对话结束后自动唤醒发起对话进行复核与汇总（支持传 `subscribe: false` 关闭）。
+
 ## 0.21.513 - 2026-12-18
 
 - 在 Codex 和 Antigravity 对话中用 `/btw` 随时提问和追问。主任务继续运行，旁路问答不会写入主对话。
