@@ -2223,6 +2223,9 @@ export const CreateAgentRequestMessageSchema = z.object({
   // Optional caller context lets managed CLI invocations use the same daemon-owned
   // workspace and parentage policy as agent-scoped MCP creation.
   callerAgentId: z.string().optional(),
+  // When true alongside callerAgentId, registers a durable parent-bound completion
+  // subscription so the caller agent is woken when the child settles, errors, or needs input.
+  subscribeParent: z.boolean().optional(),
   worktreeName: z.string().optional(),
   initialPrompt: z.string().optional(),
   clientMessageId: z.string().optional(),

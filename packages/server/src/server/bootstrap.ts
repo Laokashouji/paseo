@@ -2383,6 +2383,7 @@ async function assemblePaseoDaemon({
               mcpServer,
             );
             wsServer.setInteractiveCardsService(interactiveCardsService);
+            wsServer.setAgentSubscriptions(agentSubscriptions);
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             // Scheduled runs open agents, so dispatch waits until plugins have started.

@@ -211,6 +211,7 @@ import {
   type WorkspaceNamingContext,
 } from "./agent/prompt-attachments.js";
 import { handleInteractiveCardsSessionMessage } from "./interactive-cards/session.js";
+import type { AgentSubscriptions } from "./agent/agent-subscriptions/index.js";
 import type { InteractiveCardsService } from "./interactive-cards/service.js";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
@@ -609,6 +610,7 @@ export interface SessionOptions {
   directorySync?: DirectorySyncService;
   workspaceLabelService?: WorkspaceLabelService;
   interactiveCardsService?: InteractiveCardsService | null;
+  agentSubscriptions?: AgentSubscriptions | null;
   filesystem?: SessionFileSystem;
   scheduleService: ScheduleService;
   checkoutDiffManager: CheckoutDiffManager;
@@ -974,6 +976,7 @@ export class Session {
   private unsubscribeAgentEvents: (() => void) | null = null;
   private unsubscribeInteractiveCards: (() => void) | null = null;
   private readonly interactiveCardsService: InteractiveCardsService | null | undefined;
+  private readonly agentSubscriptions: AgentSubscriptions | null | undefined;
   private unsubscribeProjectMutations: (() => void) | null = null;
   private unsubscribePluginChanges: (() => void) | null = null;
   private unsubscribeUsageReports: (() => void) | null = null;
@@ -1074,6 +1077,7 @@ export class Session {
       directorySync,
       workspaceLabelService,
       interactiveCardsService,
+      agentSubscriptions,
       filesystem,
       scheduleService,
       checkoutDiffManager,
@@ -1183,6 +1187,7 @@ export class Session {
     this.directorySync = resolveDirectorySync(directorySync);
     this.workspaceLabelService = resolveWorkspaceLabelService(workspaceLabelService);
     this.interactiveCardsService = interactiveCardsService;
+    this.agentSubscriptions = agentSubscriptions;
     this.filesystem = filesystem ?? nodeSessionFileSystem;
     this.github = github ?? createGitHubService();
     this.renameCurrentBranch = renameCurrentBranch ?? renameCurrentBranchDefault;
@@ -5649,6 +5654,7 @@ export class Session {
 
       const { snapshot, liveSnapshot, initialPromptStarted } = await createAgentCommand(
         {
+          agentSubscriptions: this.agentSubscriptions ?? undefined,
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           logger: this.sessionLogger,
@@ -5666,6 +5672,8 @@ export class Session {
           config: resolvedIntent.config,
           workspaceId: resolvedIntent.intent.workspaceId,
           background: resolvedIntent.background,
+          callerAgentId: msg.callerAgentId,
+          subscribeParent: msg.subscribeParent,
           initialPrompt,
           source: msg.callerAgentId
             ? { kind: "agent-message", agentId: msg.callerAgentId }

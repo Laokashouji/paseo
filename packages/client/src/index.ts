@@ -325,6 +325,8 @@ export interface PaseoAgentCreateOptions {
   config: PaseoAgentConfig;
   cwd: string;
   parent?: string | AgentAddress | PaseoAgentHandle;
+  /** When true alongside a local `parent`, subscribes the parent agent to child lifecycle wakeups. */
+  subscribeParent?: boolean;
   title?: PaseoAgentSessionConfig["title"];
   env?: CreateAgentRequestMessage["env"];
   prompt?: string;

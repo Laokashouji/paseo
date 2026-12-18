@@ -784,6 +784,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   env?: CreateAgentRequestMessage["env"];
   workspaceId?: string;
   callerAgentId?: string;
+  /** When true alongside callerAgentId, subscribes the caller to child lifecycle notifications. */
+  subscribeParent?: boolean;
   initialPrompt?: string;
   idempotencyKey?: string;
   clientMessageId?: string;
@@ -4149,6 +4151,9 @@ export class DaemonClientCore {
       ...(options.env ? { env: options.env } : {}),
       ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
       ...(options.callerAgentId !== undefined ? { callerAgentId: options.callerAgentId } : {}),
+      ...(options.subscribeParent !== undefined
+        ? { subscribeParent: options.subscribeParent }
+        : {}),
       ...(options.initialPrompt ? { initialPrompt: options.initialPrompt } : {}),
       idempotencyKey: options.idempotencyKey,
       ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
@@ -9732,6 +9737,7 @@ function resolveAgentConfig(
     idempotencyKey: _idempotencyKey,
     clientMessageId: _clientMessageId,
     callerAgentId: _callerAgentId,
+    subscribeParent: _subscribeParent,
     outputSchema: _outputSchema,
     attachments: _attachments,
     worktree: _worktree,

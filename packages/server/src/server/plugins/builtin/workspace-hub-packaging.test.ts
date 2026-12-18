@@ -237,3 +237,96 @@ test("built-in workspace-hub hot reloads via reloadPlugin without restarting the
     }
   }
 }, 90_000);
+
+test("session agent creation with subscribeParent wakes the parent agent on child completion", async () => {
+  const { builtinRoot } = await copyIsolatedWorkspaceHubPlugin();
+  const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-subparent-cwd-"));
+  tempRoots.push(workDir);
+
+  const parentPrompts: string[] = [];
+  const childFinishGate = Promise.withResolvers<void>();
+  let childStarted = false;
+
+  const daemon = await createTestPaseoDaemon({
+    daemonVersion: "0.21.514",
+    pluginsEnabled: false,
+    builtinPlugins: new BuiltinPluginLoader(builtinRoot, ["workspace-hub"]),
+    agentClients: createTestAgentClients({
+      onStartTurn(prompt, config) {
+        if (config.title === "hub-sub-parent") {
+          parentPrompts.push(promptToStrings(prompt).join("\n"));
+        }
+        if (config.title === "hub-sub-child") {
+          childStarted = true;
+        }
+      },
+      beforeTurnComplete(config) {
+        if (config.title === "hub-sub-child") {
+          return childFinishGate.promise;
+        }
+        return Promise.resolve();
+      },
+    }),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.21.514",
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+
+    const createdWs = await client.createWorkspace({
+      source: { kind: "directory", path: workDir },
+      title: "父对话自动订阅验收",
+    });
+    const workspaceId = createdWs.workspace!.id;
+
+    const parent = await client.createAgent({
+      provider: "claude",
+      cwd: workDir,
+      workspaceId,
+      title: "hub-sub-parent",
+    });
+    // 让父对话至少完成一轮，进入已建立会话的 idle 状态
+    await client.sendMessage(parent.id, "准备派发后台子任务");
+    await client.waitForFinish(parent.id, 10_000);
+    expect(parentPrompts).toHaveLength(1);
+
+    // 1. 不传 subscribeParent 的普通子对话结束后不会唤醒父对话
+    const unsubscribedChild = await client.createAgent({
+      provider: "claude",
+      cwd: workDir,
+      workspaceId,
+      callerAgentId: parent.id,
+      title: "hub-unsub-child",
+      initialPrompt: "执行不订阅的子任务",
+    });
+    await client.waitForFinish(unsubscribedChild.id, 10_000);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(parentPrompts).toHaveLength(1);
+
+    // 2. 传入 subscribeParent: true（与 hub_create_task(spawnAgent=true) 相同）-> 子任务完成后自动唤醒父对话
+    const subscribedChild = await client.createAgent({
+      provider: "claude",
+      cwd: workDir,
+      workspaceId,
+      callerAgentId: parent.id,
+      subscribeParent: true,
+      title: "hub-sub-child",
+      initialPrompt: "执行需要汇报的子任务",
+    });
+
+    await expect.poll(() => childStarted, { timeout: 10_000 }).toBe(true);
+    childFinishGate.resolve();
+    await client.waitForFinish(subscribedChild.id, 10_000);
+
+    await expect.poll(() => parentPrompts.length, { timeout: 10_000 }).toBe(2);
+    expect(parentPrompts[1]).toContain(subscribedChild.id);
+  } finally {
+    childFinishGate.resolve();
+    await client.close();
+    await daemon.close();
+  }
+}, 90_000);

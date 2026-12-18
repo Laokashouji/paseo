@@ -477,7 +477,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     name: "hub_create_task",
     title: "Workspace Hub: Create or dispatch task",
     description:
-      "Create a task (or sub-task via parentTask) on the workspace board. Set spawnAgent=true to immediately launch a child conversation that reports back automatically, or pass agentId to bind an existing same-workspace or cross-workspace conversation.",
+      "Create a task (or sub-task via parentTask) on the workspace board. Set spawnAgent=true to immediately launch a child conversation and auto-subscribe the caller to completion/error/input wakeups by default (pass subscribe=false to opt out), or pass agentId to bind an existing same-workspace or cross-workspace conversation.",
     input: z.object({
       title: z.string().min(1).describe("Concise task title"),
       description: z.string().optional().describe("Goal or implementation brief"),
@@ -496,7 +496,15 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
       spawnAgent: z
         .boolean()
         .optional()
-        .describe("Immediately launch a child conversation for this task"),
+        .describe(
+          "Immediately launch a child conversation for this task (auto-subscribes caller by default)",
+        ),
+      subscribe: z
+        .boolean()
+        .optional()
+        .describe(
+          "When spawnAgent=true, auto-subscribe the caller to child completion/error/input wakeups (default: true). Pass false to opt out.",
+        ),
       isolateWorktree: z
         .boolean()
         .optional()
@@ -526,12 +534,19 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
           blockerNote: input.blockerNote,
           agentId: input.agentId,
           spawnAgent: input.spawnAgent,
+          subscribe: input.subscribe,
           isolateWorktree: input.isolateWorktree,
           branch: input.branch,
           prompt: input.prompt,
         },
         agent.id,
       );
+      let guidance: string | undefined;
+      if (input.spawnAgent) {
+        guidance = res.subscribed
+          ? "已自动订阅该子对话的生命周期通知：完成后、报错或需要输入时系统会自动唤醒你，无需轮询或再调用 subscribe_agent。"
+          : "当前未订阅该子对话完成通知，如需完成自动唤醒请调用 subscribe_agent。";
+      }
       return {
         text: JSON.stringify(
           {
@@ -540,6 +555,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
             taskId: res.taskId,
             agentId: res.agentId,
             workspaceId: res.workspaceId,
+            ...(input.spawnAgent ? { subscribed: res.subscribed, guidance } : {}),
           },
           null,
           2,

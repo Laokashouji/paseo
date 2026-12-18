@@ -1840,4 +1840,129 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     expect(left.text).toContain("已将当前对话移出所属工作项");
     expect(await service.getBadge(paseo, "wks_legacy_v4", "agent_tool_user")).toBeNull();
   });
+
+  test("hub_create_task(spawnAgent=true) auto-subscribes caller via subscribeParent by default and supports opt-out", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-spawn-sub-"));
+    tempDirs.push(dir);
+
+    const createdCalls: Array<Record<string, unknown>> = [];
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_coord",
+          projectId: "proj_coord",
+          projectDisplayName: "Demo",
+          workspaceDirectory: dir,
+          title: "自动订阅验证",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "agent_coord",
+          workspaceId: "wks_coord",
+          provider: "antigravity",
+          status: "idle",
+          model: "gemini-4-neon",
+          title: "主对话",
+          cwd: dir,
+          background: false,
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+      onCreateAgent: (opts) => createdCalls.push(opts),
+    });
+
+    const service = createService();
+    await service.setHubEnabled(paseo, {
+      workspaceId: "wks_coord",
+      enabled: true,
+      coordinatorAgentId: "agent_coord",
+    });
+
+    const hooks = new Map<
+      string,
+      (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>
+    >();
+    attachHubHooks(
+      {
+        addHook(
+          name: string,
+          fn: (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>,
+        ) {
+          hooks.set(name, fn);
+          return () => hooks.delete(name);
+        },
+      } as unknown as Parameters<typeof attachHubHooks>[0],
+      service,
+    );
+
+    const openRes = (await hooks.get("agent.open.before")!(
+      {
+        request: {
+          agentId: "agent_coord",
+          workspaceId: "wks_coord",
+          background: false,
+          purpose: "interactive",
+          capabilities: { appendSystemPrompt: true },
+          labels: {},
+          metadata: {},
+          tools: [],
+        },
+      },
+      { paseo },
+    )) as {
+      tools: Array<{
+        name: string;
+        execute: (
+          input: unknown,
+          ctx: { agent: { id: string; workspaceId: string; title: string }; paseo: PaseoApi },
+        ) => Promise<{ text: string; isError?: boolean }>;
+      }>;
+    };
+
+    const createTool = openRes.tools.find((t) => t.name === "hub_create_task")!;
+    const toolCtx = {
+      agent: { id: "agent_coord", workspaceId: "wks_coord", title: "主对话" },
+      paseo,
+    };
+
+    // 1. 默认 spawnAgent=true -> 透传 parent + subscribeParent: true，并在返回中明确已自动订阅
+    const defaultSpawn = await createTool.execute(
+      { title: "后台执行任务 A", spawnAgent: true, isolateWorktree: false },
+      toolCtx,
+    );
+    const defaultPayload = JSON.parse(defaultSpawn.text) as {
+      subscribed?: boolean;
+      guidance?: string;
+    };
+    expect(defaultPayload.subscribed).toBe(true);
+    expect(defaultPayload.guidance).toContain("已自动订阅");
+    expect(createdCalls[0]?.parent).toBe("agent_coord");
+    expect(createdCalls[0]?.subscribeParent).toBe(true);
+
+    // 2. 显式传入 subscribe=false -> 不开启 subscribeParent，提示如需唤醒需调 subscribe_agent
+    const optOutSpawn = await createTool.execute(
+      { title: "后台执行任务 B", spawnAgent: true, subscribe: false, isolateWorktree: false },
+      toolCtx,
+    );
+    const optOutPayload = JSON.parse(optOutSpawn.text) as {
+      subscribed?: boolean;
+      guidance?: string;
+    };
+    expect(optOutPayload.subscribed).toBe(false);
+    expect(optOutPayload.guidance).toContain("subscribe_agent");
+    expect(createdCalls[1]?.parent).toBe("agent_coord");
+    expect(createdCalls[1]?.subscribeParent).toBeUndefined();
+
+    // 3. 人工在 UI 创建并开启对话（无 callerAgentId）-> 不自动唤醒空闲主对话
+    const uiSpawn = await service.createTask(paseo, {
+      workspaceId: "wks_coord",
+      title: "UI 手动新建任务",
+      spawnAgent: true,
+      isolateWorktree: false,
+    });
+    expect(uiSpawn.subscribed).toBe(false);
+    expect(createdCalls[2]?.subscribeParent).toBeUndefined();
+  });
 });

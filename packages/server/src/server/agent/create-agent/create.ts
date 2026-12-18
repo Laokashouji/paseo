@@ -63,6 +63,8 @@ export interface CreateAgentFromSessionInput {
   config: AgentSessionConfig & LegacyFeatureValues;
   workspaceId: string;
   background: boolean;
+  callerAgentId?: string;
+  subscribeParent?: boolean;
   initialPrompt?: string;
   source?: AgentPromptSource;
   clientMessageId?: string;
@@ -173,6 +175,32 @@ interface ResolvedCreateAgent {
   createdWorktree?: CreatePaseoWorktreeWorkflowResult;
 }
 
+function resolveCreateAgentSubscription(
+  input: CreateAgentCommandInput,
+  resolved: ResolvedCreateAgent,
+  dependencies: CreateAgentCommandDependencies,
+): { subscriberAgentId: string; boundToParent: boolean } | null {
+  if (input.kind === "mcp") {
+    if (!input.subscribe || !input.callerAgentId) return null;
+    return {
+      subscriberAgentId: input.callerAgentId,
+      boundToParent: !(input.detached ?? false),
+    };
+  }
+  if (
+    input.subscribeParent !== true ||
+    !input.callerAgentId ||
+    resolved.createOptions.background ||
+    !dependencies.agentSubscriptions
+  ) {
+    return null;
+  }
+  return {
+    subscriberAgentId: input.callerAgentId,
+    boundToParent: true,
+  };
+}
+
 export async function createAgentCommand(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentCommandInput,
@@ -196,12 +224,12 @@ export async function createAgentCommand(
   if (input.kind === "mcp") {
     input.onCreated?.({ agentId: snapshot.id, createdWorktree: resolved.createdWorktree ?? null });
   }
-  const shouldSubscribe = input.kind === "mcp" && input.subscribe && Boolean(input.callerAgentId);
-  if (shouldSubscribe && input.callerAgentId) {
+  const subscribeTarget = resolveCreateAgentSubscription(input, resolved, dependencies);
+  if (subscribeTarget) {
     await requireAgentSubscriptions(dependencies).subscribe({
-      subscriberAgentId: input.callerAgentId,
+      subscriberAgentId: subscribeTarget.subscriberAgentId,
       targetAgentId: snapshot.id,
-      boundToParent: !(input.detached ?? false),
+      boundToParent: subscribeTarget.boundToParent,
       initiallyActive: resolved.prompt !== undefined,
       awaitingInitialRun: resolved.prompt !== undefined,
     });
@@ -210,9 +238,9 @@ export async function createAgentCommand(
   if (resolved.prompt !== undefined) {
     const sendResult = await sendInitialPrompt(dependencies, resolved, snapshot).catch(
       async (error) => {
-        if (shouldSubscribe && input.callerAgentId) {
+        if (subscribeTarget) {
           await dependencies.agentSubscriptions?.unsubscribe({
-            subscriberAgentId: input.callerAgentId,
+            subscriberAgentId: subscribeTarget.subscriberAgentId,
             targetAgentId: snapshot.id,
           });
         }
