@@ -2750,6 +2750,7 @@ export class WorkspaceHubService {
       blockerNote?: string;
       agentId?: string;
       spawnAgent?: boolean;
+      subscribe?: boolean;
       isolateWorktree?: boolean;
       branch?: string;
       prompt?: string;
@@ -2760,6 +2761,7 @@ export class WorkspaceHubService {
     code: string;
     agentId: string | null;
     workspaceId: string | null;
+    subscribed: boolean;
     snapshot: HubSnapshot;
   }> {
     const snap = await this.buildSnapshot(paseo, input.workspaceId);
@@ -2803,6 +2805,7 @@ export class WorkspaceHubService {
         {
           workspaceId: hubId,
           taskId: finalTaskId,
+          subscribe: input.subscribe,
           isolateWorktree: input.isolateWorktree,
           branch: input.branch,
           prompt: input.prompt,
@@ -2814,6 +2817,7 @@ export class WorkspaceHubService {
         code: allocatedCode,
         agentId: spawned.agentId,
         workspaceId: spawned.workspaceId,
+        subscribed: spawned.subscribed,
         snapshot: spawned.snapshot,
       };
     }
@@ -2829,6 +2833,7 @@ export class WorkspaceHubService {
       code: allocatedCode,
       agentId: assignedAgentId,
       workspaceId: assignedWsId,
+      subscribed: false,
       snapshot: await this.buildSnapshot(paseo, input.workspaceId, { hubId }),
     };
   }
@@ -3131,6 +3136,7 @@ export class WorkspaceHubService {
     input: {
       workspaceId: string;
       taskId: string;
+      subscribe?: boolean;
       isolateWorktree?: boolean;
       branch?: string;
       prompt?: string;
@@ -3140,6 +3146,7 @@ export class WorkspaceHubService {
     agentId: string;
     workspaceId: string;
     branch: string | null;
+    subscribed: boolean;
     snapshot: HubSnapshot;
   }> {
     const snap = await this.buildSnapshot(paseo, input.workspaceId);
@@ -3185,11 +3192,13 @@ export class WorkspaceHubService {
 
     const providerCfg = await this.pickPreferredProviderConfig(paseo, rootWs.id);
     const parentRef = parentAgentId || snap.coordinatorAgentId || undefined;
+    const shouldSubscribeParent = Boolean(parentAgentId && input.subscribe !== false);
     const promptText = buildSpawnedTaskPrompt(task, input.prompt);
     const createdAgent = await paseo.workspaces.ref(targetWorkspaceId).agents.create({
       title: `${task.code} ${task.title}`,
       config: providerCfg,
       ...(parentRef ? { parent: parentRef } : {}),
+      ...(shouldSubscribeParent ? { subscribeParent: true } : {}),
       metadata: {
         [HUB_META_ROOT_KEY]: hubId,
         [AGENT_META_TASK_ID_KEY]: task.id,
@@ -3228,6 +3237,7 @@ export class WorkspaceHubService {
       agentId: createdAgent.id,
       workspaceId: targetWorkspaceId,
       branch: branchName,
+      subscribed: shouldSubscribeParent,
       snapshot: await this.buildSnapshot(paseo, hubId),
     };
   }

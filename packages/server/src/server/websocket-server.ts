@@ -105,6 +105,7 @@ import {
   type SessionRuntimeMetrics,
 } from "./session.js";
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
+import type { AgentSubscriptions } from "./agent/agent-subscriptions/index.js";
 import type { InteractiveCardsService } from "./interactive-cards/service.js";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
@@ -838,6 +839,7 @@ export class VoiceAssistantWebSocketServer {
   private unsubscribeTerminalActivity: (() => void) | null = null;
   private readonly browserToolsBroker: BrowserToolsBroker | null;
   private interactiveCardsService: InteractiveCardsService | null = null;
+  private agentSubscriptions: AgentSubscriptions | null = null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private connectionLifecycle: "starting" | "accepting" | "stopping" = "accepting";
   private readonly advertiseDaemonStatusRpc: boolean;
@@ -1502,6 +1504,10 @@ export class VoiceAssistantWebSocketServer {
     this.interactiveCardsService = service;
   }
 
+  public setAgentSubscriptions(subscriptions: AgentSubscriptions | null): void {
+    this.agentSubscriptions = subscriptions;
+  }
+
   public beginAcceptingConnections(): void {
     if (this.connectionLifecycle === "starting") {
       this.connectionLifecycle = "accepting";
@@ -2073,6 +2079,7 @@ export class VoiceAssistantWebSocketServer {
       sourceId: options.sourceId,
       browserToolsBroker: this.browserToolsBroker,
       interactiveCardsService: this.interactiveCardsService,
+      agentSubscriptions: this.agentSubscriptions,
       clientId: options.clientId,
       appVersion: options.appVersion,
       clientCapabilities: options.clientCapabilities,
