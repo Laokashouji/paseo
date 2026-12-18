@@ -2,6 +2,11 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.21.513 - 2026-12-18
+
+- 在 Codex 和 Antigravity 对话中用 `/btw` 随时提问和追问。主任务继续运行，旁路问答不会写入主对话。
+- Antigravity CLI 1.5.28 及以上版本支持从指定的历史回复开启原生分支，保留截至该轮的对话内容。
+
 ## 0.21.512 - 2026-12-17
 
 - **工作项与工作区解耦**：工作项改为独立于工作区的一等实体，同一工作区内的不同对话可分属不同工作项且上下文与任务板彼此隔离，无关对话保持零上下文注入；右侧任务栏与输入框胶囊均支持点击标题切换、新建、加入或移出工作项，并新增 `hub_list_hubs` 与增强版 `hub_enable` 工具。
