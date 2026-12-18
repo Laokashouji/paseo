@@ -265,7 +265,7 @@ export const ptBR: TranslationResources = {
       archiveAgent: "Arquivar o agente atual",
       freshDraft: "Arquivar este agente e iniciar um novo rascunho",
       branchAgent: "Bifurcar esta conversa em uma nova aba de ramificação",
-      sideQuestion: "Fazer uma pergunta lateral efêmera compartilhando o cache deste chat",
+      sideQuestion: "Fazer uma pergunta à parte sobre esta conversa",
     },
     github: {
       searching: "Buscando...",
@@ -2514,7 +2514,7 @@ export const ptBR: TranslationResources = {
     archiveTooltip: "Arquivar ramificação",
   },
   sideQuestion: {
-    ephemeralHint: "Cache compartilhado · não salvo no chat",
+    ephemeralHint: "Contexto compartilhado · fora do histórico",
     minimize: "Minimizar painel BTW",
     close: "Fechar painel BTW (digite /btw ou clique em BTW para reabrir)",
     thinking: "Pensando…",
@@ -2530,10 +2530,9 @@ export const ptBR: TranslationResources = {
     pillCount: "BTW · {{count}}",
     clearHistory: "Limpar histórico",
     triggerLabel: "BTW",
-    triggerTooltip: "Pergunta paralela (/btw) · cache compartilhado, fora do chat",
+    triggerTooltip: "Pergunta paralela (/btw) · contexto compartilhado, fora do histórico",
     askPlaceholder: "Faça uma pergunta paralela…",
-    emptyHint:
-      "Pergunte sobre esta conversa sem adicionar ao histórico, reutilizando o cache ativo.",
+    emptyHint: "Pergunte sobre esta conversa enquanto a tarefa principal continua.",
     continueInBranch: "Continuar em nova branch",
   },
   subagents: {

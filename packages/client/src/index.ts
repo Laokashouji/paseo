@@ -563,7 +563,7 @@ export interface PaseoAgentHandle {
   detach(): Promise<void>;
   /** Fork this agent natively without losing provider history or prompt cache. */
   fork(options?: AgentForkOptions): Promise<PaseoAgentHandle>;
-  /** Ask an ephemeral read-only side question (/btw) sharing this agent's context cache. */
+  /** Ask an ephemeral read-only side question (/btw) using this agent's context. */
   askSideQuestion(
     question: string,
     options?: AgentSideQuestionOptions,

@@ -142,6 +142,13 @@ export async function createAcpProviderConnection(
   }
   if (probe.agentCapabilities.sessionCapabilities?.fork !== undefined) {
     supportedCapabilities.push("session.fork");
+    if (
+      options.acpOptions?.sideQuestion &&
+      options.command &&
+      probe.agentCapabilities.sessionCapabilities.close !== undefined
+    ) {
+      supportedCapabilities.push("session.side_question");
+    }
   }
   if (options.acpOptions?.deferTurnOnRunningTools) {
     supportedCapabilities.push("prompt.steer");
@@ -232,7 +239,11 @@ export async function createAcpProviderConnection(
       const admitted = input;
       const controller = new AbortController();
       const { signal } = controller;
-      if (admitted.type === "catalog" || admitted.type === "sessions") {
+      if (
+        admitted.type === "catalog" ||
+        admitted.type === "sessions" ||
+        admitted.type === "session.side_question"
+      ) {
         cancellable.set(admitted.requestId, controller);
       }
       const operation = Promise.resolve().then(async () => {
@@ -373,6 +384,19 @@ async function dispatch(
       const session = requireSession(state, input.sessionId);
       await mutateSession(session, () => session.runtime.configure(input.changes));
       state.emit({ type: "request.completed", requestId: input.requestId });
+      return;
+    }
+    case "session.side_question": {
+      // 旁问独立取消，不进入主会话的操作队列。
+      const { runtime } = requireSession(state, input.sessionId);
+      const response = await runtime.askSideQuestion(input.prompt, signal);
+      if (!signal.aborted)
+        state.emit({
+          type: "session.side_answer",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          response,
+        });
       return;
     }
     case "session.fork": {
@@ -949,6 +973,39 @@ class AcpRuntime {
       this.agentCapabilities.loadSession === true &&
       sessionCapabilities.includes("session.persistence");
     return sessionCapabilities;
+  }
+
+  async askSideQuestion(prompt: string, signal: AbortSignal): Promise<string> {
+    const { launch, options, wrap, env } = this.options;
+    const ask = options.acpOptions?.sideQuestion;
+    const parent = this.nativeSessionId;
+    if (!ask || !parent || !options.command) throw new Error("ACP side questions unavailable");
+    signal.throwIfAborted();
+    const cwd = this.sessionCwd;
+    const { sessionId } = await this.call(
+      this.connection.unstable_forkSession({ sessionId: parent, cwd, mcpServers: [] }),
+    );
+    if (!sessionId || sessionId.toLowerCase() === parent.toLowerCase()) {
+      throw new Error("Expected an independent ACP fork");
+    }
+    return ask({
+      forkId: sessionId,
+      model: selectedValue(modelOption(this.configOptions)),
+      closeFork: async () => {
+        await withTimeout(
+          this.call(this.connection.closeSession({ sessionId })),
+          5000,
+          "Side session failed to close",
+        );
+      },
+      command: launch?.command ?? options.command[0],
+      args: launch?.args ?? options.command.slice(1),
+      cwd,
+      wrap,
+      env: { ...(launch?.env ?? process.env), ...env },
+      prompt,
+      signal: AbortSignal.any([signal, this.connection.signal]),
+    });
   }
 
   async fork(input: { cwd?: string }): Promise<ProviderPersistence> {

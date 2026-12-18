@@ -264,7 +264,7 @@ export const ko: TranslationResources = {
       archiveAgent: "현재 에이전트 보관",
       freshDraft: "이 에이전트를 보관하고 새 초안을 시작합니다",
       branchAgent: "이 대화를 새 브랜치 탭으로 분기합니다",
-      sideQuestion: "이 대화의 캐시를 공유하는 임시 사이드 질문을 합니다",
+      sideQuestion: "현재 대화의 맥락을 활용해 별도로 질문합니다",
     },
     github: {
       searching: "검색 중...",
@@ -2503,7 +2503,7 @@ export const ko: TranslationResources = {
     archiveTooltip: "브랜치 보관",
   },
   sideQuestion: {
-    ephemeralHint: "캐시 공유 · 대화에 기록되지 않음",
+    ephemeralHint: "맥락 공유 · 대화에 기록되지 않음",
     minimize: "BTW 패널 접기",
     close: "BTW 패널 닫기 (/btw 입력 또는 BTW 버튼으로 다시 열기)",
     thinking: "생각 중…",
@@ -2519,9 +2519,9 @@ export const ko: TranslationResources = {
     pillCount: "BTW · {{count}}",
     clearHistory: "기록 지우기",
     triggerLabel: "BTW",
-    triggerTooltip: "사이드 질문 (/btw) · 캐시 공유, 메인 대화에 기록되지 않음",
+    triggerTooltip: "사이드 질문 (/btw) · 맥락 공유, 메인 대화에 기록되지 않음",
     askPlaceholder: "사이드 질문을 입력하세요…",
-    emptyHint: "메인 대화 기록에 추가하지 않고 현재 문맥과 캐시를 재사용해 질문합니다.",
+    emptyHint: "주요 작업을 계속 진행하면서 현재 대화에 대해 질문할 수 있습니다.",
     continueInBranch: "새 브랜치에서 계속하기",
   },
   subagents: {

@@ -21,6 +21,7 @@ export const PROVIDER_CAPABILITIES = [
   "session.archive",
   "session.configure",
   "session.fork",
+  "session.side_question",
   "session.launch_wrap",
   "session.list",
   "session.metrics",
@@ -427,6 +428,7 @@ export type ProviderInput =
       cwd?: string;
       title?: string;
     }
+  | { type: "session.side_question"; requestId: string; sessionId: string; prompt: string }
   | { type: "session.archive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.unarchive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.can_stop_runtime"; requestId: string; sessionId: string }
@@ -771,6 +773,7 @@ export type ProviderEvent =
       sessionId: string;
       persistence: ProviderPersistence;
     }
+  | { type: "session.side_answer"; requestId: string; sessionId: string; response: string }
   | { type: "catalog"; requestId: string; catalog: ProviderCatalog }
   | { type: "sessions"; requestId: string; sessions: ProviderSessionSummary[] }
   | { type: "request.completed"; requestId: string }
@@ -889,6 +892,8 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
       return ["session.configure"];
     case "session.revert":
       return [`session.revert.${input.scope}`];
+    case "session.side_question":
+      return ["session.side_question"];
     case "session.fork":
       return ["session.fork"];
     case "session.archive":
@@ -1176,6 +1181,14 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       sessionId: idSchema,
       token: z.json(),
       scope: z.enum(["conversation", "files", "both"]),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.side_question"),
+      requestId: idSchema,
+      sessionId: idSchema,
+      prompt: z.string().min(1),
     })
     .strip(),
   z
@@ -1632,6 +1645,14 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       requestId: idSchema,
       sessionId: idSchema,
       canStop: z.boolean(),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.side_answer"),
+      requestId: idSchema,
+      sessionId: idSchema,
+      response: z.string().min(1),
     })
     .strip(),
   z

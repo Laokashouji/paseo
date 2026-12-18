@@ -264,7 +264,7 @@ export const zhCN: TranslationResources = {
       archiveAgent: "归档当前 Agent",
       freshDraft: "归档此 Agent 并开始新的草稿",
       branchAgent: "从当前对话无损分叉到新分支标签页",
-      sideQuestion: "发起不写入主对话的旁路提问（共享上下文缓存）",
+      sideQuestion: "基于当前对话提问，不写入主对话",
     },
     github: {
       searching: "正在搜索...",
@@ -2449,7 +2449,7 @@ export const zhCN: TranslationResources = {
     archiveTooltip: "归档分支",
   },
   sideQuestion: {
-    ephemeralHint: "共享缓存 · 不写入主对话",
+    ephemeralHint: "沿用上下文 · 不写入主对话",
     minimize: "收起旁路提问卡片",
     close: "关闭面板（输入 /btw 或点底部按钮可重新打开）",
     thinking: "正在思考…",
@@ -2465,9 +2465,9 @@ export const zhCN: TranslationResources = {
     pillCount: "BTW · {{count}}",
     clearHistory: "清空记录",
     triggerLabel: "BTW",
-    triggerTooltip: "旁路提问 (/btw) · 共享缓存，不写入主对话",
+    triggerTooltip: "旁路提问 (/btw) · 沿用上下文，不写入主对话",
     askPlaceholder: "输入旁路问题…",
-    emptyHint: "基于当前对话上下文快速提问，不写入主对话记录，复用当前提示词缓存。",
+    emptyHint: "可以就当前对话随时提问，主任务会继续运行。",
     continueInBranch: "转为新分支继续",
   },
   subagents: {

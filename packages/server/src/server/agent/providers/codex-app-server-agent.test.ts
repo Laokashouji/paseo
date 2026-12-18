@@ -11036,3 +11036,68 @@ describe("Codex interrupt recovery", () => {
     );
   });
 });
+
+describe("Codex /btw", () => {
+  test("uses a separate temporary thread and aborts only that client", async () => {
+    const side = createFakeCodexAppServer({
+      "config/read": () => ({ config: { mcp_servers: { trusted: { enabled: true } } } }),
+      "thread/fork": () => ({
+        thread: { id: "temporary", ephemeral: true },
+        sandbox: { type: "readOnly" },
+      }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ modeId: "full-access" }),
+      { sessionId: "main" },
+      createTestLogger(),
+      async () => side.child,
+    );
+    const controller = new AbortController();
+    const answer = session.askSideQuestion({ question: "why?", signal: controller.signal });
+    const turn = await side.waitForTurnStart();
+    expect(turn).toMatchObject({ threadId: "temporary" });
+    expect(side.requests()).toContainEqual(
+      expect.objectContaining({
+        method: "thread/fork",
+        params: expect.objectContaining({
+          threadId: "main",
+          sandbox: "read-only",
+          approvalPolicy: "never",
+          ephemeral: true,
+          excludeTurns: true,
+          config: expect.objectContaining({ mcp_servers: { trusted: { enabled: false } } }),
+        }),
+      }),
+    );
+    await expect(session.canStopRuntime()).resolves.toBe(false);
+    controller.abort(new Error("dismissed"));
+    await expect(answer).rejects.toThrow("dismissed");
+    expect(session.describePersistence()?.sessionId).toBe("main");
+    await session.close();
+    side.assertNoErrors();
+  });
+
+  test.each([
+    ["codex/0.120.0", true, "readOnly", "Update Codex"],
+    ["codex/0.177.3", false, "readOnly", "temporary read-only"],
+    ["codex/0.177.3", true, "dangerFullAccess", "temporary read-only"],
+  ] as const)(
+    "refuses an unsafe fork (%s, temporary=%s, %s)",
+    async (userAgent, ephemeral, type, error) => {
+      const side = createFakeCodexAppServer({
+        initialize: () => ({ userAgent }),
+        "thread/fork": () => ({ thread: { id: "side", ephemeral }, sandbox: { type } }),
+      });
+      const session = new CodexAppServerAgentSession(
+        createConfig(),
+        { sessionId: "main" },
+        createTestLogger(),
+        async () => side.child,
+      );
+      await expect(session.askSideQuestion({ question: "why?" })).rejects.toThrow(error);
+      expect(side.requests().some((r) => r.method === "turn/start")).toBe(false);
+      await session.close();
+      side.assertNoErrors();
+    },
+  );
+});

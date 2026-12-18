@@ -17,6 +17,7 @@ import {
   resolveAntigravityAppDataDir,
 } from "./session-registry.js";
 import { AntigravitySubagentBridge } from "./subagent-bridge.js";
+import { askAntigravitySideQuestion } from "./side-question.js";
 import { extractArtifactMetaFromToolCall, mapToolCall } from "./tool-calls.js";
 
 const legacySession = z.object({
@@ -277,6 +278,7 @@ export function createAntigravityProvider(
     icon: "icon.svg",
     command: ["agy", "acp"],
     acpOptions: {
+      sideQuestion: askAntigravitySideQuestion,
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,
       waitForInitialCommands: true,

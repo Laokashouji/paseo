@@ -262,7 +262,7 @@ export const en = {
       archiveAgent: "Archive the current agent",
       freshDraft: "Archive this agent and start a fresh draft",
       branchAgent: "Fork this conversation into a new branch tab",
-      sideQuestion: "Ask an ephemeral side question sharing this chat's cache",
+      sideQuestion: "Ask a side question about this chat",
     },
     github: {
       searching: "Searching...",
@@ -2505,7 +2505,7 @@ export const en = {
     archiveTooltip: "Archive branch",
   },
   sideQuestion: {
-    ephemeralHint: "Shared cache · not added to chat",
+    ephemeralHint: "Uses this chat’s context · stays out of chat history",
     minimize: "Minimize BTW panel",
     close: "Close BTW panel (type /btw or click BTW to reopen)",
     thinking: "Thinking…",
@@ -2521,10 +2521,9 @@ export const en = {
     pillCount: "BTW · {{count}}",
     clearHistory: "Clear history",
     triggerLabel: "BTW",
-    triggerTooltip: "Side question (/btw) · shared cache, not added to chat",
+    triggerTooltip: "Side question (/btw) · uses this chat’s context without adding to its history",
     askPlaceholder: "Ask a side question…",
-    emptyHint:
-      "Ask about this conversation without adding to chat history. Reuses active prompt cache.",
+    emptyHint: "Ask about the current conversation while the main task continues.",
     continueInBranch: "Continue in branch",
   },
   subagents: {

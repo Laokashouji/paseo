@@ -266,7 +266,7 @@ export const ja: TranslationResources = {
       archiveAgent: "現在のエージェントをアーカイブ",
       freshDraft: "このエージェントをアーカイブして新しい下書きを開始",
       branchAgent: "この会話を新しいブランチタブにフォーク",
-      sideQuestion: "このチャットのキャッシュを共有して一時的なサイド質問を行う",
+      sideQuestion: "現在の会話をもとにサイド質問をする",
     },
     github: {
       searching: "検索中...",
@@ -2498,7 +2498,7 @@ export const ja: TranslationResources = {
     archiveTooltip: "ブランチをアーカイブ",
   },
   sideQuestion: {
-    ephemeralHint: "キャッシュ共有・会話履歴に追加されません",
+    ephemeralHint: "文脈を共有・会話履歴には残りません",
     minimize: "BTW パネルを最小化",
     close: "パネルを閉じる（/btw または BTW ボタンで再表示）",
     thinking: "思考中…",
@@ -2514,9 +2514,9 @@ export const ja: TranslationResources = {
     pillCount: "BTW · {{count}}",
     clearHistory: "履歴をクリア",
     triggerLabel: "BTW",
-    triggerTooltip: "サイド質問 (/btw) · キャッシュ共有・メイン会話に記録しない",
+    triggerTooltip: "サイド質問 (/btw) · 文脈を共有し、メインの会話には記録しません",
     askPlaceholder: "サイド質問を入力…",
-    emptyHint: "メイン会話に記録せず現在の文脈・キャッシュを使って質問できます。",
+    emptyHint: "メインの作業を続けながら、現在の会話について質問できます。",
     continueInBranch: "新しいブランチで続ける",
   },
   subagents: {

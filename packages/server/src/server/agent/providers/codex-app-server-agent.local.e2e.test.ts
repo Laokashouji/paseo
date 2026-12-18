@@ -22,13 +22,13 @@ function isCodexInstalled(): boolean {
   }
 }
 
-function supportsInstructionSnapshots(): boolean {
+function supportsCodexMinor(minor: number): boolean {
   try {
     const match = execFileSync("codex", ["--version"], { encoding: "utf8" }).match(
       /(\d+)\.(\d+)\.(\d+)/,
     );
     if (!match) return false;
-    return Number(match[1]) > 0 || Number(match[2]) >= 121;
+    return Number(match[1]) > 0 || Number(match[2]) >= minor;
   } catch {
     return false;
   }
@@ -138,7 +138,7 @@ function assistantMessageSse(text: string): string {
   ]);
 }
 
-async function startMockResponsesServer(sequence: string[]): Promise<{
+async function startMockResponsesServer(sequence: (string | (() => Promise<string>))[]): Promise<{
   url: string;
   close: () => Promise<void>;
   requestBodies: string[];
@@ -160,7 +160,8 @@ async function startMockResponsesServer(sequence: string[]): Promise<{
       res.statusCode = 200;
       res.setHeader("content-type", "text/event-stream");
       res.setHeader("cache-control", "no-cache");
-      res.end(body);
+      if (typeof body === "string") res.end(body);
+      else void body().then((data) => res.end(data));
     });
   });
 
@@ -233,7 +234,76 @@ function waitForEvent<TEvent extends AgentStreamEvent>(params: {
 }
 
 describe("Codex app-server provider (local e2e)", () => {
-  test.runIf(supportsInstructionSnapshots())(
+  test.runIf(supportsCodexMinor(143))(
+    "answers /btw during a live turn without leaking the side question into the next turn",
+    async () => {
+      const cwd = mkdtempSync(path.join(os.tmpdir(), "codex-btw-cwd-"));
+      const codexHome = mkdtempSync(path.join(os.tmpdir(), "codex-btw-home-"));
+      const started = Promise.withResolvers<void>();
+      const blocked = Promise.withResolvers<string>();
+      const server = await startMockResponsesServer([
+        assistantMessageSse("base-reply"),
+        () => {
+          started.resolve();
+          return blocked.promise;
+        },
+        assistantMessageSse("side-reply"),
+        assistantMessageSse("next-reply"),
+      ]);
+      writeMockCodexConfig(codexHome, server.url);
+      const client = new CodexAppServerAgentClient(createTestLogger());
+      const session = await client.createSession(
+        { provider: "codex", cwd, modeId: "full-access", model: "mock-model" },
+        { env: { CODEX_HOME: codexHome } },
+      );
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      const run = async (text: string) => {
+        const done = waitForEvent({
+          session,
+          timeoutMs: 20_000,
+          label: text,
+          predicate: (event): event is Extract<AgentStreamEvent, { type: "turn_completed" }> =>
+            event.type === "turn_completed",
+        });
+        await session.startTurn(text);
+        await done;
+      };
+      try {
+        expect(session.capabilities.supportsSideQuestion).toBe(true);
+        await run("base-question");
+        const id = session.describePersistence()?.sessionId;
+        const busy = run("inflight-question");
+        await Promise.race([started.promise, busy]);
+        const result = await session.askSideQuestion!({
+          question: "side-question",
+          history: [{ question: "previous-question", response: "previous-answer" }],
+        });
+        expect(result.response).toBe("side-reply");
+        expect(server.requestBodies[2]).toContain("inflight-question");
+        expect(server.requestBodies[2]).toContain("base-reply");
+        expect(server.requestBodies[2]).toContain("previous-answer");
+        expect(events.filter((e) => e.type === "turn_completed")).toHaveLength(1);
+        expect(JSON.stringify(events)).not.toContain("side-reply");
+        blocked.resolve(assistantMessageSse("busy-reply"));
+        await busy;
+        await run("next-question");
+        expect(session.describePersistence()?.sessionId).toBe(id);
+        expect(server.requestBodies[3]).toContain("busy-reply");
+        expect(server.requestBodies[3]).not.toContain("side-question");
+        expect(server.requestBodies[3]).not.toContain("side-reply");
+      } finally {
+        blocked.resolve(assistantMessageSse("busy-reply"));
+        await session.close();
+        await server.close();
+        rmSync(cwd, { recursive: true, force: true });
+        rmSync(codexHome, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
+
+  test.runIf(supportsCodexMinor(121))(
     "delivers changed and removed instructions to the model across process restarts",
     async () => {
       const artifactDir = path.resolve(process.cwd(), "../../.artifacts");

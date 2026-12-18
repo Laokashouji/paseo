@@ -53,7 +53,22 @@ export interface AcpStream {
 
 export type AcpConnector = () => AcpStream | Promise<AcpStream>;
 
+export interface AcpSideQuestion {
+  forkId: string;
+  model?: string;
+  closeFork(): Promise<void>;
+  command: string;
+  args: readonly string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  wrap?: readonly [string, ...string[]];
+  prompt: string;
+  signal: AbortSignal;
+}
+
 export interface AcpOptions {
+  /** Answer on a fresh fork only. The adapter must close it and remove its saved history. */
+  sideQuestion?: (input: AcpSideQuestion) => Promise<string>;
   protocol?: "auto" | "v1";
   startupTimeoutMs?: number;
   /** How long Stop waits for an in-flight prompt to settle after `session/cancel` before retiring the process. Defaults to 10_000ms. */
