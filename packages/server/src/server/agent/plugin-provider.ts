@@ -965,7 +965,11 @@ class ProviderRuntimeSession {
     return { response: event.response, model: this.config.model ?? null };
   }
 
-  async fork(options: { cwd?: string; title?: string }): Promise<ProviderPersistence> {
+  async fork(options: {
+    cwd?: string;
+    title?: string;
+    messageId?: string;
+  }): Promise<ProviderPersistence> {
     this.assertLiveForRequest();
     const input: Extract<ProviderInput, { type: "session.fork" }> = {
       type: "session.fork",
@@ -973,6 +977,7 @@ class ProviderRuntimeSession {
       sessionId: this.providerSessionId,
       ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(options.title ? { title: options.title } : {}),
+      ...(options.messageId ? { messageId: options.messageId } : {}),
     };
     requireProviderCapabilities(this.capabilities, input);
     const event = await this.runtime.complete(input);
@@ -1901,16 +1906,17 @@ class PluginAgentSession implements AgentSession {
 
   async forkSession(input: AgentSessionForkInput): Promise<AgentPersistenceHandle> {
     this.assertReplayComplete();
+    const messageId = input.boundaryAssistantMessageId;
     if (
-      input.nextUserMessageId ||
-      input.currentTurnUserMessageId ||
-      input.boundaryAssistantMessageId
+      (input.nextUserMessageId || input.currentTurnUserMessageId || messageId) &&
+      (!messageId || !this.bridge.negotiatedCapabilities.includes("session.fork_at_message"))
     ) {
       throw new Error(
         `Provider '${this.provider}' only supports native session fork from the latest turn.`,
       );
     }
     const persistence = await this.bridge.fork({
+      messageId,
       cwd: input.targetCwd,
       title: input.title,
     });

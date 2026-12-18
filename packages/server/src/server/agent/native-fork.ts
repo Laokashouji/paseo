@@ -80,6 +80,7 @@ function resolveTurnAnchors(
     if (row.seq <= boundarySeq) {
       if (row.item.type === "user_message") {
         currentTurnUserRow = row;
+        boundaryAssistantRow = null;
       } else if (row.item.type === "assistant_message") {
         boundaryAssistantRow = row;
       }

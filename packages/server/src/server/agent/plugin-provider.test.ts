@@ -4878,6 +4878,41 @@ test("bridges plugin session.fork to AgentManager.forkAgent at latest turn and r
   }
 });
 
+test("sends an inclusive assistant ID only to plugins supporting per-message forks", async () => {
+  const harness = createProviderHarness({
+    capabilities: [...CAPABILITIES, "session.fork", "session.fork_at_message"],
+    async handleInput(input, emit) {
+      if (input.type !== "session.fork") return false;
+      expect(input.messageId).toBe("step-3");
+      emit({
+        type: "session.forked",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        persistence: { version: 1, data: { sessionId: "branch" } },
+      });
+      return true;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const session = await registry.clients()[harness.registration.id]!.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  try {
+    await expect(session.forkSession!({ nextUserMessageId: "user-2" })).rejects.toThrow();
+    await expect(
+      session.forkSession!({
+        nextUserMessageId: "user-2",
+        boundaryAssistantMessageId: "step-3",
+      }),
+    ).resolves.toMatchObject({ provider: harness.registration.id });
+  } finally {
+    await session.close();
+    await registry.shutdown();
+  }
+});
+
 test("plugin provider resolveStoredCapabilities distinguishes unconnected, hydrated, and live negotiated state", async () => {
   const dir = await mkdtemp(join(tmpdir(), "paseo-plugin-stored-caps-"));
   const logger = createTestLogger();

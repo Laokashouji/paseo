@@ -21,6 +21,7 @@ export const PROVIDER_CAPABILITIES = [
   "session.archive",
   "session.configure",
   "session.fork",
+  "session.fork_at_message",
   "session.side_question",
   "session.launch_wrap",
   "session.list",
@@ -425,6 +426,8 @@ export type ProviderInput =
       type: "session.fork";
       requestId: string;
       sessionId: string;
+      /** Include the turn containing this provider assistant message. */
+      messageId?: string;
       cwd?: string;
       title?: string;
     }
@@ -895,7 +898,9 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
     case "session.side_question":
       return ["session.side_question"];
     case "session.fork":
-      return ["session.fork"];
+      return input.messageId !== undefined
+        ? ["session.fork", "session.fork_at_message"]
+        : ["session.fork"];
     case "session.archive":
       return ["session.archive"];
     case "session.unarchive":
@@ -1196,6 +1201,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       type: z.literal("session.fork"),
       requestId: idSchema,
       sessionId: idSchema,
+      messageId: idSchema.optional(),
       cwd: z.string().optional(),
       title: z.string().optional(),
     })

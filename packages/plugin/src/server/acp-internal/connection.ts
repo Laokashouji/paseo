@@ -36,6 +36,7 @@ import {
 } from "@getpaseo/protocol/provider-line-reader";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 import type {
+  AcpForkMetadata,
   AcpConfigAccess,
   AcpConfigChange,
   AcpConfigureContext,
@@ -142,6 +143,7 @@ export async function createAcpProviderConnection(
   }
   if (probe.agentCapabilities.sessionCapabilities?.fork !== undefined) {
     supportedCapabilities.push("session.fork");
+    if (probe.forkMetadata) supportedCapabilities.push("session.fork_at_message");
     if (
       options.acpOptions?.sideQuestion &&
       options.command &&
@@ -402,7 +404,7 @@ async function dispatch(
     case "session.fork": {
       const session = requireSession(state, input.sessionId);
       const persistence = await mutateSession(session, () =>
-        session.runtime.fork({ cwd: input.cwd }),
+        session.runtime.fork({ cwd: input.cwd, messageId: input.messageId }),
       );
       state.emit({
         type: "session.forked",
@@ -691,6 +693,7 @@ function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
 class AcpRuntime {
   readonly connection: ClientSideConnection;
   agentCapabilities: AgentCapabilities = {};
+  forkMetadata?: AcpForkMetadata;
   nativeSessionId = "";
   private sessionCwd = "";
   private readonly child: ChildProcessWithoutNullStreams | null;
@@ -817,6 +820,7 @@ class AcpRuntime {
         : await initialize;
       options.signal?.throwIfAborted();
       runtime.agentCapabilities = initialized.agentCapabilities ?? {};
+      runtime.forkMetadata = options.options.acpOptions?.forkAtMessage?.(initialized.agentInfo);
       runtime.loadReplayEndsAtResponse =
         options.options.acpOptions?.loadReplayEndsAtResponse?.(initialized.agentInfo) ?? false;
       return runtime;
@@ -1008,14 +1012,19 @@ class AcpRuntime {
     });
   }
 
-  async fork(input: { cwd?: string }): Promise<ProviderPersistence> {
+  async fork(input: { cwd?: string; messageId?: string }): Promise<ProviderPersistence> {
     if (!this.nativeSessionId) {
       throw new Error("ACP session is not open");
     }
     const cwd = input.cwd?.trim() || this.sessionCwd || process.cwd();
+    const meta = input.messageId !== undefined ? this.forkMetadata?.(input.messageId) : undefined;
+    if (input.messageId !== undefined && !meta) {
+      throw new Error("This ACP session cannot fork at a specific message.");
+    }
     const response = await this.call(
       this.connection.unstable_forkSession({
         sessionId: this.nativeSessionId,
+        ...(meta ? { _meta: meta } : {}),
         cwd,
         mcpServers: [],
       }),

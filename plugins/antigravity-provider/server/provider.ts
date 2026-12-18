@@ -256,15 +256,24 @@ const relayedSubagentToolCallId =
 export interface CreateAntigravityProviderOptions {
   registry?: AntigravitySessionRegistry;
 }
-export function antigravityLoadReplayEndsAtResponse(
-  agentInfo: { name: string; version: string } | null | undefined,
+type AntigravityAgentInfo = { name: string; version: string } | null | undefined;
+
+export function antigravityLoadReplayEndsAtResponse(agentInfo: AntigravityAgentInfo): boolean {
+  return antigravityAtLeast(agentInfo, [1, 5, 15]);
+}
+
+function antigravityAtLeast(
+  agentInfo: AntigravityAgentInfo,
+  [minMajor, minMinor, minPatch]: [number, number, number],
 ): boolean {
   if (agentInfo?.name !== "Antigravity ACP Server") return false;
   // Accept optional semver prerelease/build suffix (e.g. 1.5.30-beta.1) as well as bare x.y.z.
   const version = /^(\d+)\.(\d+)\.(\d+)(?:[-+].+)?$/.exec(agentInfo.version);
   if (!version) return false;
   const [, major, minor, patch] = version.map(Number);
-  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 15)));
+  if (major !== minMajor) return major > minMajor;
+  if (minor !== minMinor) return minor > minMinor;
+  return patch >= minPatch;
 }
 
 export function createAntigravityProvider(
@@ -278,6 +287,10 @@ export function createAntigravityProvider(
     icon: "icon.svg",
     command: ["agy", "acp"],
     acpOptions: {
+      forkAtMessage: (agentInfo) =>
+        antigravityAtLeast(agentInfo, [1, 5, 28])
+          ? (messageId) => ({ jetbrains: { air: { fork: { messageId } } } })
+          : undefined,
       sideQuestion: askAntigravitySideQuestion,
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,

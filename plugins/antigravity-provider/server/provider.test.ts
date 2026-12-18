@@ -43,6 +43,76 @@ it("uses clean agy acp command without --disable-telemetry and on_demand catalog
   expect(provider.catalogRefresh).toBe("on_demand");
 });
 
+it.each([
+  ["1.5.27", false],
+  ["unknown", false],
+  ["1.5.28", true],
+  ["1.6.0", true],
+] as const)("negotiates native historical forks with agy %s", async (version, supported) => {
+  const { directory, launch } = await launchAgent(`
+    const send = data => console.log(JSON.stringify({jsonrpc:"2.0", ...data}));
+    require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") {
+        send({id,result:{protocolVersion:1,agentInfo:{name:"Antigravity ACP Server",version:"${version}"},
+          agentCapabilities:{loadSession:true,sessionCapabilities:{fork:{}}}}});
+      } else if (method === "session/new") {
+        send({id,result:{sessionId:"parent", modes:{currentModeId:"default",availableModes:[{id:"default",name:"Default"}]}}});
+        send({method:"session/update",params:{sessionId:"parent",update:{
+          sessionUpdate:"available_commands_update",availableCommands:[]}}});
+      } else if (method === "session/fork") {
+        require("node:fs").writeFileSync(process.env.CAPTURE,JSON.stringify(params));
+        send({id,result:{sessionId:"forked"}});
+      } else if (method === "session/close") send({id,result:{}});
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: [
+      "session.fork",
+      "session.fork_at_message",
+      "session.persistence",
+      "session.configure",
+    ],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    expect(connection.capabilities).toContain("session.fork");
+    expect(connection.capabilities.includes("session.fork_at_message")).toBe(supported);
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "root",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+    });
+    await expect
+      .poll(
+        () =>
+          events.find((event) => event.type === "session.ready" || event.type === "request.failed"),
+        { timeout: 4000 },
+      )
+      .toMatchObject({ type: "session.ready" });
+    await connection.send({
+      type: "session.fork",
+      requestId: "fork",
+      sessionId: "root",
+      ...(supported ? { messageId: "step-3" } : {}),
+    });
+    await expect.poll(() => events.some((event) => event.type === "session.forked")).toBe(true);
+    expect(JSON.parse(await readFile(launch.env.CAPTURE, "utf8"))).toEqual({
+      sessionId: "parent",
+      cwd: directory,
+      mcpServers: [],
+      ...(supported ? { _meta: { jetbrains: { air: { fork: { messageId: "step-3" } } } } } : {}),
+    });
+  } finally {
+    await connection.close();
+  }
+});
+
 it.each(["success", "failure", "cancel", "same-id"])(
   "isolates /btw from the live ACP session on %s",
   async (scenario) => {

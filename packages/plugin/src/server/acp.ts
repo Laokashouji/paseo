@@ -66,7 +66,11 @@ export interface AcpSideQuestion {
   signal: AbortSignal;
 }
 
+export type AcpForkMetadata = (messageId: string) => Record<string, unknown>;
+
 export interface AcpOptions {
+  /** 有些旧版 Agent 会静默忽略分叉位置，只在确认版本支持后启用。 */
+  forkAtMessage?: (agentInfo: InitializeResponse["agentInfo"]) => AcpForkMetadata | undefined;
   /** Answer on a fresh fork only. The adapter must close it and remove its saved history. */
   sideQuestion?: (input: AcpSideQuestion) => Promise<string>;
   protocol?: "auto" | "v1";
