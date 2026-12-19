@@ -2,6 +2,13 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.21.515 - 2026-12-20
+
+### 修复
+
+- 修复 Zinc 等单色主题与无 `accent` 插件主题下 Markdown 链接和正文完全同色、难以辨认的问题：对单色或与正文色差/对比度不足的主题自动回落到调色板链接蓝，有彩色主题继续沿用原主题色。
+- 为所有主题的 Markdown 链接默认开启下划线（桌面与 Web 端常态为柔和下划线、悬停加深，移动端同步显示，输入框实时预览同步生效）；识别出的行内代码路径保持无下划线，避免干扰代码块胶囊观感。
+
 ## 0.21.514 - 2026-12-18
 
 ### 修复
