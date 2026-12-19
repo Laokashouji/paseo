@@ -3,12 +3,14 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
+import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
+import { darkZincTheme } from "@/styles/theme";
 import { MarkdownRenderer } from "./renderer";
 import { WEB_RENDERERS } from "./renderers.web";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
@@ -96,6 +98,70 @@ it("renders a pending streaming link as a non-interactive link-styled span", () 
   expect(span?.textContent).toBe("Paseo docs");
   expect(span?.style.color).toBe("rgb(56, 189, 248)");
   expect(span?.style.overflowWrap).toBe("anywhere");
+  expect(span?.style.textDecorationLine).toBe("underline");
+  expect(span?.style.textUnderlineOffset).toBe("3px");
+});
+
+it("renders soft resting underlines on regular links and sharpens on hover while keeping recognized inline-code paths un-underlined at rest", async () => {
+  await preloadMarkdownParser();
+  renderMarkdownWithProviders(
+    [
+      "Open [Market](https://example.com/market) or inspect `src/index.ts` or [`linkedCode`](https://example.com/code).",
+      "",
+      "| Link | Count |",
+      "| --- | --- |",
+      "| [Table link](https://example.com/table) | 173 |",
+    ].join("\n"),
+    { workspaceRoot: "/repo" },
+  );
+
+  const marketLink = page.getByRole("link", { name: "Market", exact: true });
+  const marketEl = marketLink.element() as HTMLAnchorElement;
+  expect(marketEl.style.textDecorationLine).toBe("underline");
+  expect(marketEl.style.textUnderlineOffset).toBe("3px");
+  expect(marketEl.style.textDecorationColor).not.toBe("currentcolor");
+
+  await marketLink.hover();
+  expect(marketEl.style.textDecorationLine).toBe("underline");
+  expect(marketEl.style.textDecorationColor).toBe("currentcolor");
+  await page.getByRole("button", { name: "Before" }).hover();
+
+  const tableLink = page.getByRole("link", { name: "Table link", exact: true });
+  const tableEl = tableLink.element() as HTMLAnchorElement;
+  expect(tableEl.style.textDecorationLine).toBe("underline");
+  expect(tableEl.style.textUnderlineOffset).toBe("3px");
+
+  const codePathLink = page.getByRole("link", { name: "src/index.ts", exact: true });
+  const codePathEl = codePathLink.element() as HTMLAnchorElement;
+  expect(codePathEl.style.textDecorationLine).toBe("none");
+
+  await codePathLink.hover();
+  expect(codePathEl.style.textDecorationLine).toBe("underline");
+  expect(codePathEl.style.textDecorationColor).toBe("currentcolor");
+  await page.getByRole("button", { name: "Before" }).hover();
+  expect(codePathEl.style.textDecorationLine).toBe("none");
+
+  const explicitCodeLink = page.getByRole("link", { name: "linkedCode", exact: true });
+  const explicitCodeEl = explicitCodeLink.element() as HTMLAnchorElement;
+  expect(explicitCodeEl.style.textDecorationLine).toBe("underline");
+});
+
+it("renders fallback link blue with soft underline in monochrome Zinc theme", async () => {
+  await preloadMarkdownParser();
+  const themeName = UnistylesRuntime.themeName ?? "light";
+  const previousTheme = UnistylesRuntime.getTheme(themeName);
+  try {
+    UnistylesRuntime.updateTheme(themeName, () => darkZincTheme as never);
+    renderMarkdownWithProviders("| Link |\n| --- |\n| [Market](https://example.com/market) |");
+    const anchor = page
+      .getByRole("link", { name: "Market", exact: true })
+      .element() as HTMLAnchorElement;
+    expect(getComputedStyle(anchor).color).toBe("rgb(96, 165, 250)");
+    expect(anchor.style.textDecorationLine).toBe("underline");
+    expect(anchor.style.textDecorationColor).toBe("rgba(96, 165, 250, 0.55)");
+  } finally {
+    UnistylesRuntime.updateTheme(themeName, () => previousTheme);
+  }
 });
 
 it("rewrites navigable paseo:// links to in-app web routes on browser web and keeps custom app schemes", () => {

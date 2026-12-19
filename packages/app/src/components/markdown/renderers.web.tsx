@@ -6,6 +6,7 @@ import {
   useMemo,
   useState,
   type ComponentProps,
+  type CSSProperties,
   type MouseEvent,
 } from "react";
 import {
@@ -33,6 +34,7 @@ import { useInteractiveCardHost } from "@/interactive-cards/context";
 import { InteractiveInlineCardFence } from "@/interactive-cards/inline-fence";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenLinkMenu } from "./link-menu";
+import { resolveWebLinkUnderlineColor } from "./link-color";
 import { MermaidFence } from "./fence/mermaid";
 import { isRecognizedLink, markdownLinkSource } from "./source";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
@@ -64,8 +66,59 @@ function WebCodeBlock({ code, language }: CodeBlockRendererProps) {
   return <ThemedCodeBlock code={code} language={language} uniProps={codeStyle} />;
 }
 
-// The library styles links inline, so a stylesheet :hover rule cannot underline them.
-const LINK_HOVER_STYLE = { textDecoration: "underline" } as const;
+// The library styles links inline, so we replace its `textDecoration` shorthand with
+// longhands to show a soft resting underline that sharpens on hover while keeping
+// recognized inline-code paths clean until hovered.
+function resolveWebLinkStyle({
+  baseStyle,
+  inTable,
+  interactive,
+  hovered,
+  inlineCode,
+}: {
+  baseStyle: CSSProperties | undefined;
+  inTable: boolean;
+  interactive: boolean;
+  hovered: boolean;
+  inlineCode: boolean;
+}): CSSProperties {
+  const { textDecoration: _baseTextDecoration, ...restBase } = baseStyle ?? {};
+  const overflowWrap = inTable ? ("break-word" as const) : ("anywhere" as const);
+  if (!interactive) {
+    return {
+      ...restBase,
+      overflowWrap,
+      textDecorationLine: "none",
+    };
+  }
+  if (inlineCode) {
+    return hovered
+      ? {
+          ...restBase,
+          overflowWrap,
+          textDecorationLine: "underline",
+          textDecorationThickness: "1px",
+          textUnderlineOffset: "2px",
+          textDecorationSkipInk: "auto",
+          textDecorationColor: "currentColor",
+        }
+      : {
+          ...restBase,
+          overflowWrap,
+          textDecorationLine: "none",
+        };
+  }
+  const inkColor = typeof restBase.color === "string" ? restBase.color : undefined;
+  return {
+    ...restBase,
+    overflowWrap,
+    textDecorationLine: "underline",
+    textDecorationThickness: "1px",
+    textUnderlineOffset: "3px",
+    textDecorationSkipInk: "auto",
+    textDecorationColor: hovered ? "currentColor" : resolveWebLinkUnderlineColor(inkColor),
+  };
+}
 
 function PendingWebLink({
   anchorProps,
@@ -73,10 +126,14 @@ function PendingWebLink({
 }: Pick<LinkRendererProps, "anchorProps" | "children">) {
   const inTable = useContext(MarkdownInTableContext);
   const style = useMemo(
-    () => ({
-      ...anchorProps.style,
-      overflowWrap: inTable ? ("break-word" as const) : ("anywhere" as const),
-    }),
+    () =>
+      resolveWebLinkStyle({
+        baseStyle: anchorProps.style,
+        inTable,
+        interactive: true,
+        hovered: false,
+        inlineCode: false,
+      }),
     [anchorProps.style, inTable],
   );
   return <span style={style}>{children}</span>;
@@ -222,13 +279,17 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
   const handleMouseEnter = useCallback(() => setHovered(true), []);
   const handleMouseLeave = useCallback(() => setHovered(false), []);
   const inTable = useContext(MarkdownInTableContext);
+  const isInlineCodeLink = link.sourceType === "inline-code";
   const anchorStyle = useMemo(
-    () => ({
-      ...anchorProps.style,
-      overflowWrap: inTable ? ("break-word" as const) : ("anywhere" as const),
-      ...(hovered && resolvedHref !== undefined ? LINK_HOVER_STYLE : null),
-    }),
-    [anchorProps.style, hovered, inTable, resolvedHref],
+    () =>
+      resolveWebLinkStyle({
+        baseStyle: anchorProps.style,
+        inTable,
+        interactive: resolvedHref !== undefined,
+        hovered,
+        inlineCode: isInlineCodeLink,
+      }),
+    [anchorProps.style, hovered, inTable, isInlineCodeLink, resolvedHref],
   );
   // Selection copy pastes a link Paseo recognized as the text the reply showed.
   const recognized = isRecognizedLink(link);

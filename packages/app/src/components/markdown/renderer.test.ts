@@ -16,7 +16,7 @@ import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
 import { QueryClient } from "@tanstack/react-query";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { describe, expect, it } from "vitest";
-import { darkTheme, lightTheme } from "@/styles/theme";
+import { darkTheme, darkZincTheme, lightTheme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
 import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
 import { normalizeMarkdownHtml, TABLE_CELL_LINE_BREAK } from "./html";
@@ -801,7 +801,10 @@ it.each([
       backgroundColor: theme.colors.surface2,
       borderColor: "transparent",
     });
-    expect(style.link?.color).toBe(theme.colors.accentBright);
+    expect(style.link).toMatchObject({
+      color: theme.colors.accentBright,
+      underline: true,
+    });
     expect(style.linkVariants?.["^(?!https?://).+"]).toEqual({
       color: theme.colors.accentBright,
     });
@@ -819,6 +822,17 @@ it.each([
     });
   },
 );
+
+it("uses fallback link blue and underline for monochrome Zinc theme", () => {
+  const { markdownStyle: style } = createMarkdownStyles(darkZincTheme, { blockGap: 16 });
+  expect(style.link).toMatchObject({
+    color: darkZincTheme.colors.palette.blue[400],
+    underline: true,
+  });
+  expect(style.linkVariants?.["^(?!https?://).+"]).toEqual({
+    color: darkZincTheme.colors.palette.blue[400],
+  });
+});
 
 it("uses muted text colour for math when compact and muted", () => {
   const { markdownStyle: style } = createMarkdownStyles(darkTheme, {

@@ -482,8 +482,13 @@ describe("createComposerMarkdownTheme", () => {
       ...baseTheme,
       syntax: { ...baseTheme.syntax, keyword: "#f43f5e" },
     });
+    const relinked = createComposerMarkdownTheme({
+      ...baseTheme,
+      linkColor: "#60a5fa",
+    });
 
     expect(zoomed).not.toBe(base);
     expect(recolored).not.toBe(base);
+    expect(relinked).not.toBe(base);
   });
 });
