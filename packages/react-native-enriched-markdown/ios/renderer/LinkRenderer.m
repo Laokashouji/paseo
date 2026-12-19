@@ -96,8 +96,9 @@ static NSRange ENRMCollapseLinkIntoPill(NSMutableAttributedString *output, NSRan
                              options:NSAttributedStringEnumerationLongestEffectiveRangeNotRequired
                           usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attrs, NSRange subrange, BOOL *stop) {
                             NSMutableDictionary *newAttributes = [NSMutableDictionary dictionary];
+                            BOOL isRecognizedInlineCode = recognizedLink && attrs[CodeAttributeName] != nil;
                             newAttributes[@"linkSourceType"] =
-                                recognizedLink ? (attrs[CodeAttributeName] ? @"inline-code" : @"text") : @"markdown";
+                                recognizedLink ? (isRecognizedInlineCode ? @"inline-code" : @"text") : @"markdown";
                             if (recognizedLink) {
                               newAttributes[ENRMRecognizedLinkAttributeName] = @YES;
                               newAttributes[ENRMRecognizedLinkOriginalUnderlineAttributeName] =
@@ -110,9 +111,11 @@ static NSRange ENRMCollapseLinkIntoPill(NSMutableAttributedString *output, NSRan
                               newAttributes[NSUnderlineColorAttributeName] = linkColor;
                             }
 
-                            // Only update underline style if it differs from the config
-                            if (![attrs[NSUnderlineStyleAttributeName] isEqual:underlineStyle]) {
-                              newAttributes[NSUnderlineStyleAttributeName] = underlineStyle;
+                            // Keep recognized inline-code paths un-underlined inside their code background.
+                            NSNumber *effectiveUnderlineStyle =
+                                isRecognizedInlineCode ? @(NSUnderlineStyleNone) : underlineStyle;
+                            if (![attrs[NSUnderlineStyleAttributeName] isEqual:effectiveUnderlineStyle]) {
+                              newAttributes[NSUnderlineStyleAttributeName] = effectiveUnderlineStyle;
                             }
 
                             if (linkFontFamily.length > 0) {

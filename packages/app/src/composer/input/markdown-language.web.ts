@@ -14,6 +14,7 @@ import {
   getLanguageForFile,
   type HighlightStyle,
 } from "@getpaseo/highlight";
+import { resolveWebLinkUnderlineColor } from "@/components/markdown/link-color";
 
 export interface ComposerMarkdownTheme {
   colorScheme: "light" | "dark";
@@ -22,6 +23,7 @@ export interface ComposerMarkdownTheme {
   foregroundExtraMuted: string;
   accent: string;
   accentBright: string;
+  linkColor?: string;
   accentForeground: string;
   border: string;
   codeBackground: string;
@@ -1482,6 +1484,7 @@ export function getComposerMarkdownThemeKey(theme: ComposerMarkdownTheme): strin
     theme.foregroundExtraMuted,
     theme.accent,
     theme.accentBright,
+    theme.linkColor ?? theme.accentBright,
     theme.accentForeground,
     theme.border,
     theme.codeBackground,
@@ -1501,10 +1504,11 @@ export function createComposerMarkdownTheme(theme: ComposerMarkdownTheme): Exten
   if (cached) {
     return cached;
   }
+  const linkColor = theme.linkColor ?? theme.accentBright;
   const composerSyntaxColors: Record<HighlightStyle, string> = {
     ...theme.syntax,
     heading: theme.foreground,
-    link: theme.accentBright,
+    link: linkColor,
     meta: theme.foregroundExtraMuted,
   };
   const extension: Extension = [
@@ -1607,12 +1611,12 @@ export function createComposerMarkdownTheme(theme: ComposerMarkdownTheme): Exten
           padding: "1px 5px",
         },
         ".cm-md-link": {
-          color: theme.accentBright,
+          color: linkColor,
         },
         ".cm-md-link-live": {
           textDecoration: "underline",
-          textDecorationColor: `${theme.accentBright}66`,
-          textUnderlineOffset: "2px",
+          textDecorationColor: resolveWebLinkUnderlineColor(linkColor),
+          textUnderlineOffset: "3px",
         },
         ".cm-md-url, .cm-md-url span": {
           color: theme.foregroundMuted,

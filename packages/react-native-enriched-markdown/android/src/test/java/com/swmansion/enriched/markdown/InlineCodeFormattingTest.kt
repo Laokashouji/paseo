@@ -86,4 +86,38 @@ class InlineCodeFormattingTest {
     }
   }
 
+  @Test fun recognizedInlineCodeLinksSuppressUnderlineWhileRegularLinksKeepIt() {
+    com.facebook.react.uimanager.DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(RuntimeEnvironment.getApplication())
+    val common = JavaOnlyMap.of(
+      "fontFamily", "", "fontWeight", "bold", "fontStyle", "italic",
+      "fontSize", 12.0, "color", -16777216.0, "backgroundColor", 0.0,
+      "borderColor", 0.0, "underline", true,
+      "marginTop", 0.0, "marginBottom", 0.0, "lineHeight", 20.0, "textAlign", "left",
+      "checkedColor", 0.0, "checkmarkColor", 0.0, "checkedTextColor", 0.0,
+      "checkboxSize", 18.0, "checkboxBorderRadius", 2.0, "checkedStrikethrough", false,
+      "particles", JavaOnlyMap.of("density", 1.0, "speed", 1.0),
+      "solid", JavaOnlyMap.of("borderRadius", 0.0),
+      "fontScale", 0.7, "baselineOffsetScale", 0.3,
+    )
+    val styles = JavaOnlyMap()
+    listOf("paragraph", "strong", "em", "strikethrough", "link", "code", "taskList",
+      "spoiler", "superscript", "subscript", "highlight").forEach { styles.putMap(it, common) }
+    val cache = SpanStyleCache(StyleConfig(styles, RuntimeEnvironment.getApplication(), false, 1f))
+    val block = BlockStyle(16f, "", "normal", -16777216)
+
+    val regularPaint = TextPaint()
+    com.swmansion.enriched.markdown.spans.LinkSpan(
+      "https://example.com", null, null, cache, block, RuntimeEnvironment.getApplication(),
+      recognizedLink = false, recognizedInlineCodeLink = false,
+    ).updateDrawState(regularPaint)
+    assertTrue(regularPaint.isUnderlineText)
+
+    val inlineCodePaint = TextPaint()
+    com.swmansion.enriched.markdown.spans.LinkSpan(
+      "src/index.ts", null, null, cache, block, RuntimeEnvironment.getApplication(),
+      recognizedLink = true, recognizedInlineCodeLink = true,
+    ).updateDrawState(inlineCodePaint)
+    assertFalse(inlineCodePaint.isUnderlineText)
+  }
+
 }

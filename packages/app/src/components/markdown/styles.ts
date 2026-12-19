@@ -1,6 +1,7 @@
 import type { MarkdownStyle } from "react-native-enriched-markdown";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
+import { resolveMarkdownLinkColor } from "./link-color";
 
 // iOS Safari needs the prefix to override the gesture host's selection suppression.
 const WEB_CONTAINER = { userSelect: "text", WebkitUserSelect: "text" } as const;
@@ -23,6 +24,7 @@ export function createMarkdownStyles(
     color: muted ? theme.colors.foregroundMuted : theme.colors.foreground,
     ...block,
   };
+  const linkColor = resolveMarkdownLinkColor(theme);
   const heading = (scale: number) => ({
     ...paragraph,
     fontSize: Math.round(fontSize * scale),
@@ -64,10 +66,10 @@ export function createMarkdownStyles(
           caution: { color: theme.colors.statusDanger, backgroundColor: theme.colors.surface2 },
         },
       },
-      link: { color: theme.colors.accentBright, underline: false },
+      link: { color: linkColor, underline: true },
       linkVariants: {
         "^(?!https?://).+": {
-          color: theme.colors.accentBright,
+          color: linkColor,
         },
       },
       code: {

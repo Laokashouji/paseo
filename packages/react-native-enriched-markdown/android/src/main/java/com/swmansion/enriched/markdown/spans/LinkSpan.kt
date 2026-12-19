@@ -55,7 +55,8 @@ class LinkSpan(
     }
 
     textPaint.color = variant?.color ?: styleCache.linkColor
-    textPaint.isUnderlineText = variant?.underline ?: styleCache.linkUnderline
+    // Keep recognized inline-code paths un-underlined inside their code background.
+    textPaint.isUnderlineText = !recognizedInlineCodeLink && (variant?.underline ?: styleCache.linkUnderline)
 
     val backgroundColor = variant?.backgroundColor ?: styleCache.linkBackgroundColor
     if (Color.alpha(backgroundColor) > 0) {
