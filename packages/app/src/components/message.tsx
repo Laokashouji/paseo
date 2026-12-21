@@ -1,7 +1,7 @@
 import { ActiveSegmentStartSeqContext } from "@/agent-stream/turn-boundary";
 import { isPromptInActiveSegment } from "@/components/rewind/use-rewind-capabilities";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
-import { MessagePreview, MessageSender } from "@/components/user-message";
+import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
@@ -28,6 +28,7 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
 import { buildToolCallPresentation } from "@/tool-calls/presentation";
 import type {
+  ResolvedAuthor,
   TaskActivity,
   TimelinePosition,
   TodoEntry,
@@ -106,6 +107,11 @@ interface UserMessageProps {
   /** The timeline item's id, which keeps the message's expanded state. */
   itemId: string;
   sender?: AgentMessage["sender"];
+  /**
+   * Names the human who wrote the prompt above its bubble; null when the thread is solo. Pass the
+   * same object for the same author, so a row that did not change stays memoized.
+   */
+  author?: ResolvedAuthor | null;
   serverId?: string;
   agentId?: string;
   messageId?: string;
@@ -399,9 +405,22 @@ function useAttachmentPreviewStyle(hasText: boolean) {
   );
 }
 
+function useMessageActionVisibility(pending: boolean, hasContent: boolean) {
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const [isHovered, setIsHovered] = useState(false);
+  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
+  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  return {
+    showTrailingRow: !pending && hasContent && (revealsWithoutHover || isHovered),
+    handlePointerEnter,
+    handlePointerLeave,
+  };
+}
+
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
+  author = null,
   serverId,
   agentId,
   messageId,
@@ -419,9 +438,7 @@ export const UserMessage = memo(function UserMessage({
   disableOuterSpacing,
   onQuote,
 }: UserMessageProps) {
-  const revealsWithoutHover = useRevealsWithoutHover();
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const parsedMessage = useMemo(() => splitMessageQuotes(message), [message]);
   const hasParsedQuotes = parsedMessage.quotes.length > 0;
@@ -432,17 +449,26 @@ export const UserMessage = memo(function UserMessage({
   const handleColumnLayout = useCallback((event: LayoutChangeEvent) => {
     setAttachmentLineWidth(event.nativeEvent.layout.width);
   }, []);
-  const showTrailingRow = !isPending && (revealsWithoutHover || isHovered);
+  const hasContent = hasText || hasAttachments;
+  const { showTrailingRow, handlePointerEnter, handlePointerLeave } = useMessageActionVisibility(
+    isPending,
+    hasContent,
+  );
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
   );
   const activeSegmentStartSeq = useContext(ActiveSegmentStartSeqContext);
   const canRewindPrompt = isPromptInActiveSegment(timelineCursor, activeSegmentStartSeq);
-  const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
+  const rewindMutation = useRewindAgentMutation({
+    serverId,
+    agentId,
+    client,
+    messageId,
+    images,
+    attachments,
+  });
 
-  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const getMessageContent = useCallback(() => message, [message]);
   const handleQuote = useCallback(() => {
     if (!onQuote) return;
@@ -495,6 +521,7 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
+        <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>
             <UserMessageAttachments
@@ -523,37 +550,37 @@ export const UserMessage = memo(function UserMessage({
             ) : null}
           </MessagePreview>
         </View>
-        {hasText ? (
-          <View
-            style={trailingRowStyle}
-            pointerEvents={showTrailingRow ? "auto" : "none"}
-            testID="user-message-trailing-row"
-          >
-            <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
-              {formattedTimestamp}
-            </Text>
-            {canRewindPrompt && capabilities && isRewindableMessage(messageId, message) ? (
-              <RewindMenu
-                capabilities={capabilities}
-                isPending={rewindMutation.isPending}
-                rewoundText={message}
-                onRewind={handleRewind}
-              />
-            ) : null}
-            {onQuote ? (
-              <TurnQuoteButton
-                onQuote={handleQuote}
-                containerStyle={userMessageStylesheet.quoteButton}
-                testID="user-message-quote-button"
-              />
-            ) : null}
+        <View
+          style={trailingRowStyle}
+          pointerEvents={showTrailingRow ? "auto" : "none"}
+          testID="user-message-trailing-row"
+        >
+          <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
+            {formattedTimestamp}
+          </Text>
+          {canRewindPrompt && capabilities && isRewindableMessage(messageId, hasContent) ? (
+            <RewindMenu
+              capabilities={capabilities}
+              isPending={rewindMutation.isPending}
+              rewoundText={message}
+              onRewind={handleRewind}
+            />
+          ) : null}
+          {onQuote ? (
+            <TurnQuoteButton
+              onQuote={handleQuote}
+              containerStyle={userMessageStylesheet.quoteButton}
+              testID="user-message-quote-button"
+            />
+          ) : null}
+          {hasText ? (
             <TurnCopyButton
               getContent={getMessageContent}
               containerStyle={userMessageStylesheet.copyButton}
               accessibilityLabel={t("message.actions.copyMessage")}
             />
-          </View>
-        ) : null}
+          ) : null}
+        </View>
       </View>
       {hasAttachments ? (
         <View
@@ -2291,6 +2318,7 @@ export const ToolCall = memo(function ToolCall({
     if (!shouldRenderInline) return null;
     return (
       <ToolCallDetailsContent
+        borderless
         toolName={toolName}
         mcp={mcp}
         detail={presentation.detail}

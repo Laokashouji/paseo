@@ -1,7 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import {
   FORK_MODE_LABEL,
   FORK_ROOT_AGENT_ID_LABEL,
@@ -20,14 +19,6 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
 } from "./agent-sdk-types.js";
-
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
-});
 
 function createFakeSession(input: {
   id: string;
@@ -94,8 +85,8 @@ function createFakeSession(input: {
 
 describe("AgentManager native forkAgent and askSideQuestion", () => {
   it("natively forks a session, sets lineage labels, hydrates provider history, and forwards /btw without polluting timeline", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "paseo-native-fork-btw-"));
-    tempDirs.push(dir);
+    const dir = createTempDirSync("paseo-native-fork-btw-");
+
     const storage = new AgentStorage(path.join(dir, "agents.json"), createTestLogger());
 
     const forkSessionSpy = vi.fn<NonNullable<AgentSession["forkSession"]>>(async (forkInput) => ({
@@ -249,8 +240,8 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
   });
 
   it("forks only in the active provider segment and keeps the visible prefix across database opens", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "paseo-switched-fork-"));
-    tempDirs.push(dir);
+    const dir = createTempDirSync("paseo-switched-fork-");
+
     const dbPath = path.join(dir, "daemon.sqlite");
     const timeline = createStoredAgentTimeline(openTestTimelineDatabase(dbPath));
     const storage = new AgentStorage(path.join(dir, "agents.json"), createTestLogger());
@@ -371,8 +362,8 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
   });
 
   it("rejects askSideQuestion cleanly when provider does not support native /btw", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "paseo-btw-unsupported-"));
-    tempDirs.push(dir);
+    const dir = createTempDirSync("paseo-btw-unsupported-");
+
     const caps: AgentCapabilityFlags = {
       supportsStreaming: true,
       supportsSessionPersistence: true,
@@ -414,8 +405,8 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
   });
 
   it("preserves supportsNativeFork and supportsSideQuestion on closed stored agent state updates", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "paseo-stored-caps-"));
-    tempDirs.push(dir);
+    const dir = createTempDirSync("paseo-stored-caps-");
+
     const registry = new AgentStorage(path.join(dir, "agents"), createTestLogger());
     await registry.initialize();
 

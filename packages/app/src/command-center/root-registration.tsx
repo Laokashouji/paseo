@@ -1,3 +1,4 @@
+import { scheduleKeywords } from "./schedules";
 import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -202,7 +203,7 @@ function SwitchWorkspaceIcon({ size }: CommandCenterIconProps) {
 export function CommandCenterRootActions() {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const toast = useToast();
   const browserHostLabel = getDesktopHost()?.browserHostLabel;
   const isElectron = getIsElectron();
@@ -328,7 +329,7 @@ export function CommandCenterRootActions() {
         group: "actions",
         groupRank: 0,
         rank: 5,
-        keywords: ["schedules", "scheduled", "automation", "recurring"],
+        keywords: scheduleKeywords(i18n.language),
         visibility: "always",
         run: () => {
           clearCommandCenterFocusRestoreElement();
@@ -506,6 +507,7 @@ export function CommandCenterRootActions() {
     settingsRoute,
     shortcutsAvailable,
     t,
+    i18n.language,
     themeOptions,
     toast,
     toggleAgentList,

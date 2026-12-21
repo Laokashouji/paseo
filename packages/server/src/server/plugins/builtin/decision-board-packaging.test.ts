@@ -1,7 +1,7 @@
-import { cp, mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
+import { cp } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { expect, test } from "vitest";
+import { createTempDir } from "../../../test-utils/temp-dir.js";
 import type { AgentPromptInput } from "../../agent/agent-sdk-types.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
@@ -9,19 +9,13 @@ import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
 import { compilePlugin } from "../compiler.js";
 import { BuiltinPluginLoader, resolveBuiltinPluginsRoot } from "./index.js";
 
-const tempRoots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(tempRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
-
 async function copyIsolatedDecisionBoardPlugin(): Promise<{
   builtinRoot: string;
   pluginDir: string;
 }> {
   const sourceDir = path.join(resolveBuiltinPluginsRoot(), "decision-board");
-  const isolatedRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-packaged-decision-board-"));
-  tempRoots.push(isolatedRoot);
+  const isolatedRoot = await createTempDir("paseo-packaged-decision-board-");
+
   const builtinRoot = path.join(isolatedRoot, "builtin-plugins");
   const pluginDir = path.join(builtinRoot, "decision-board");
 
@@ -55,9 +49,8 @@ test("decision-board compiles outside the monorepo without ancestor node_modules
 
 test("decision-board registers MCP tools, skips reminder when empty, injects hidden reminder when active, and delivers submitted choices", async () => {
   const { builtinRoot } = await copyIsolatedDecisionBoardPlugin();
-  const stateDir = await mkdtemp(path.join(os.tmpdir(), "paseo-decision-e2e-state-"));
-  const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-decision-e2e-cwd-"));
-  tempRoots.push(stateDir, workDir);
+  const stateDir = await createTempDir("paseo-decision-e2e-state-");
+  const workDir = await createTempDir("paseo-decision-e2e-cwd-");
 
   const prevStateDir = process.env.PASEO_DECISION_BOARD_DIR;
   process.env.PASEO_DECISION_BOARD_DIR = stateDir;

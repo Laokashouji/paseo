@@ -1,25 +1,19 @@
-import { cp, mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
+import { cp } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { expect, test } from "vitest";
+import { createTempDir } from "../../../test-utils/temp-dir.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
 import { compilePlugin } from "../compiler.js";
 import { BuiltinPluginLoader, resolveBuiltinPluginsRoot } from "./index.js";
-
-const tempRoots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(tempRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
 
 async function copyIsolatedArchivePlugin(): Promise<{
   builtinRoot: string;
   pluginDir: string;
 }> {
   const sourceDir = path.join(resolveBuiltinPluginsRoot(), "session-archive");
-  const isolatedRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-packaged-archive-"));
-  tempRoots.push(isolatedRoot);
+  const isolatedRoot = await createTempDir("paseo-packaged-archive-");
+
   const builtinRoot = path.join(isolatedRoot, "builtin-plugins");
   const pluginDir = path.join(builtinRoot, "session-archive");
 
@@ -70,8 +64,8 @@ test("session-archive starts and publishes its client bundle when loaded from an
 
 test("antigravity-provider compiles server & client bundles outside the monorepo (packaged desktop layout)", async () => {
   const sourceDir = path.join(resolveBuiltinPluginsRoot(), "antigravity-provider");
-  const isolatedRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-packaged-antigravity-"));
-  tempRoots.push(isolatedRoot);
+  const isolatedRoot = await createTempDir("paseo-packaged-antigravity-");
+
   const pluginDir = path.join(isolatedRoot, "builtin-plugins", "antigravity-provider");
 
   await cp(sourceDir, pluginDir, {

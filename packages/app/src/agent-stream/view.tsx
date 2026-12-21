@@ -43,8 +43,6 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import X from "lucide-react-native/icons/x";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
-import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import {
   AssistantMessage,
   SpeakMessage,
@@ -71,7 +69,8 @@ import type { AgentIdleRecapPayload } from "@getpaseo/protocol/messages";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
 import { useRevealedText } from "@/hooks/use-revealed-text";
-import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
+import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
@@ -91,6 +90,7 @@ import {
 } from "@/components/user-message/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
 import { createStreamPresentation } from "./presentation";
+import { useUserAttribution } from "./use-user-attribution";
 import { isGroupableToolCall } from "@/tool-calls/detail-level/grouping";
 import {
   TOOL_CALL_RUN_DETAIL_MAX_HEIGHT,
@@ -258,6 +258,7 @@ function renderStreamItemWithTurnFooter(input: {
       timing={footerHost.timing}
       startIndex={footerHost.startIndex}
       turnMetrics={footerHost.turnMetrics}
+      nextTurnCursor={input.layoutItem.belowItem?.timelineCursor}
       supportsTimelineCursor={input.supportsTimelineCursor}
       supportsNativeFork={input.supportsNativeFork}
       onForkAssistantTurn={input.onForkAssistantTurn}
@@ -318,6 +319,7 @@ export interface AgentStreamViewHandle {
 export interface AgentStreamViewProps {
   agentId: string;
   serverId?: string;
+  workspace?: WorkspaceRef;
   context: AgentScreenAgent;
   streamItems: StreamItem[];
   streamHead?: StreamItem[];
@@ -338,6 +340,7 @@ export interface AgentStreamViewProps {
   bottomOverlayControlClearance?: number;
   toast?: ToastApi | null;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
   readOnly?: boolean;
   chatActionsEnabled?: boolean;
   historyPagination?: {
@@ -360,7 +363,6 @@ const AGENT_CAPABILITY_FLAG_KEYS: (keyof AgentCapabilityFlags)[] = [
   "supportsRewindBoth",
   "supportsNativeFork",
   "supportsSideQuestion",
-  "supportsActiveTurnSteering",
 ];
 
 const EMPTY_STREAM_HEAD: StreamItem[] = [];
@@ -618,6 +620,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     {
       agentId,
       serverId,
+      workspace,
       context,
       streamItems,
       streamHead: providedStreamHead,
@@ -634,6 +637,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       bottomOverlayControlClearance,
       toast,
       onOpenWorkspaceFile,
+      onOpenWorkspaceDirectory,
       readOnly = false,
       chatActionsEnabled,
       historyPagination,
@@ -725,11 +729,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ),
       [client, resolvedServerId, workspaceRoot],
     );
-    const { revealDirectory } = useFileExplorerActions({
-      serverId: resolvedServerId,
-      workspaceId: context.workspaceId,
-      workspaceRoot,
-    });
     const agentHistoryPagination = useLoadOlderAgentHistory({
       serverId: resolvedServerId,
       agentId,
@@ -764,15 +763,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       },
     );
     const openInlineDirectory = useStableEvent((directoryPath: string) => {
-      void revealDirectory(directoryPath);
-      openExplorerSidebarView({
-        isCompact: isMobile,
-        workspaceKey: buildWorkspaceTabPersistenceKey({
-          serverId: resolvedServerId,
-          workspaceId: context.workspaceId ?? "",
-        }),
-        view: "files",
-      });
+      const targetPath = workspaceRoot
+        ? buildAbsoluteExplorerPath({ workspaceRoot, entryPath: directoryPath })
+        : directoryPath;
+      onOpenWorkspaceDirectory?.(targetPath);
     });
     const openInlineOutsideDirectory = useOpenOutsideWorkspaceFolder(resolvedServerId);
     const inlinePathOpener = useMemo(
@@ -840,6 +834,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       toolCallExpansion,
     });
     const { expandedTurnHostIds, unfoldedTurnHostIds } = turnCollapse;
+    const pendingPermissionItems = useMemo(
+      () => Array.from(pendingPermissions.values()),
+      [pendingPermissions],
+    );
+
     const presentStream = useMemo(() => createStreamPresentation(), []);
     const {
       hideForkActions,
@@ -865,9 +864,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           unfoldedTurnHostIds,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
+          hasPendingPermission: pendingPermissionItems.length > 0,
         }),
       [
         presentStream,
+        pendingPermissionItems.length,
         effectiveStreamItems,
         effectiveStreamHead,
         transformTimelineItem,
@@ -880,6 +881,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
     turnCollapse.syncLiveTurn(presentation.turns.liveTurn);
+    const userAttribution = useUserAttribution(resolvedServerId, presentation);
     const {
       start: historyWindowStart,
       hasLocalHistory,
@@ -1041,11 +1043,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
+        const attribution = userAttribution.describe(
+          item,
+          layoutItem.aboveItem?.kind === "user_message" ? layoutItem.aboveItem : null,
+          layoutItem.belowItem?.kind === "user_message" ? layoutItem.belowItem : null,
+        );
         return (
           <AssistantFileLinkResolverProvider
             client={client}
             serverId={resolvedServerId}
-            workspaceId={context.workspaceId}
+            workspace={workspace}
             workspaceRoot={workspaceRoot}
             onOpenWorkspaceFile={handleInlinePathPress}
             toast={toast}
@@ -1057,6 +1064,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               messageId={item.messageId}
               message={item.text}
               sender={item.sender}
+              author={attribution.author}
               images={item.images}
               attachments={item.attachments}
               timestamp={item.timestamp.getTime()}
@@ -1064,8 +1072,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               timelineCursor={item.timelineCursor}
               client={client}
               workspaceRoot={workspaceRoot}
-              isFirstInGroup={layoutItem.isFirstInUserGroup}
-              isLastInGroup={layoutItem.isLastInUserGroup}
+              isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
+              isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
               isPending={
                 item.clientMessageId !== undefined &&
                 pendingClientMessageIds.has(item.clientMessageId)
@@ -1077,7 +1085,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       },
       [
         context.capabilities,
-        context.workspaceId,
         agentId,
         client,
         handleInlinePathPress,
@@ -1087,6 +1094,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         resolvedServerId,
         toast,
         workspaceRoot,
+        userAttribution,
+        workspace,
       ],
     );
 
@@ -1096,7 +1105,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <AssistantFileLinkResolverProvider
             client={client}
             serverId={resolvedServerId}
-            workspaceId={context.workspaceId}
+            workspace={workspace}
             workspaceRoot={workspaceRoot}
             onOpenWorkspaceFile={handleInlinePathPress}
             toast={toast}
@@ -1127,7 +1136,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         agentId,
         cardsInteractive,
         client,
-        context.workspaceId,
+        workspace,
         handleInlinePathPress,
         handleToolCallOpenFile,
         resolvedServerId,
@@ -1407,11 +1416,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         supportsAgentForkContextCursor,
         supportsAgentNativeFork,
       ],
-    );
-
-    const pendingPermissionItems = useMemo(
-      () => Array.from(pendingPermissions.values()),
-      [pendingPermissions],
     );
 
     const pendingPermissionsNode = useMemo(
@@ -1848,43 +1852,43 @@ function collectBottomOverlayClearanceDiffs(
   return reasons;
 }
 
+const STREAM_VIEW_SHALLOW_PROPS = [
+  "agentId",
+  "serverId",
+  "workspace",
+  "streamItems",
+  "streamHead",
+  "pendingPermissions",
+  "pendingMessageSubmissions",
+  "turnPresentation",
+  "isAuthoritativeHistoryReady",
+  "isInitialHistoryLoading",
+  "revealInitialHistory",
+  "onInitialHistoryVisibilityChange",
+  "chatActionsEnabled",
+  "toast",
+  "onOpenWorkspaceFile",
+  "onOpenWorkspaceDirectory",
+  "readOnly",
+] as const satisfies ReadonlyArray<keyof AgentStreamViewProps>;
+
 function agentStreamViewPropsEqual(
   left: AgentStreamViewProps,
   right: AgentStreamViewProps,
 ): boolean {
   const reasons: string[] = [];
-  if (left.agentId !== right.agentId) reasons.push("agentId");
-  if (left.serverId !== right.serverId) reasons.push("serverId");
-  reasons.push(...collectAgentScreenAgentDiffs(left.context, right.context));
-  if (left.streamItems !== right.streamItems) reasons.push("streamItems");
-  if (left.streamHead !== right.streamHead) reasons.push("streamHead");
-  if (left.pendingPermissions !== right.pendingPermissions) reasons.push("pendingPermissions");
-  if (left.pendingMessageSubmissions !== right.pendingMessageSubmissions) {
-    reasons.push("pendingMessageSubmissions");
+  for (const prop of STREAM_VIEW_SHALLOW_PROPS) {
+    if (left[prop] !== right[prop]) {
+      reasons.push(prop);
+    }
   }
-  if (left.turnPresentation !== right.turnPresentation) reasons.push("turnPresentation");
+  reasons.push(...collectAgentScreenAgentDiffs(left.context, right.context));
   if (
     !bottomAnchorRouteRequestsEqual(left.routeBottomAnchorRequest, right.routeBottomAnchorRequest)
   ) {
     reasons.push("routeBottomAnchorRequest");
   }
-  if (left.isAuthoritativeHistoryReady !== right.isAuthoritativeHistoryReady) {
-    reasons.push("isAuthoritativeHistoryReady");
-  }
-  if (left.isInitialHistoryLoading !== right.isInitialHistoryLoading) {
-    reasons.push("isInitialHistoryLoading");
-  }
-  if (left.revealInitialHistory !== right.revealInitialHistory) {
-    reasons.push("revealInitialHistory");
-  }
-  if (left.onInitialHistoryVisibilityChange !== right.onInitialHistoryVisibilityChange) {
-    reasons.push("onInitialHistoryVisibilityChange");
-  }
   reasons.push(...collectBottomOverlayClearanceDiffs(left, right));
-  if (left.toast !== right.toast) reasons.push("toast");
-  if (left.onOpenWorkspaceFile !== right.onOpenWorkspaceFile) reasons.push("onOpenWorkspaceFile");
-  if (left.chatActionsEnabled !== right.chatActionsEnabled) reasons.push("chatActionsEnabled");
-  if (left.readOnly !== right.readOnly) reasons.push("readOnly");
   if (!historyPaginationPropsEqual(left.historyPagination, right.historyPagination)) {
     reasons.push("historyPagination");
   }
@@ -2025,7 +2029,9 @@ function PermissionActionButton({
         <ThemedLoadingSpinner size="small" uniProps={colorMapping} />
       ) : (
         <View style={permissionStyles.optionContent}>
-          <Icon size={14} uniProps={colorMapping} />
+          <View style={permissionStyles.optionIcon}>
+            <Icon size={14} uniProps={colorMapping} />
+          </View>
           <Text style={optionTextStyle}>{action.label}</Text>
         </View>
       )}
@@ -2410,7 +2416,10 @@ const permissionStyles = StyleSheet.create((theme) => ({
     alignItems: "center",
     width: "100%",
   },
+  // Buttons sit in a wrapping row on desktop. Capping them at the row width lets a long
+  // option label wrap inside its button instead of running past the card.
   optionButton: {
+    maxWidth: "100%",
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
@@ -2426,11 +2435,17 @@ const permissionStyles = StyleSheet.create((theme) => ({
     opacity: 0.9,
   },
   optionContent: {
+    flexShrink: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
   },
+  // Keeps the icon at full size when the label beside it wraps.
+  optionIcon: {
+    flexShrink: 0,
+  },
   optionText: {
+    flexShrink: 1,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundMuted,

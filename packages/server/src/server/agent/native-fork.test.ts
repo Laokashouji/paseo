@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import {
   FORK_MODE_LABEL,
   FORK_ROOT_AGENT_ID_LABEL,
@@ -15,15 +15,6 @@ import {
 } from "./native-fork.js";
 import { forkJsonlTreeSessionFile } from "./providers/pi/fork.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
-
-const tempDirs: string[] = [];
-
-afterEach(async () => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    await rm(dir, { recursive: true, force: true });
-  }
-});
 
 function makeRow(
   seq: number,
@@ -206,8 +197,8 @@ describe("buildNativeForkLabels and resolveForkAgentTitle", () => {
 
 describe("forkJsonlTreeSessionFile", () => {
   it("forks full active branch and truncates strictly before stopBeforeEntryId", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "paseo-pi-fork-"));
-    tempDirs.push(dir);
+    const dir = await createTempDir("paseo-pi-fork-");
+
     const sourceFile = path.join(dir, "source.jsonl");
     const lines = [
       {

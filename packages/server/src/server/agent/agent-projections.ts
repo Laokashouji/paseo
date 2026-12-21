@@ -20,7 +20,6 @@ import type {
   AgentPermissionRequest,
   AgentPersistenceHandle,
   AgentProvider,
-  AgentSession,
   AgentSessionConfig,
   AgentRuntimeInfo,
   AgentUsage,
@@ -36,6 +35,13 @@ import {
   toAgentPersistenceHandle,
 } from "../persistence-hooks.js";
 export type { ManagedAgent };
+
+export function resolveAgentTitle(
+  stored: Pick<StoredAgentRecord, "title"> | null | undefined,
+  live: Pick<ManagedAgent, "config"> | null | undefined,
+): string | undefined {
+  return stored?.title ?? live?.config.title ?? undefined;
+}
 
 interface ProjectionOptions {
   title?: string | null;
@@ -162,14 +168,6 @@ export function toStoredAgentRecord(
     ...(agent.autoTitle ? { autoTitle: agent.autoTitle } : {}),
     ...(agent.idleRecap ? { idleRecap: agent.idleRecap } : {}),
   } satisfies StoredAgentRecord;
-}
-
-/**
- * The agent's session can take a prompt into a running turn. A session declares it by offering
- * steerActiveTurn. A provider can still refuse one steer; the prompt then replaces the turn.
- */
-export function sessionCanSteer(session: AgentSession | null | undefined): boolean {
-  return Boolean(session?.steerActiveTurn);
 }
 
 /** Account discovery depends on the harness session and its model, so the key follows both. */
@@ -363,7 +361,6 @@ export const STORED_AGENT_BASE_CAPABILITIES: AgentCapabilityFlags = {
   supportsRewindConversation: false,
   supportsRewindFiles: false,
   supportsRewindBoth: false,
-  supportsActiveTurnSteering: false,
 };
 
 /**
@@ -690,10 +687,7 @@ function projectPersistenceHandleForWire(
 }
 
 function projectCapabilities(agent: ManagedAgent): AgentCapabilityFlags {
-  return {
-    ...(agent.session?.capabilities ?? agent.capabilities),
-    supportsActiveTurnSteering: sessionCanSteer(agent.session),
-  };
+  return { ...(agent.session?.capabilities ?? agent.capabilities) };
 }
 
 function cloneAvailableModes(modes: AgentMode[]): AgentMode[] {

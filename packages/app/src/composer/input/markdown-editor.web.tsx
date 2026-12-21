@@ -16,7 +16,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import { EditorView, drawSelection, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
 import type { EditingTextInputHandle, EditingTextInputProps } from "@/components/ui/text-input";
-import { resolveMarkdownLinkColor } from "@/components/markdown/link-color";
+import { composerMarkdownTheme } from "./markdown-theme";
 import type { Theme } from "@/styles/theme";
 import {
   composerMarkdownDecorations,
@@ -626,25 +626,7 @@ const ComposerMarkdownEditorBase = forwardRef<EditingTextInputHandle, InternalPr
 );
 
 const composerMarkdownAppearance = (theme: Theme) => ({
-  editorTheme: {
-    colorScheme: theme.colorScheme,
-    foreground: theme.colors.foreground,
-    foregroundMuted: theme.colors.foregroundMuted,
-    foregroundExtraMuted: theme.colors.foregroundExtraMuted,
-    accent: theme.colors.accent,
-    accentBright: theme.colors.accentBright,
-    linkColor: resolveMarkdownLinkColor(theme),
-    accentForeground: theme.colors.accentForeground,
-    border: theme.colors.border,
-    codeBackground: theme.colors.surface2,
-    selection: theme.colors.terminal.selectionBackground,
-    cursor: theme.colors.terminal.cursor,
-    uiFont: theme.fontFamily.ui,
-    monoFont: theme.fontFamily.mono,
-    contentFontSize: theme.fontSize.content,
-    codeFontSize: theme.fontSize.code,
-    syntax: theme.colors.syntax,
-  },
+  editorTheme: composerMarkdownTheme(theme),
 });
 
 export const ComposerMarkdownInput = withUnistyles(

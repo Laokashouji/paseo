@@ -18,6 +18,7 @@ import {
   resolveForkReleaseDir,
   resolveManagedForkCurrentWorkerEntry,
 } from "./fork-runtime-worker-entry.js";
+import { sourceLoaderExecArgv } from "../src/server/source-loader.js";
 import { runSupervisor } from "./supervisor.js";
 import { resolveSupervisorLogFile } from "./supervisor-log-config.js";
 
@@ -81,7 +82,7 @@ function resolveDevWorkerEntry(): string {
 }
 
 function resolveWorkerExecArgv(workerEntry: string, devMode: boolean): string[] {
-  const execArgv = workerEntry.endsWith(".ts") ? ["--import", "tsx"] : [];
+  const execArgv = sourceLoaderExecArgv(workerEntry);
   if (!devMode) {
     return execArgv;
   }
@@ -136,7 +137,7 @@ async function main(): Promise<void> {
     });
   } catch (error) {
     if (error instanceof PidLockError) {
-      failStartup(error.message, error.message);
+      return await failStartup(error.message, error.message);
     }
     throw error;
   }
@@ -212,10 +213,10 @@ async function main(): Promise<void> {
 
 // The supervisor opens its log only after config and the PID lock succeed. A background
 // launch discards stderr, so earlier failures also go to the log the launcher points at.
-function failStartup(detail: string, summary: string): never {
+async function failStartup(detail: string, summary: string): Promise<never> {
   process.stderr.write(`${detail}\n`);
   try {
-    const logPath = daemonLogPath(resolvePaseoHome(process.env));
+    const logPath = await daemonLogPath(resolvePaseoHome(process.env));
     mkdirSync(path.dirname(logPath), { recursive: true });
     appendFileSync(
       logPath,
@@ -234,7 +235,7 @@ function failStartup(detail: string, summary: string): never {
   process.exit(1);
 }
 
-void main().catch((error) => {
-  if (error instanceof Error) failStartup(error.stack ?? error.message, error.message);
-  failStartup(String(error), String(error));
+void main().catch(async (error) => {
+  if (error instanceof Error) await failStartup(error.stack ?? error.message, error.message);
+  await failStartup(String(error), String(error));
 });

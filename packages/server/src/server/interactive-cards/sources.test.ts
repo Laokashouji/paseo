@@ -1,31 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { onTestFinished, describe, expect, it } from "vitest";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { resolveCardSource } from "./sources.js";
 
 const execFileAsync = promisify(execFile);
 
 describe("resolveCardSource", () => {
-  const tempDirs: string[] = [];
-
-  async function makeTempDir(prefix: string): Promise<string> {
-    const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-    tempDirs.push(dir);
-    return dir;
-  }
-
-  afterEach(async () => {
-    while (tempDirs.length > 0) {
-      const dir = tempDirs.pop()!;
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it("reads confined code snippets with line slicing and language inference", async () => {
-    const workspace = await makeTempDir("paseo-card-src-ws-");
+    const workspace = await createTempDir("paseo-card-src-ws-");
     await mkdir(path.join(workspace, "src"), { recursive: true });
     await writeFile(
       path.join(workspace, "src", "auth.ts"),
@@ -51,9 +38,12 @@ describe("resolveCardSource", () => {
   });
 
   it("blocks path traversal, disallowed absolute paths, and escaping symlinks", async () => {
-    const workspace = await makeTempDir("paseo-card-src-ws-");
-    const outsideDir = await mkdtemp(path.join(os.homedir(), ".paseo-card-escape-test-"));
-    tempDirs.push(outsideDir);
+    const workspace = await createTempDir("paseo-card-src-ws-");
+    // os.tmpdir() 本身是允许目录，此用例需要在它以外创建独占目录。
+    const outsideDir = path.join(os.homedir(), `.paseo-card-escape-test-${randomUUID()}`);
+    await mkdir(outsideDir);
+    onTestFinished(() => removeTempDir(outsideDir));
+
     const secretFile = path.join(outsideDir, "secret.txt");
     await writeFile(secretFile, "top secret");
     await symlink(secretFile, path.join(workspace, "escape-link.txt"));
@@ -84,7 +74,7 @@ describe("resolveCardSource", () => {
   });
 
   it("parses CSV, JSON, and JSONL files into tables and charts with row limits", async () => {
-    const workspace = await makeTempDir("paseo-card-src-data-");
+    const workspace = await createTempDir("paseo-card-src-data-");
     await writeFile(
       path.join(workspace, "metrics.csv"),
       'Service,Latency,Note\n"API, v1",42,"Fast"\nWorker,120,"Queued"\nCron,18,"Idle"\n',
@@ -152,7 +142,7 @@ describe("resolveCardSource", () => {
   });
 
   it("loads local images as data URIs and rejects unsupported formats", async () => {
-    const tmpDir = await makeTempDir("paseo-card-src-img-");
+    const tmpDir = await createTempDir("paseo-card-src-img-");
     const pngPath = path.join(tmpDir, "shot.png");
     const txtPath = path.join(tmpDir, "notes.txt");
     await writeFile(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -180,7 +170,7 @@ describe("resolveCardSource", () => {
   });
 
   it("resolves live git diffs safely and rejects unsafe refs", async () => {
-    const repo = await makeTempDir("paseo-card-src-git-");
+    const repo = await createTempDir("paseo-card-src-git-");
     await execFileAsync("git", ["init"], { cwd: repo });
     await execFileAsync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
     await execFileAsync("git", ["config", "user.name", "Tester"], { cwd: repo });

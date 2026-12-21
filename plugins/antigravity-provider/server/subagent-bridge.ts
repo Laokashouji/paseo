@@ -1,3 +1,4 @@
+import { isSafeSessionId } from "./subagent-transcript.js";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -13,7 +14,7 @@ import {
 
 const DEBOUNCE_MS = 120;
 
-interface SubagentRecord {
+export interface SubagentRecord {
   conversationId: string;
   role: string;
   typeName: string;
@@ -30,6 +31,7 @@ interface PendingSwarmWait {
 }
 
 interface TrackedChild {
+  record: SubagentRecord;
   boundaryId: string;
   conversationId: string;
   turnSeq: number;
@@ -59,7 +61,7 @@ export class AntigravitySubagentBridge {
       conversationId: string;
       appDataDir: string;
       cwd: string;
-      emit: (event: ProviderEvent) => void;
+      emit: (event: ProviderEvent, record: SubagentRecord) => void;
     },
   ) {}
 
@@ -127,6 +129,7 @@ export class AntigravitySubagentBridge {
     for (const fileName of files) {
       if (this.closed) return;
       const record = await this.readSubagentFile(path.join(this.subagentsDir, fileName));
+      if (this.closed) return;
       if (!record) continue;
 
       let tracked = this.children.get(record.conversationId);
@@ -147,6 +150,7 @@ export class AntigravitySubagentBridge {
       this.toolCallIdsByRole.get("__latest__");
 
     const tracked: TrackedChild = {
+      record,
       boundaryId,
       conversationId: record.conversationId,
       turnSeq: 1,
@@ -159,27 +163,36 @@ export class AntigravitySubagentBridge {
     };
     this.children.set(record.conversationId, tracked);
 
-    this.input.emit({
-      type: "session.opened",
-      sessionId: boundaryId,
-      parentSessionId: this.input.parentBoundarySessionId,
-      ...(toolCallId ? { toolCallId } : {}),
-      capabilities: [],
-      restoration: "parent",
-      title: record.role || record.typeName || "Subagent",
-      description: record.typeName ? `Antigravity ${record.typeName} subagent` : undefined,
-      cwd: record.cwd || this.input.cwd,
-    });
-    this.input.emit({
-      type: "session.ready",
-      sessionId: boundaryId,
-    });
-    this.input.emit({
-      type: "session.turn",
-      sessionId: boundaryId,
-      turnId,
-      state: "started",
-    });
+    this.input.emit(
+      {
+        type: "session.opened",
+        sessionId: boundaryId,
+        parentSessionId: this.input.parentBoundarySessionId,
+        ...(toolCallId ? { toolCallId } : {}),
+        capabilities: [],
+        restoration: "parent",
+        title: record.role || record.typeName || "Subagent",
+        description: record.typeName ? `Antigravity ${record.typeName} subagent` : undefined,
+        cwd: record.cwd || this.input.cwd,
+      },
+      tracked.record,
+    );
+    this.input.emit(
+      {
+        type: "session.ready",
+        sessionId: boundaryId,
+      },
+      tracked.record,
+    );
+    this.input.emit(
+      {
+        type: "session.turn",
+        sessionId: boundaryId,
+        turnId,
+        state: "started",
+      },
+      tracked.record,
+    );
 
     const childBrain = resolveBrainDir(this.input.appDataDir, tracked.conversationId);
     const logsDir = path.join(childBrain, ".system_generated", "logs");
@@ -198,22 +211,28 @@ export class AntigravitySubagentBridge {
     tracked.turnSeq += 1;
     tracked.turnId = `agy-subagent-turn:${tracked.conversationId}:${tracked.turnSeq}`;
     tracked.turnActive = true;
-    this.input.emit({
-      type: "session.turn",
-      sessionId: tracked.boundaryId,
-      turnId: tracked.turnId,
-      state: "started",
-    });
+    this.input.emit(
+      {
+        type: "session.turn",
+        sessionId: tracked.boundaryId,
+        turnId: tracked.turnId,
+        state: "started",
+      },
+      tracked.record,
+    );
   }
 
   private emitTurnCompleted(tracked: TrackedChild): void {
     tracked.turnActive = false;
-    this.input.emit({
-      type: "session.turn",
-      sessionId: tracked.boundaryId,
-      turnId: tracked.turnId,
-      state: "completed",
-    });
+    this.input.emit(
+      {
+        type: "session.turn",
+        sessionId: tracked.boundaryId,
+        turnId: tracked.turnId,
+        state: "completed",
+      },
+      tracked.record,
+    );
   }
 
   private async syncChildTranscript(tracked: TrackedChild): Promise<void> {
@@ -254,12 +273,15 @@ export class AntigravitySubagentBridge {
       if (step) {
         const item = toChildTimelineItem(tracked.conversationId, step);
         if (item) {
-          this.input.emit({
-            type: "timeline.item",
-            sessionId: tracked.boundaryId,
-            item,
-            ...(step.createdAt ? { timestamp: step.createdAt } : {}),
-          });
+          this.input.emit(
+            {
+              type: "timeline.item",
+              sessionId: tracked.boundaryId,
+              item,
+              ...(step.createdAt ? { timestamp: step.createdAt } : {}),
+            },
+            tracked.record,
+          );
         }
       }
 
@@ -372,12 +394,15 @@ export class AntigravitySubagentBridge {
     } else if (upper.includes("KILLED") || upper.includes("STOPPED")) {
       turnState = "canceled";
     }
-    this.input.emit({
-      type: "session.turn",
-      sessionId: tracked.boundaryId,
-      turnId: tracked.turnId,
-      state: turnState,
-    });
+    this.input.emit(
+      {
+        type: "session.turn",
+        sessionId: tracked.boundaryId,
+        turnId: tracked.turnId,
+        state: turnState,
+      },
+      tracked.record,
+    );
   }
 
   private async readSubagentFile(filePath: string): Promise<SubagentRecord | null> {
@@ -388,7 +413,7 @@ export class AntigravitySubagentBridge {
         typeof parsed.conversationId === "string" && parsed.conversationId.trim()
           ? parsed.conversationId.trim()
           : "";
-      if (!conversationId) return null;
+      if (!isSafeSessionId(conversationId)) return null;
       const descriptor =
         parsed.subagentDescriptor &&
         typeof parsed.subagentDescriptor === "object" &&

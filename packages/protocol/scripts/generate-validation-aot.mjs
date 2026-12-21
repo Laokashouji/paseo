@@ -1,7 +1,7 @@
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { compileValidationAot, loadZodAotCompiler } from "./compile-validation-aot.mjs";
 import { generateMessageDefaultsModule } from "./extract-message-defaults.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -21,81 +21,7 @@ const MAX_EXPORTS_PER_CHUNK = 20;
 const MAX_CHUNK_SOURCE_BYTES = 550 * 1024;
 const CHUNK_SOURCE_FILE_PATTERN = /^ws-outbound\.chunk-\d+\.aot\.ts$/;
 
-const require = createRequire(import.meta.url);
-const zodAotEntry = require.resolve("zod-aot");
-const zodAotRoot = resolve(dirname(zodAotEntry), "..");
-const emitterPath = resolve(zodAotRoot, "dist/cli/emitter.js");
-const discriminatedUnionPath = resolve(
-  zodAotRoot,
-  "dist/core/codegen/schemas/discriminated-union.js",
-);
-
-async function ensureZodAotRuntimeImportExtensionPatch() {
-  const emitter = await readFile(emitterPath, "utf8");
-  if (emitter.includes('sourceRelPath.endsWith(".js")')) {
-    return;
-  }
-
-  const before = 'let importPath = sourceRelPath.replace(/\\.[cm]?[jt]sx?$/, "");';
-  const after =
-    'let importPath = sourceRelPath.endsWith(".js")\n        ? sourceRelPath\n        : sourceRelPath.replace(/\\.[cm]?[jt]sx?$/, "");';
-  if (!emitter.includes(before)) {
-    throw new Error("zod-aot emitter shape changed; update the runtime import extension patch");
-  }
-  await writeFile(emitterPath, emitter.replace(before, after));
-}
-
-async function ensureZodAotDiscriminatedUnionOutputPatch() {
-  let discriminatedUnionEmitter = await readFile(discriminatedUnionPath, "utf8");
-  if (
-    discriminatedUnionEmitter.includes(
-      "const needsOutputPropagation = ir.options.some(hasMutation);",
-    )
-  ) {
-    return;
-  }
-
-  const importBefore = 'import { escapeString } from "../context.js";';
-  const importAfter = 'import { escapeString, hasMutation } from "../context.js";';
-  const outputFlagBefore = "const discKey = escapeString(ir.discriminator);\n    let code = emit `";
-  const outputFlagAfter =
-    "const discKey = escapeString(ir.discriminator);\n    const needsOutputPropagation = ir.options.some(hasMutation);\n    let code = emit `";
-  const propagationBefore =
-    "        ${g.visit(option, { input: objVar, output: objVar })}\n        break;`;";
-  const propagationAfter =
-    '        ${g.visit(option, { input: objVar, output: objVar })}\n        ${needsOutputPropagation ? `${g.output}=${objVar};` : ""}\n        break;`;';
-
-  if (
-    !discriminatedUnionEmitter.includes(importBefore) ||
-    !discriminatedUnionEmitter.includes(outputFlagBefore) ||
-    !discriminatedUnionEmitter.includes(propagationBefore)
-  ) {
-    throw new Error("zod-aot discriminated-union emitter shape changed; update the output patch");
-  }
-
-  discriminatedUnionEmitter = discriminatedUnionEmitter
-    .replace(importBefore, importAfter)
-    .replace(outputFlagBefore, outputFlagAfter)
-    .replace(propagationBefore, propagationAfter);
-  await writeFile(discriminatedUnionPath, discriminatedUnionEmitter);
-}
-
-await Promise.all([
-  ensureZodAotRuntimeImportExtensionPatch(),
-  ensureZodAotDiscriminatedUnionOutputPatch(),
-]);
-
-const [
-  { loadSourceFile },
-  { discoverSchemas },
-  { compileSchemas },
-  { generateCompiledFileContent },
-] = await Promise.all([
-  import(pathToFileURL(resolve(zodAotRoot, "dist/loader.js")).href),
-  import(pathToFileURL(resolve(zodAotRoot, "dist/discovery.js")).href),
-  import(pathToFileURL(resolve(zodAotRoot, "dist/core/pipeline.js")).href),
-  import(pathToFileURL(resolve(zodAotRoot, "dist/cli/emitter.js")).href),
-]);
+const { loadSourceFile, discoverSchemas } = await loadZodAotCompiler();
 
 // One compiled validator per session message plus a tag-only envelope. zod-aot emits one function
 // per compiled schema, so this keeps every generated function small enough for V8 to optimize cheaply.
@@ -155,43 +81,10 @@ if (schemas.length !== sessionTags.length + 1) {
   );
 }
 
-const compiled = compileSchemas(schemas, { mode: "inline" });
 const runtimeImportPath = relative(outputDir, runtimeSchemaMetadata)
   .replace(/\.[cm]?[jt]sx?$/, ".js")
   .split(sep)
   .join("/");
-
-function estimateCompiledSchemaBytes(item) {
-  return (
-    Buffer.byteLength(item.codegenResult.code, "utf8") +
-    Buffer.byteLength(item.codegenResult.functionDef, "utf8")
-  );
-}
-
-function partitionCompiledSchemas(items) {
-  const chunks = [];
-  let current = [];
-  let currentBytes = 0;
-
-  for (const item of items) {
-    const itemBytes = estimateCompiledSchemaBytes(item);
-    if (
-      current.length > 0 &&
-      (current.length >= MAX_EXPORTS_PER_CHUNK || currentBytes + itemBytes > MAX_CHUNK_SOURCE_BYTES)
-    ) {
-      chunks.push(current);
-      current = [];
-      currentBytes = 0;
-    }
-    current.push(item);
-    currentBytes += itemBytes;
-  }
-
-  if (current.length > 0) {
-    chunks.push(current);
-  }
-  return chunks;
-}
 
 async function cleanStaleChunkFiles(dir, pattern) {
   let entries;
@@ -213,27 +106,28 @@ async function cleanStaleChunkFiles(dir, pattern) {
 await mkdir(outputDir, { recursive: true });
 await cleanStaleChunkFiles(outputDir, CHUNK_SOURCE_FILE_PATTERN);
 
-const chunks = partitionCompiledSchemas(compiled);
 const chunkImports = [];
 
-await Promise.all(
-  chunks.map(async (chunk, index) => {
-    const chunkStem = `ws-outbound.chunk-${String(index).padStart(2, "0")}.aot`;
-    const chunkPath = resolve(outputDir, `${chunkStem}.ts`);
-    const chunkContent = generateCompiledFileContent(chunk, runtimeImportPath, {
-      zodCompat: false,
-    }).replace(
-      "// AUTO-GENERATED by zod-aot — DO NOT EDIT",
-      "// @ts-nocheck\n// AUTO-GENERATED by zod-aot — DO NOT EDIT",
-    );
-    await writeFile(chunkPath, chunkContent);
-    const exportedNames = chunk.map((item) => item.exportName).join(", ");
-    chunkImports[index] = `import { ${exportedNames} } from "./${chunkStem}.js";`;
-  }),
-);
+async function writeChunk(group) {
+  const content = await compileValidationAot(group, runtimeImportPath);
+  if (group.length > 1 && Buffer.byteLength(content) > MAX_CHUNK_SOURCE_BYTES) {
+    const middle = Math.ceil(group.length / 2);
+    await writeChunk(group.slice(0, middle));
+    await writeChunk(group.slice(middle));
+    return;
+  }
+
+  const chunkStem = `ws-outbound.chunk-${String(chunkImports.length).padStart(2, "0")}.aot`;
+  await writeFile(resolve(outputDir, `${chunkStem}.ts`), content);
+  const names = group.map((schema) => schema.exportName).join(", ");
+  chunkImports.push(`import { ${names} } from "./${chunkStem}.js";`);
+}
+
+for (let i = 0; i < schemas.length; i += MAX_EXPORTS_PER_CHUNK) {
+  await writeChunk(schemas.slice(i, i + MAX_EXPORTS_PER_CHUNK));
+}
 
 const entryContent = [
-  "// @ts-nocheck",
   "// AUTO-GENERATED by generate-validation-aot.mjs — DO NOT EDIT",
   ...chunkImports,
   "",
@@ -256,5 +150,5 @@ const generatedDefaults = generateMessageDefaultsModule({
 await writeFile(defaultsOutput, generatedDefaults.content);
 
 console.info(
-  `generated ${relative(packageRoot, output)} (${chunks.length} chunks): envelope + ${sessionTags.length} session message validators; ${relative(packageRoot, defaultsOutput)}: ${generatedDefaults.outboundCount} outbound + ${generatedDefaults.inboundCount} inbound default tables`,
+  `generated ${relative(packageRoot, output)} (${chunkImports.length} chunks): envelope + ${sessionTags.length} session message validators; ${relative(packageRoot, defaultsOutput)}: ${generatedDefaults.outboundCount} outbound + ${generatedDefaults.inboundCount} inbound default tables`,
 );

@@ -1,7 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import type { AgentTimelineItem } from "./agent/agent-sdk-types.js";
@@ -69,22 +67,14 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("createAgentAutoTitle", () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   function createHarness(options: {
     record?: StoredAgentRecord;
     timelineItems: AgentTimelineItem[];
     config?: Partial<AutoAgentTitleConfig>;
     instructions?: string;
   }) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "paseo-auto-title-test-"));
-    dirs.push(dir);
+    const dir = createTempDirSync("paseo-auto-title-test-");
+
     const logger = createTestLogger();
     const storage = new AgentStorage(dir, logger);
     const record = options.record ?? createRecord();

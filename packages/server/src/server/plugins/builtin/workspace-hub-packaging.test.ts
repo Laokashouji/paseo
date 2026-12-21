@@ -1,7 +1,7 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { cp, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { expect, test } from "vitest";
+import { createTempDir } from "../../../test-utils/temp-dir.js";
 import type { AgentPromptInput } from "../../agent/agent-sdk-types.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
@@ -9,19 +9,13 @@ import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
 import { compilePlugin } from "../compiler.js";
 import { BuiltinPluginLoader, resolveBuiltinPluginsRoot } from "./index.js";
 
-const tempRoots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(tempRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
-
 async function copyIsolatedWorkspaceHubPlugin(): Promise<{
   builtinRoot: string;
   pluginDir: string;
 }> {
   const sourceDir = path.join(resolveBuiltinPluginsRoot(), "workspace-hub");
-  const isolatedRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-packaged-workspace-hub-"));
-  tempRoots.push(isolatedRoot);
+  const isolatedRoot = await createTempDir("paseo-packaged-workspace-hub-");
+
   const builtinRoot = path.join(isolatedRoot, "builtin-plugins");
   const pluginDir = path.join(builtinRoot, "workspace-hub");
 
@@ -55,9 +49,8 @@ test("workspace-hub compiles outside the monorepo without ancestor node_modules 
 
 test("workspace-hub injects incremental hidden reminders on revision changes and keeps human timeline clean", async () => {
   const { builtinRoot } = await copyIsolatedWorkspaceHubPlugin();
-  const stateDir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-e2e-state-"));
-  const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-e2e-cwd-"));
-  tempRoots.push(stateDir, workDir);
+  const stateDir = await createTempDir("paseo-hub-e2e-state-");
+  const workDir = await createTempDir("paseo-hub-e2e-cwd-");
 
   const prevHubDir = process.env.PASEO_WORKSPACE_HUB_DIR;
   process.env.PASEO_WORKSPACE_HUB_DIR = stateDir;
@@ -179,9 +172,8 @@ test("workspace-hub injects incremental hidden reminders on revision changes and
 
 test("built-in workspace-hub hot reloads via reloadPlugin without restarting the daemon", async () => {
   const { builtinRoot, pluginDir } = await copyIsolatedWorkspaceHubPlugin();
-  const stateDir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-reload-state-"));
-  const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-reload-cwd-"));
-  tempRoots.push(stateDir, workDir);
+  const stateDir = await createTempDir("paseo-hub-reload-state-");
+  const workDir = await createTempDir("paseo-hub-reload-cwd-");
 
   const prevHubDir = process.env.PASEO_WORKSPACE_HUB_DIR;
   process.env.PASEO_WORKSPACE_HUB_DIR = stateDir;
@@ -240,8 +232,7 @@ test("built-in workspace-hub hot reloads via reloadPlugin without restarting the
 
 test("session agent creation with subscribeParent wakes the parent agent on child completion", async () => {
   const { builtinRoot } = await copyIsolatedWorkspaceHubPlugin();
-  const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-subparent-cwd-"));
-  tempRoots.push(workDir);
+  const workDir = await createTempDir("paseo-hub-subparent-cwd-");
 
   const parentPrompts: string[] = [];
   const childFinishGate = Promise.withResolvers<void>();

@@ -2,6 +2,7 @@ import React from "react";
 import { cleanup, render } from "@testing-library/react";
 import { Dimensions } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { commitComposition, composeText, pressEnterWhileComposing } from "@/test/browser-ime";
 import { page, userEvent } from "vitest/browser";
 import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
@@ -54,10 +55,17 @@ function renderComposer(options: {
   hardwareKeyboard?: HardwareKeyboardPresenceSource;
   onSubmit: (payload: MessagePayload) => void;
 }) {
+  // The draft the composer last reported to its owner.
+  let draft = "";
   const Harness = () => {
     const [value, setValue] = React.useState("");
+    const handleChangeText = React.useCallback((text: string) => {
+      draft = text;
+      setValue(text);
+    }, []);
     const handleSubmit = React.useCallback((payload: MessagePayload) => {
       options.onSubmit(payload);
+      draft = "";
       setValue("");
     }, []);
     return (
@@ -68,7 +76,7 @@ function renderComposer(options: {
               <ComposerKeyboardScopeProvider isPaneFocused isActiveComposer isCommandCenterTarget>
                 <MessageInput
                   value={value}
-                  onChangeText={setValue}
+                  onChangeText={handleChangeText}
                   onSubmit={handleSubmit}
                   attachments={EMPTY_ATTACHMENTS}
                   cwd="/workspace"
@@ -94,7 +102,8 @@ function renderComposer(options: {
     <Harness />
   );
 
-  return render(tree);
+  render(tree);
+  return { draft: () => draft };
 }
 
 describe("MessageInput Enter-to-send across compact and desktop/touch capabilities", () => {
@@ -108,18 +117,51 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await page.viewport(1280, 800);
   });
 
+  it("steps across the closing Markdown delimiter and edits inside the formatted text", async () => {
+    const composer = renderComposer({ onSubmit: () => {} });
+    await page.getByRole("textbox", { name: "Message agent..." }).click();
+    await commitComposition("See **bold**");
+    await userEvent.keyboard("{ArrowLeft}");
+    await commitComposition("!");
+    await expect.poll(composer.draft).toBe("See **bold!**");
+  });
+  it("toggles a Markdown task in chat and replaces the selected text with IME before sending", async () => {
+    const submitted: MessagePayload[] = [];
+    const composer = renderComposer({ onSubmit: (payload) => submitted.push(payload) });
+    const textbox = page.getByRole("textbox", { name: "Message agent..." });
+    await textbox.click();
+    await commitComposition("- [ ] alpha");
+    await expect.poll(composer.draft).toBe("- [ ] alpha");
+    await page.getByRole("checkbox", { name: "Incomplete task" }).click();
+    await expect.poll(composer.draft).toBe("- [x] alpha");
+    await expect
+      .element(page.getByRole("checkbox", { name: "Completed task" }))
+      .toHaveAttribute("aria-checked", "true");
+    await userEvent.keyboard(
+      "{End}{Shift>}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{/Shift}",
+    );
+    await composeText("bei");
+    await pressEnterWhileComposing();
+    expect(submitted).toEqual([]);
+    expect(composer.draft()).toBe("- [x] alpha");
+    await commitComposition("北京");
+    await expect.poll(composer.draft).toBe("- [x] 北京");
+    await userEvent.keyboard("{Enter}");
+    expect(submitted.map((message) => message.text)).toEqual(["- [x] 北京"]);
+  });
+
   it("submits on Enter and inserts newline on Shift+Enter in a narrow desktop web viewport (520px)", async () => {
     await page.viewport(520, 800);
     await expect.poll(() => Dimensions.get("window").width).toBe(520);
 
     const submitted: MessagePayload[] = [];
-    renderComposer({ onSubmit: (payload) => submitted.push(payload) });
+    const composer = renderComposer({ onSubmit: (payload) => submitted.push(payload) });
 
     const textbox = page.getByRole("textbox", { name: "Message agent..." });
     await textbox.click();
     await userEvent.type(textbox, "hello compact web");
     await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
-    await expect.element(textbox).toHaveValue("hello compact web\n");
+    await expect.poll(composer.draft).toBe("hello compact web\n");
     expect(submitted).toEqual([]);
 
     await userEvent.type(textbox, "second line");
@@ -133,13 +175,16 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await expect.poll(() => Dimensions.get("window").width).toBe(520);
 
     const submitted: MessagePayload[] = [];
-    renderComposer({ sendShortcut: "mod-enter", onSubmit: (payload) => submitted.push(payload) });
+    const composer = renderComposer({
+      sendShortcut: "mod-enter",
+      onSubmit: (payload) => submitted.push(payload),
+    });
 
     const textbox = page.getByRole("textbox", { name: "Message agent..." });
     await textbox.click();
     await userEvent.type(textbox, "line 1");
     await userEvent.keyboard("{Enter}");
-    await expect.element(textbox).toHaveValue("line 1\n");
+    await expect.poll(composer.draft).toBe("line 1\n");
     expect(submitted).toEqual([]);
 
     await userEvent.type(textbox, "line 2");
@@ -153,7 +198,7 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await expect.poll(() => Dimensions.get("window").width).toBe(390);
 
     const submitted: MessagePayload[] = [];
-    renderComposer({
+    const composer = renderComposer({
       pointer: COARSE_POINTER_SOURCE,
       hardwareKeyboard: NO_HARDWARE_KEYBOARD,
       onSubmit: (payload) => submitted.push(payload),
@@ -163,7 +208,11 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await textbox.click();
     await userEvent.type(textbox, "touch draft");
     await userEvent.keyboard("{Enter}");
-    await expect.element(textbox).toHaveValue("touch draft\n");
+    await expect.poll(composer.draft).toBe("touch draft\n");
+    expect(submitted).toEqual([]);
+
+    await userEvent.type(textbox, "second line");
+    await expect.poll(composer.draft).toBe("touch draft\nsecond line");
     expect(submitted).toEqual([]);
   });
 

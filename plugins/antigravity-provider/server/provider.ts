@@ -1,24 +1,22 @@
-import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { execCommand } from "@getpaseo/plugin/server";
-import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
+import {
+  runAcpProvider,
+  type AcpModeMetadata,
+  type AcpTransformer,
+} from "@getpaseo/plugin/server/acp";
 import type {
   ProviderConnection,
   ProviderEvent,
   ProviderInstallationLaunch,
   ProviderLaunch,
-  ProviderMode,
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import {
-  AntigravitySessionRegistry,
-  extractConversationIdFromPersistence,
-  resolveAntigravityAppDataDir,
-} from "./session-registry.js";
-import { AntigravitySubagentBridge } from "./subagent-bridge.js";
+import { AntigravitySessionRegistry } from "./session-registry.js";
 import { askAntigravitySideQuestion } from "./side-question.js";
-import { extractArtifactMetaFromToolCall, mapToolCall } from "./tool-calls.js";
+import { extractArtifactMetaFromToolCall, mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
+import { createAntigravitySubagentObserver } from "./subagents.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -50,20 +48,18 @@ const builtInCommands = new Set([
   "swarm",
 ]);
 
-type NativeModeMetadata = Pick<ProviderMode, "permissionTier" | "icon" | "isUnattended">;
-
 // ACP modes carry no permission tier, and constrained agents cannot launch an unclassified mode.
 // As of agy 1.5.25, plan only adds planning instructions: it asks before edits and commands like
 // default does and runs them once approved, so it is "safe" rather than the read-only "planning".
 // auto is "dangerous" because it writes files outside the workspace without asking, while staying
 // attended (isUnattended: false) with neutral display color so warning color remains reserved for
 // unattended full-access.
-const nativeModeMetadata = new Map<string, NativeModeMetadata>([
-  ["default", { permissionTier: "safe", icon: "Shield" }],
-  ["plan", { permissionTier: "safe", icon: "ShieldEllipsis" }],
-  ["accept-edits", { permissionTier: "moderate", icon: "ShieldPlus" }],
-  ["auto", { permissionTier: "dangerous", isUnattended: false, icon: "ShieldAlert" }],
-]);
+const modeMetadata: Readonly<Record<string, AcpModeMetadata>> = {
+  default: { permissionTier: "safe", icon: "Shield" },
+  plan: { permissionTier: "safe", icon: "ShieldEllipsis" },
+  "accept-edits": { permissionTier: "moderate", icon: "ShieldPlus" },
+  auto: { permissionTier: "dangerous", isUnattended: false, icon: "ShieldAlert" },
+};
 
 const fullAccessMode = {
   id: "full-access",
@@ -74,26 +70,10 @@ const fullAccessMode = {
   permissionTier: "dangerous",
 } as const;
 
-const modeMetadataFingerprint = createHash("sha256")
-  .update(JSON.stringify([[...nativeModeMetadata.entries()], fullAccessMode]))
-  .digest("hex")
-  .slice(0, 12);
-
-function decorateModes(modes: readonly ProviderMode[]): ProviderMode[] {
-  return modes.map((mode) => {
-    const metadata = nativeModeMetadata.get(mode.id);
-    return metadata ? { ...mode, ...metadata } : mode;
-  });
-}
-
 function createAntigravityTransformer(registry?: AntigravitySessionRegistry): AcpTransformer {
   return {
-    discover(catalog) {
-      return { ...catalog, modes: decorateModes(catalog.modes) };
-    },
-    config(state) {
-      return { ...state, modes: decorateModes(state.modes) };
-    },
+    createSessionObserver: createAntigravitySubagentObserver,
+    toolCallTimeline: mapToolCallTimeline,
     command(command) {
       return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
     },
@@ -319,6 +299,7 @@ export function createAntigravityProvider(
         nativeMode: "default",
         default: true,
       },
+      modeMetadata,
     },
     transformers: [createAntigravityTransformer(registry)],
   });
@@ -330,14 +311,7 @@ export function createAntigravityProvider(
         inner,
         registry,
         launchEnv: request.launch?.env,
-        supportsSubsession: request.capabilities.includes("session.subsession"),
       });
-    },
-    // An on-demand catalog is reused across Paseo upgrades with its modes as first discovered, so
-    // fold the mode metadata table into the cache key to invalidate stale catalogs automatically.
-    async getCatalogCacheKey(catalogOptions) {
-      const key = await provider.getCatalogCacheKey?.(catalogOptions);
-      return key && `mode-metadata:${modeMetadataFingerprint}:${key}`;
     },
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
     // agy documents no update command and no release source, so there is nothing to check or run.
@@ -389,123 +363,47 @@ function wrapAntigravityConnection(input: {
   inner: ProviderConnection;
   registry?: AntigravitySessionRegistry;
   launchEnv?: Readonly<Record<string, string>>;
-  supportsSubsession: boolean;
 }): ProviderConnection {
-  const { inner, registry, launchEnv, supportsSubsession } = input;
-  const capabilities =
-    supportsSubsession && !inner.capabilities.includes("session.subsession")
-      ? [...inner.capabilities, "session.subsession"]
-      : inner.capabilities;
+  const { inner, registry, launchEnv } = input;
   const listeners = new Set<(event: ProviderEvent) => void>();
-  const subagentBridges = new Map<string, AntigravitySubagentBridge>();
-  const openMeta = new Map<string, { appDataDir: string; cwd: string }>();
-
-  const emitSynthetic = (event: ProviderEvent) => {
-    for (const listener of listeners) listener(event);
-  };
-
-  const stopBridge = (boundarySessionId: string) => {
-    const bridge = subagentBridges.get(boundarySessionId);
-    if (bridge) {
-      bridge.stop();
-      subagentBridges.delete(boundarySessionId);
-    }
-    openMeta.delete(boundarySessionId);
-  };
-
-  const maybeStartSubagentBridge = (
-    event: Extract<ProviderEvent, { type: "session.opened" }>,
-  ): AntigravitySubagentBridge | null => {
-    const convId = extractConversationIdFromPersistence(event.persistence);
-    if (!supportsSubsession || !convId || subagentBridges.has(event.sessionId)) return null;
-    const meta = openMeta.get(event.sessionId);
-    const bridge = new AntigravitySubagentBridge({
-      parentBoundarySessionId: event.sessionId,
-      conversationId: convId,
-      appDataDir: meta?.appDataDir ?? resolveAntigravityAppDataDir(launchEnv),
-      cwd: event.cwd || meta?.cwd || "",
-      emit: emitSynthetic,
-    });
-    subagentBridges.set(event.sessionId, bridge);
-    return bridge;
-  };
-
-  const observeInnerEvent = (event: ProviderEvent): AntigravitySubagentBridge | null => {
-    if (event.type === "session.opened" && !event.parentSessionId) {
-      registry?.noteSessionOpened({
-        boundarySessionId: event.sessionId,
-        persistence: event.persistence,
-        cwd: event.cwd,
-      });
-      return maybeStartSubagentBridge(event);
-    }
-    if (event.type === "session.persistence") {
-      registry?.noteSessionOpened({
-        boundarySessionId: event.sessionId,
-        persistence: event.persistence,
-      });
-      return null;
-    }
+  const unsubscribe = inner.onEvent((event) => {
     if (
-      event.type === "timeline.item" &&
-      event.item.type === "tool_call" &&
-      event.item.name === "invoke_subagent"
+      (event.type === "session.opened" && !event.parentSessionId) ||
+      event.type === "session.persistence"
     ) {
-      const role =
-        event.item.detail.type === "sub_agent" ? event.item.detail.description : undefined;
-      subagentBridges.get(event.sessionId)?.noteParentToolCall(event.item.callId, role);
-      return null;
-    }
-    if (event.type === "session.closed") {
-      stopBridge(event.sessionId);
+      registry?.noteSessionOpened({
+        boundarySessionId: event.sessionId,
+        persistence: event.persistence,
+        ...(event.type === "session.opened" ? { cwd: event.cwd } : {}),
+      });
+    } else if (event.type === "session.closed") {
       registry?.noteSessionClosed(event.sessionId);
     }
-    return null;
-  };
-
-  const unsubscribeInner = inner.onEvent((event) => {
-    const startedBridge = observeInnerEvent(event);
-    const outboundEvent =
-      event.type === "session.opened" &&
-      !event.parentSessionId &&
-      supportsSubsession &&
-      !event.capabilities.includes("session.subsession")
-        ? { ...event, capabilities: [...event.capabilities, "session.subsession"] as const }
-        : event;
-    for (const listener of listeners) listener(outboundEvent);
-    startedBridge?.start();
+    for (const listener of listeners) listener(event);
   });
 
-  const isSyntheticChildSession = (sessionId: string): boolean =>
-    sessionId.startsWith("agy-subagent:");
-
   return {
-    version: inner.version,
-    capabilities,
+    ...inner,
     async send(message) {
-      if ("sessionId" in message && isSyntheticChildSession(message.sessionId)) {
+      // 旧版合成子会话可能仍有已打开的标签页。
+      if ("sessionId" in message && message.sessionId.startsWith("agy-subagent:")) {
         if (message.type === "session.close") {
-          for (const bridge of subagentBridges.values()) {
-            bridge.closeChild(message.sessionId);
+          for (const listener of listeners) {
+            listener({ type: "session.closed", sessionId: message.sessionId });
+            listener({ type: "request.completed", requestId: message.requestId });
           }
-          emitSynthetic({ type: "session.closed", sessionId: message.sessionId });
         }
         return;
       }
       if (message.type === "session.open") {
-        const mergedEnv = { ...launchEnv, ...message.config.env };
-        const appDataDir = resolveAntigravityAppDataDir(mergedEnv);
-        openMeta.set(message.sessionId, { appDataDir, cwd: message.config.cwd });
+        const env = { ...launchEnv, ...message.config.env };
         registry?.noteSessionOpenRequest({
           boundarySessionId: message.sessionId,
-          agentId: mergedEnv.PASEO_AGENT_ID,
-          env: mergedEnv,
+          agentId: env.PASEO_AGENT_ID,
+          env,
           cwd: message.config.cwd,
           persistence: message.persistence,
         });
-      } else if (message.type === "session.close") {
-        stopBridge(message.sessionId);
-        registry?.noteSessionClosed(message.sessionId);
       }
       await inner.send(message);
     },
@@ -514,10 +412,7 @@ function wrapAntigravityConnection(input: {
       return () => listeners.delete(listener);
     },
     async close() {
-      unsubscribeInner();
-      for (const bridge of subagentBridges.values()) bridge.stop();
-      subagentBridges.clear();
-      openMeta.clear();
+      unsubscribe();
       listeners.clear();
       await inner.close();
     },

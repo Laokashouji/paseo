@@ -8,7 +8,7 @@ import { isOffsetInRanges, scanMarkdownMath, type MathRange } from "./math";
 
 /** Line break marker emitted inside GFM table cells so md4c keeps the row intact. */
 export const TABLE_CELL_LINE_BREAK = "\u2028";
-const TABLE_LINE_BREAK = ` ${TABLE_CELL_LINE_BREAK} `;
+export const CELL_LINE_BREAK = ` ${TABLE_CELL_LINE_BREAK} `;
 const GFM_TABLE_OPTIONS = {
   extensions: [gfmTable()],
   mdastExtensions: [gfmTableFromMarkdown()],
@@ -216,7 +216,7 @@ function markdownSummary(
     .children.map(({ position }) => title.slice(position!.start.offset!, position!.end.offset!))
     .join(" ");
   if (!cell) return `**${inline}**\n\n`;
-  const singleLine = inline.replace(/\s*(?:\r\n?|\n)\s*/g, TABLE_LINE_BREAK);
+  const singleLine = inline.replace(/\s*(?:\r\n?|\n)\s*/g, CELL_LINE_BREAK);
   const trailing = blockBoundary(
     source,
     raw,
@@ -224,7 +224,7 @@ function markdownSummary(
     true,
     false,
     cell.contentEnd,
-    TABLE_LINE_BREAK,
+    CELL_LINE_BREAK,
     true,
   );
   return `**${singleLine}**${trailing}`;
@@ -323,10 +323,10 @@ function layoutBoundary(
 ): string | null {
   const scopeStart = cell ? cell.contentStart : 0;
   const scopeEnd = cell ? cell.contentEnd : source.length;
-  const blockSeparator = cell ? TABLE_LINE_BREAK : "\n\n";
+  const blockSeparator = cell ? CELL_LINE_BREAK : "\n\n";
   if (name === "br") {
     if (closing) return "";
-    return cell ? TABLE_LINE_BREAK : "  \n";
+    return cell ? CELL_LINE_BREAK : "  \n";
   }
   if (name === "summary") {
     if (!closing) return "**";
@@ -338,7 +338,7 @@ function layoutBoundary(
       true,
       false,
       scopeEnd,
-      TABLE_LINE_BREAK,
+      CELL_LINE_BREAK,
       true,
     );
     return `**${trailing}`;

@@ -4,17 +4,15 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { createTempDirSync } from "../../../test-utils/temp-dir.js";
 import {
   DaemonSelfUpdateInProgressError,
   DaemonSelfUpdater,
@@ -142,8 +140,7 @@ async function startFixtureServer(
 
 describe("DaemonSelfUpdater (Fork GitHub Release)", () => {
   test("downloads, verifies SHA-256, atomically flips current symlink, and prunes old releases while keeping supervisor dir", async () => {
-    const tmpRoot = mkdtempSync(path.join(tmpdir(), "fork-self-update-"));
-    onTestFinished(() => rmSync(tmpRoot, { recursive: true, force: true }));
+    const tmpRoot = createTempDirSync("fork-self-update-");
 
     const runtimeBase = path.join(tmpRoot, "runtime");
     const supervisorReleaseDir = path.join(runtimeBase, "releases", "0.17.510");
@@ -244,8 +241,7 @@ describe("DaemonSelfUpdater (Fork GitHub Release)", () => {
   });
 
   test("rejects SHA-256 mismatch and leaves current symlink untouched", async () => {
-    const tmpRoot = mkdtempSync(path.join(tmpdir(), "fork-bad-sha-"));
-    onTestFinished(() => rmSync(tmpRoot, { recursive: true, force: true }));
+    const tmpRoot = createTempDirSync("fork-bad-sha-");
 
     const runtimeBase = path.join(tmpRoot, "runtime");
     const currentReleaseDir = path.join(runtimeBase, "releases", "0.17.517");
@@ -300,8 +296,7 @@ describe("DaemonSelfUpdater (Fork GitHub Release)", () => {
   });
 
   test("rejects archives whose extracted @getpaseo/server version mismatches manifest", async () => {
-    const tmpRoot = mkdtempSync(path.join(tmpdir(), "fork-bad-pkg-"));
-    onTestFinished(() => rmSync(tmpRoot, { recursive: true, force: true }));
+    const tmpRoot = createTempDirSync("fork-bad-pkg-");
 
     const runtimeBase = path.join(tmpRoot, "runtime");
     const currentReleaseDir = path.join(runtimeBase, "releases", "0.17.517");
@@ -357,8 +352,7 @@ describe("DaemonSelfUpdater (Fork GitHub Release)", () => {
   });
 
   test("refuses update when already running latest or newer Fork release", async () => {
-    const tmpRoot = mkdtempSync(path.join(tmpdir(), "fork-latest-"));
-    onTestFinished(() => rmSync(tmpRoot, { recursive: true, force: true }));
+    const tmpRoot = createTempDirSync("fork-latest-");
 
     const runtimeBase = path.join(tmpRoot, "runtime");
     const currentReleaseDir = path.join(runtimeBase, "releases", "0.17.518");
@@ -419,8 +413,7 @@ describe("DaemonSelfUpdater (Fork GitHub Release)", () => {
   });
 
   test("returns actionable error when running outside a managed Fork release runtime", async () => {
-    const sourceRoot = mkdtempSync(path.join(tmpdir(), "fork-source-checkout-"));
-    onTestFinished(() => rmSync(sourceRoot, { recursive: true, force: true }));
+    const sourceRoot = createTempDirSync("fork-source-checkout-");
 
     const updater = new DaemonSelfUpdater({
       forkRelease: new DefaultForkReleaseUpdater(),

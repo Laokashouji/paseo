@@ -1,3 +1,5 @@
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { composeMessageWithQuotes } from "@/chat-quotes/format";
 import type { DraftQuote } from "@/chat-quotes/types";
@@ -133,11 +135,7 @@ export async function submitAgentInput<TAttachment>(
         input.setAttachments(attachments);
         if (activeQuotes.length > 0) input.quotes?.restore(activeQuotes);
       }
-      input.setSendError(
-        error instanceof Error
-          ? error.message
-          : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
-      );
+      input.setSendError(describeSendError(error, input.failedToSendMessage));
       input.setIsProcessing(false);
       return "failed";
     }
@@ -146,4 +144,13 @@ export async function submitAgentInput<TAttachment>(
       release();
     }
   }
+}
+
+function describeSendError(error: unknown, fallback?: string): string {
+  if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
+    return i18n.t("composer.errors.sendConnectionLost");
+  }
+  return error instanceof Error
+    ? error.message
+    : (fallback ?? i18n.t("composer.errors.failedToSend"));
 }

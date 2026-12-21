@@ -1,8 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import pino from "pino";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import {
   computeInlineCardKey,
   INTERACTIVE_CARD_TOOL_NAMES,
@@ -20,23 +20,8 @@ import { handleInteractiveCardsSessionMessage } from "./session.js";
 const logger = pino({ level: "silent" });
 
 describe("InteractiveCardsService & MCP tools", () => {
-  const tempDirs: string[] = [];
-
-  async function createTempHome(): Promise<string> {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-cards-test-"));
-    tempDirs.push(dir);
-    return dir;
-  }
-
-  afterEach(async () => {
-    while (tempDirs.length > 0) {
-      const dir = tempDirs.pop()!;
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it("handles live card show, update, version conflict, ownership isolation, and persistence across restart", async () => {
-    const home = await createTempHome();
+    const home = await createTempDir("paseo-cards-test-");
     const delivered: Array<{ agentId: string; text: string; clientMessageId: string }> = [];
     const events: AgentCardsUpdateEventPayload[] = [];
     const service = new InteractiveCardsService({
@@ -193,7 +178,7 @@ describe("InteractiveCardsService & MCP tools", () => {
   });
 
   it("scans trusted assistant inline blocks, rejects unregistered blocks, and retries failed outbox deliveries", async () => {
-    const home = await createTempHome();
+    const home = await createTempDir("paseo-cards-test-");
     let failFirst = true;
     const delivered: string[] = [];
     const service = new InteractiveCardsService({
@@ -287,7 +272,7 @@ describe("InteractiveCardsService & MCP tools", () => {
   });
 
   it("blocks archived agents and filters MCP card tools away from background agents", async () => {
-    const home = await createTempHome();
+    const home = await createTempDir("paseo-cards-test-");
     const service = new InteractiveCardsService({
       paseoHome: home,
       logger,
@@ -349,7 +334,7 @@ describe("InteractiveCardsService & MCP tools", () => {
   });
 
   it("handles session RPC list/submit round-trips with wire-valid responses and cross-agent isolation", async () => {
-    const home = await createTempHome();
+    const home = await createTempDir("paseo-cards-test-");
     const delivered: Array<{ agentId: string; text: string; clientMessageId: string }> = [];
     const service = new InteractiveCardsService({
       paseoHome: home,
@@ -445,7 +430,7 @@ describe("InteractiveCardsService & MCP tools", () => {
   });
 
   it("accepts custom free-text answers on choice and multichoice fields by default and rejects them when allowCustom is false", async () => {
-    const home = await createTempHome();
+    const home = await createTempDir("paseo-cards-test-");
     const delivered: Array<{ agentId: string; text: string; clientMessageId: string }> = [];
     const service = new InteractiveCardsService({
       paseoHome: home,
@@ -552,8 +537,8 @@ describe("InteractiveCardsService & MCP tools", () => {
   });
 
   it("handles agent.cards.resolve_source.request via session RPC and rejects buttons-only view_show cards", async () => {
-    const home = await createTempHome();
-    const workspace = await createTempHome();
+    const home = await createTempDir("paseo-cards-test-");
+    const workspace = await createTempDir("paseo-cards-test-");
     await writeFile(path.join(workspace, "sample.ts"), "const a = 1;\nconst b = 2;\n");
 
     const service = new InteractiveCardsService({

@@ -1,3 +1,4 @@
+import { workspaceRef } from "@/workspace/ref";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
@@ -170,8 +171,7 @@ describe("WorkspaceDesktopTabsRow adaptive width and tooltip wrapping", () => {
                       availableWidth={host.clientWidth}
                       isFocused
                       tabs={tabs}
-                      normalizedServerId={SERVER_ID}
-                      normalizedWorkspaceId={WORKSPACE_ID}
+                      workspace={workspaceRef(SERVER_ID, WORKSPACE_ID)}
                       setHoveredCloseTabKey={noop}
                       onNavigateTab={noop}
                       onCloseTab={noop}

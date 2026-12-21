@@ -2,6 +2,15 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.22.501 - 2026-12-21
+
+- 同步上游 0.22.1。现在可以跳过项目选择直接开始任务，并在侧边栏的「无项目」中查找、置顶和归档工作区。
+
+### 修复
+
+- 修复恢复带有多层子 Agent 的 Antigravity 对话时，同一 Provider 下其他对话也会断开连接的问题。
+- 修复 iOS 和 Android 切回已缓存的对话时，聊天区短暂空白的问题。
+
 ## 0.21.515 - 2026-12-20
 
 ### 修复

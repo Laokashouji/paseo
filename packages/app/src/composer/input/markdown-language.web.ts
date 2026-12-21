@@ -1,5 +1,13 @@
 import { syntaxHighlighting, syntaxTree } from "@codemirror/language";
-import type { ChangeDesc, Extension, Range, SelectionRange, Text } from "@codemirror/state";
+import type {
+  ChangeDesc,
+  EditorState,
+  Extension,
+  Range,
+  SelectionRange,
+  Text,
+  TransactionSpec,
+} from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -9,11 +17,9 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
-import {
-  createCodeMirrorHighlightStyle,
-  getLanguageForFile,
-  type HighlightStyle,
-} from "@getpaseo/highlight";
+import type { HighlightStyle } from "@getpaseo/highlight/themes";
+import { createCodeMirrorHighlightStyle } from "@/file-panels/source/editor/highlight-style";
+import { getLanguageForFile } from "@/file-panels/source/editor/language";
 import { resolveWebLinkUnderlineColor } from "@/components/markdown/link-color";
 
 export interface ComposerMarkdownTheme {
@@ -168,7 +174,9 @@ class TaskCheckboxWidget extends WidgetType {
     );
   }
 
-  override toDOM(view: EditorView): HTMLElement {
+  override toDOM(
+    view: Pick<MarkdownCommandView, "state" | "dispatch"> & { focus(): void },
+  ): HTMLElement {
     const wrapper = document.createElement("span");
     wrapper.className = "cm-md-task-widget";
 
@@ -245,6 +253,21 @@ class HorizontalRuleWidget extends WidgetType {
   }
 }
 
+export function markdownWidgetElement(
+  decoration: Decoration,
+  host: MarkdownCommandView & { focus(): void },
+): HTMLElement | undefined {
+  const widget: unknown = decoration.spec.widget;
+  if (widget instanceof TaskCheckboxWidget) return widget.toDOM(host);
+  if (
+    widget instanceof HorizontalRuleWidget ||
+    widget instanceof OrderedListMarkerWidget ||
+    widget instanceof BulletWidget
+  )
+    return widget.toDOM();
+  return undefined;
+}
+
 const HORIZONTAL_RULE_WIDGET = new HorizontalRuleWidget();
 const HORIZONTAL_RULE_REPLACE = Decoration.replace({ widget: HORIZONTAL_RULE_WIDGET });
 
@@ -311,8 +334,19 @@ function parseListLeadingIndent(
   };
 }
 
+type MarkdownPreviewView = Pick<
+  EditorView,
+  "state" | "hasFocus" | "visibleRanges" | "composing" | "compositionStarted"
+>;
+
+export interface MarkdownCommandView {
+  state: EditorState;
+  composing: boolean;
+  dispatch(edit: TransactionSpec): void;
+}
+
 function forEachBlockLine(
-  view: EditorView,
+  view: MarkdownPreviewView,
   blockFrom: number,
   blockTo: number,
   visibleFrom: number,
@@ -386,7 +420,7 @@ function rangesOverlapAny(
 }
 
 interface LivePreviewContext {
-  view: EditorView;
+  view: MarkdownPreviewView;
   doc: Text;
   selectionRanges: readonly SelectionRange[];
   isFocused: boolean;
@@ -1274,14 +1308,14 @@ function mapIntactRanges(
 }
 
 export function buildMarkdownLivePreview(
-  view: EditorView,
+  view: MarkdownPreviewView,
   preCompositionReplaces?: ReadonlyArray<{ from: number; to: number }>,
+  tree = syntaxTree(view.state),
 ): MarkdownLivePreviewState {
   const { state } = view;
   const { doc, selection } = state;
   const isFocused = view.hasFocus;
   const isComposing = view.composing || view.compositionStarted;
-  const tree = syntaxTree(state);
 
   let deferredForComposition = false;
   const isNewReplaceOnComposingLine = (from: number, to: number): boolean => {
@@ -1504,311 +1538,316 @@ export function createComposerMarkdownTheme(theme: ComposerMarkdownTheme): Exten
   if (cached) {
     return cached;
   }
+  const extension = [
+    EditorView.theme(composerMarkdownThemeRules(theme), { dark: theme.colorScheme === "dark" }),
+    syntaxHighlighting(composerMarkdownHighlightStyle(theme)),
+  ];
+  composerMarkdownThemeCache.set(key, extension);
+  return extension;
+}
+
+export function composerMarkdownHighlightStyle(theme: ComposerMarkdownTheme) {
   const linkColor = theme.linkColor ?? theme.accentBright;
-  const composerSyntaxColors: Record<HighlightStyle, string> = {
+  return createCodeMirrorHighlightStyle({
     ...theme.syntax,
     heading: theme.foreground,
     link: linkColor,
     meta: theme.foregroundExtraMuted,
+  });
+}
+
+export function composerMarkdownThemeRules(theme: ComposerMarkdownTheme) {
+  const linkColor = theme.linkColor ?? theme.accentBright;
+  return {
+    "&": {
+      width: "100%",
+      backgroundColor: "transparent",
+      color: theme.foreground,
+      fontFamily: theme.uiFont,
+      fontSize: `${theme.contentFontSize}px`,
+      fontWeight: "400",
+    },
+    "&.cm-focused": {
+      outline: "none",
+    },
+    ".cm-scroller": {
+      overflowX: "hidden",
+      overflowY: "auto",
+      scrollbarGutter: "stable",
+      fontFamily: theme.uiFont,
+      lineHeight: "1.45",
+    },
+    ".cm-content": {
+      padding: "0",
+      minHeight: "100%",
+      caretColor: theme.cursor,
+    },
+    ".cm-line": {
+      padding: "0",
+      overflowWrap: "anywhere",
+      wordBreak: "break-word",
+    },
+    ".cm-placeholder": {
+      color: theme.foregroundExtraMuted,
+      pointerEvents: "none",
+    },
+    ".cm-cursor, .cm-dropCursor": {
+      borderLeftColor: theme.cursor,
+    },
+    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
+      backgroundColor: theme.selection,
+    },
+    ".cm-selectionBackground, ::selection": {
+      backgroundColor: theme.selection,
+    },
+    // Headings — clear visual hierarchy aligned with MarkdownRenderer
+    ".cm-line.cm-md-h1": {
+      fontSize: "1.45em",
+      lineHeight: "1.3",
+      fontWeight: "700",
+      paddingTop: "2px",
+      paddingBottom: "2px",
+    },
+    ".cm-line.cm-md-h2": {
+      fontSize: "1.3em",
+      lineHeight: "1.32",
+      fontWeight: "700",
+      paddingTop: "2px",
+      paddingBottom: "1px",
+    },
+    ".cm-line.cm-md-h3": {
+      fontSize: "1.18em",
+      lineHeight: "1.35",
+      fontWeight: "700",
+      paddingTop: "1px",
+    },
+    ".cm-line.cm-md-h4": {
+      fontSize: "1.08em",
+      lineHeight: "1.38",
+      fontWeight: "600",
+    },
+    ".cm-line.cm-md-h5": {
+      fontSize: "1.02em",
+      lineHeight: "1.4",
+      fontWeight: "600",
+    },
+    ".cm-line.cm-md-h6": {
+      fontSize: "1em",
+      lineHeight: "1.4",
+      fontWeight: "600",
+      color: theme.foregroundMuted,
+    },
+    // Inline emphasis & links
+    ".cm-md-strong": {
+      fontWeight: "700",
+    },
+    ".cm-md-em": {
+      fontStyle: "italic",
+    },
+    ".cm-md-strike": {
+      textDecoration: "line-through",
+      color: theme.foregroundMuted,
+    },
+    ".cm-md-inline-code": {
+      fontFamily: theme.monoFont,
+      fontSize: `${Math.max(11, theme.codeFontSize)}px`,
+      backgroundColor: theme.codeBackground,
+      borderRadius: "4px",
+      padding: "1px 5px",
+    },
+    ".cm-md-link": {
+      color: linkColor,
+    },
+    ".cm-md-link-live": {
+      textDecoration: "underline",
+      textDecorationColor: resolveWebLinkUnderlineColor(linkColor),
+      textUnderlineOffset: "3px",
+    },
+    ".cm-md-url, .cm-md-url span": {
+      color: theme.foregroundMuted,
+      textDecoration: "underline",
+      textDecorationStyle: "dotted",
+      textUnderlineOffset: "2px",
+    },
+    // Live Preview lists with hanging indents
+    ".cm-line.cm-md-list-line": {
+      paddingLeft: "calc(1.5em + var(--cm-list-depth, 0) * 1.4em)",
+      textIndent: "-1.5em",
+    },
+    ".cm-line.cm-md-ordered-line": {
+      paddingLeft: "calc(var(--cm-ol-width, 1.75em) + var(--cm-list-depth, 0) * 1.4em)",
+      textIndent: "calc(-1 * var(--cm-ol-width, 1.75em))",
+    },
+    ".cm-line.cm-md-task-line": {
+      paddingLeft: "calc(1.75em + var(--cm-list-depth, 0) * 1.4em)",
+      textIndent: "-1.75em",
+    },
+    ".cm-line.cm-md-task-checked": {
+      color: theme.foregroundMuted,
+      textDecoration: "line-through",
+    },
+    ".cm-md-bullet-widget": {
+      display: "inline-block",
+      width: "1.5em",
+      textAlign: "center",
+      textIndent: "0",
+      color: theme.accentBright,
+      fontWeight: "700",
+      userSelect: "none",
+      verticalAlign: "baseline",
+    },
+    ".cm-md-bullet-depth-1": {
+      color: theme.foregroundMuted,
+      fontWeight: "600",
+    },
+    ".cm-md-bullet-depth-2": {
+      color: theme.foregroundMuted,
+      fontSize: "0.82em",
+    },
+    ".cm-md-ordered-widget": {
+      display: "inline-block",
+      width: "var(--cm-ol-width, 1.75em)",
+      paddingRight: "0.4em",
+      boxSizing: "border-box",
+      textAlign: "right",
+      textIndent: "0",
+      color: theme.foregroundMuted,
+      fontVariantNumeric: "tabular-nums",
+      fontWeight: "600",
+      userSelect: "none",
+    },
+    ".cm-md-task-widget": {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "1.75em",
+      textIndent: "0",
+      verticalAlign: "middle",
+      cursor: "pointer",
+      userSelect: "none",
+    },
+    ".cm-md-task-checkbox": {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "14px",
+      height: "14px",
+      borderRadius: "4px",
+      border: `1.5px solid ${theme.foregroundMuted}`,
+      backgroundColor: "transparent",
+      color: theme.accentForeground,
+      boxSizing: "border-box",
+      transform: "translateY(-1px)",
+      transition: "background-color 120ms ease, border-color 120ms ease",
+    },
+    ".cm-md-task-checkbox-checked": {
+      backgroundColor: theme.accent,
+      borderColor: theme.accent,
+    },
+    // Fallback raw list/task markers when revealed
+    ".cm-md-list-mark, .cm-md-list-mark span": {
+      color: theme.accentBright,
+      fontWeight: "600",
+    },
+    ".cm-md-task-mark, .cm-md-task-mark span": {
+      fontFamily: theme.monoFont,
+      color: theme.accentBright,
+      fontWeight: "600",
+    },
+    // Muted syntax delimiters (shown when cursor enters node to edit)
+    ".cm-md-mark, .cm-md-mark span": {
+      color: theme.foregroundExtraMuted,
+      fontWeight: "400",
+      fontStyle: "normal",
+      textDecoration: "none",
+    },
+    ".cm-md-code-mark, .cm-md-code-mark span": {
+      fontFamily: theme.monoFont,
+      color: theme.foregroundExtraMuted,
+      fontWeight: "400",
+    },
+    ".cm-md-code-info, .cm-md-code-info span": {
+      fontFamily: theme.monoFont,
+      color: theme.foregroundMuted,
+      fontStyle: "italic",
+    },
+    ".cm-md-code-lang-badge, .cm-md-code-lang-badge span": {
+      fontFamily: theme.monoFont,
+      fontSize: `${Math.max(10, theme.codeFontSize - 2)}px`,
+      color: theme.foregroundExtraMuted,
+      textTransform: "uppercase",
+      letterSpacing: "0.04em",
+    },
+    // Block-level surfaces
+    ".cm-line.cm-md-codeblock-line": {
+      backgroundColor: theme.codeBackground,
+      fontFamily: theme.monoFont,
+      fontSize: `${theme.codeFontSize}px`,
+      lineHeight: `${Math.round(theme.codeFontSize * 1.55)}px`,
+      paddingLeft: "10px",
+      paddingRight: "10px",
+      boxShadow: `0 0.5px 0 0 ${theme.codeBackground}`,
+    },
+    ".cm-line.cm-md-codeblock-first": {
+      borderTopLeftRadius: "6px",
+      borderTopRightRadius: "6px",
+      paddingTop: "4px",
+      marginTop: "3px",
+    },
+    ".cm-line.cm-md-codeblock-last": {
+      borderBottomLeftRadius: "6px",
+      borderBottomRightRadius: "6px",
+      paddingBottom: "4px",
+      marginBottom: "3px",
+      boxShadow: "none",
+    },
+    ".cm-line.cm-md-codeblock-fence-collapsed": {
+      lineHeight: "4px",
+      minHeight: "4px",
+      fontSize: "4px",
+    },
+    ".cm-line.cm-md-blockquote-line": {
+      borderLeft: `3px solid ${theme.foregroundExtraMuted}`,
+      paddingLeft: "calc(10px + (var(--cm-quote-depth, 1) - 1) * 10px)",
+      color: theme.foregroundMuted,
+    },
+    ".cm-line.cm-md-blockquote-line.cm-md-list-line": {
+      paddingLeft:
+        "calc(10px + (var(--cm-quote-depth, 1) - 1) * 10px + 1.5em + var(--cm-list-depth, 0) * 1.4em)",
+    },
+    ".cm-line.cm-md-blockquote-line.cm-md-ordered-line": {
+      paddingLeft:
+        "calc(10px + (var(--cm-quote-depth, 1) - 1) * 10px + var(--cm-ol-width, 1.75em) + var(--cm-list-depth, 0) * 1.4em)",
+    },
+    ".cm-line.cm-md-blockquote-line.cm-md-task-line": {
+      paddingLeft:
+        "calc(10px + (var(--cm-quote-depth, 1) - 1) * 10px + 1.75em + var(--cm-list-depth, 0) * 1.4em)",
+    },
+    ".cm-line.cm-md-table-line": {
+      fontFamily: theme.monoFont,
+      fontSize: `${theme.codeFontSize}px`,
+    },
+    ".cm-line.cm-md-table-header": {
+      fontWeight: "600",
+    },
+    ".cm-line.cm-md-hr-line": {
+      color: theme.foregroundExtraMuted,
+    },
+    ".cm-md-hr-widget": {
+      display: "inline-flex",
+      alignItems: "center",
+      width: "100%",
+      height: "1em",
+      verticalAlign: "middle",
+      userSelect: "none",
+    },
+    ".cm-md-hr-bar": {
+      display: "block",
+      width: "100%",
+      height: "1px",
+      backgroundColor: theme.border,
+    },
   };
-  const extension: Extension = [
-    EditorView.theme(
-      {
-        "&": {
-          width: "100%",
-          backgroundColor: "transparent",
-          color: theme.foreground,
-          fontFamily: theme.uiFont,
-          fontSize: `${theme.contentFontSize}px`,
-          fontWeight: "400",
-        },
-        "&.cm-focused": {
-          outline: "none",
-        },
-        ".cm-scroller": {
-          overflowX: "hidden",
-          overflowY: "auto",
-          scrollbarGutter: "stable",
-          fontFamily: theme.uiFont,
-          lineHeight: "1.45",
-        },
-        ".cm-content": {
-          padding: "0",
-          minHeight: "100%",
-          caretColor: theme.cursor,
-        },
-        ".cm-line": {
-          padding: "0",
-          overflowWrap: "anywhere",
-          wordBreak: "break-word",
-        },
-        ".cm-placeholder": {
-          color: theme.foregroundExtraMuted,
-          pointerEvents: "none",
-        },
-        ".cm-cursor, .cm-dropCursor": {
-          borderLeftColor: theme.cursor,
-        },
-        "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
-          backgroundColor: theme.selection,
-        },
-        ".cm-selectionBackground, ::selection": {
-          backgroundColor: theme.selection,
-        },
-        // Headings — clear visual hierarchy aligned with MarkdownRenderer
-        ".cm-line.cm-md-h1": {
-          fontSize: "1.45em",
-          lineHeight: "1.3",
-          fontWeight: "700",
-          paddingTop: "2px",
-          paddingBottom: "2px",
-        },
-        ".cm-line.cm-md-h2": {
-          fontSize: "1.3em",
-          lineHeight: "1.32",
-          fontWeight: "700",
-          paddingTop: "2px",
-          paddingBottom: "1px",
-        },
-        ".cm-line.cm-md-h3": {
-          fontSize: "1.18em",
-          lineHeight: "1.35",
-          fontWeight: "700",
-          paddingTop: "1px",
-        },
-        ".cm-line.cm-md-h4": {
-          fontSize: "1.08em",
-          lineHeight: "1.38",
-          fontWeight: "600",
-        },
-        ".cm-line.cm-md-h5": {
-          fontSize: "1.02em",
-          lineHeight: "1.4",
-          fontWeight: "600",
-        },
-        ".cm-line.cm-md-h6": {
-          fontSize: "1em",
-          lineHeight: "1.4",
-          fontWeight: "600",
-          color: theme.foregroundMuted,
-        },
-        // Inline emphasis & links
-        ".cm-md-strong": {
-          fontWeight: "700",
-        },
-        ".cm-md-em": {
-          fontStyle: "italic",
-        },
-        ".cm-md-strike": {
-          textDecoration: "line-through",
-          color: theme.foregroundMuted,
-        },
-        ".cm-md-inline-code": {
-          fontFamily: theme.monoFont,
-          fontSize: `${Math.max(11, theme.codeFontSize)}px`,
-          backgroundColor: theme.codeBackground,
-          borderRadius: "4px",
-          padding: "1px 5px",
-        },
-        ".cm-md-link": {
-          color: linkColor,
-        },
-        ".cm-md-link-live": {
-          textDecoration: "underline",
-          textDecorationColor: resolveWebLinkUnderlineColor(linkColor),
-          textUnderlineOffset: "3px",
-        },
-        ".cm-md-url, .cm-md-url span": {
-          color: theme.foregroundMuted,
-          textDecoration: "underline",
-          textDecorationStyle: "dotted",
-          textUnderlineOffset: "2px",
-        },
-        // Live Preview lists with hanging indents
-        ".cm-line.cm-md-list-line": {
-          paddingLeft: "calc(1.5em + var(--cm-list-depth, 0) * 1.4em)",
-          textIndent: "-1.5em",
-        },
-        ".cm-line.cm-md-ordered-line": {
-          paddingLeft: "calc(var(--cm-ol-width, 1.75em) + var(--cm-list-depth, 0) * 1.4em)",
-          textIndent: "calc(-1 * var(--cm-ol-width, 1.75em))",
-        },
-        ".cm-line.cm-md-task-line": {
-          paddingLeft: "calc(1.75em + var(--cm-list-depth, 0) * 1.4em)",
-          textIndent: "-1.75em",
-        },
-        ".cm-line.cm-md-task-checked": {
-          color: theme.foregroundMuted,
-          textDecoration: "line-through",
-        },
-        ".cm-md-bullet-widget": {
-          display: "inline-block",
-          width: "1.5em",
-          textAlign: "center",
-          textIndent: "0",
-          color: theme.accentBright,
-          fontWeight: "700",
-          userSelect: "none",
-          verticalAlign: "baseline",
-        },
-        ".cm-md-bullet-depth-1": {
-          color: theme.foregroundMuted,
-          fontWeight: "600",
-        },
-        ".cm-md-bullet-depth-2": {
-          color: theme.foregroundMuted,
-          fontSize: "0.82em",
-        },
-        ".cm-md-ordered-widget": {
-          display: "inline-block",
-          width: "var(--cm-ol-width, 1.75em)",
-          paddingRight: "0.4em",
-          boxSizing: "border-box",
-          textAlign: "right",
-          textIndent: "0",
-          color: theme.foregroundMuted,
-          fontVariantNumeric: "tabular-nums",
-          fontWeight: "600",
-          userSelect: "none",
-        },
-        ".cm-md-task-widget": {
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: "1.75em",
-          textIndent: "0",
-          verticalAlign: "middle",
-          cursor: "pointer",
-          userSelect: "none",
-        },
-        ".cm-md-task-checkbox": {
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: "14px",
-          height: "14px",
-          borderRadius: "4px",
-          border: `1.5px solid ${theme.foregroundMuted}`,
-          backgroundColor: "transparent",
-          color: theme.accentForeground,
-          boxSizing: "border-box",
-          transform: "translateY(-1px)",
-          transition: "background-color 120ms ease, border-color 120ms ease",
-        },
-        ".cm-md-task-checkbox-checked": {
-          backgroundColor: theme.accent,
-          borderColor: theme.accent,
-        },
-        // Fallback raw list/task markers when revealed
-        ".cm-md-list-mark, .cm-md-list-mark span": {
-          color: theme.accentBright,
-          fontWeight: "600",
-        },
-        ".cm-md-task-mark, .cm-md-task-mark span": {
-          fontFamily: theme.monoFont,
-          color: theme.accentBright,
-          fontWeight: "600",
-        },
-        // Muted syntax delimiters (shown when cursor enters node to edit)
-        ".cm-md-mark, .cm-md-mark span": {
-          color: theme.foregroundExtraMuted,
-          fontWeight: "400",
-          fontStyle: "normal",
-          textDecoration: "none",
-        },
-        ".cm-md-code-mark, .cm-md-code-mark span": {
-          fontFamily: theme.monoFont,
-          color: theme.foregroundExtraMuted,
-          fontWeight: "400",
-        },
-        ".cm-md-code-info, .cm-md-code-info span": {
-          fontFamily: theme.monoFont,
-          color: theme.foregroundMuted,
-          fontStyle: "italic",
-        },
-        ".cm-md-code-lang-badge, .cm-md-code-lang-badge span": {
-          fontFamily: theme.monoFont,
-          fontSize: `${Math.max(10, theme.codeFontSize - 2)}px`,
-          color: theme.foregroundExtraMuted,
-          textTransform: "uppercase",
-          letterSpacing: "0.04em",
-        },
-        // Block-level surfaces
-        ".cm-line.cm-md-codeblock-line": {
-          backgroundColor: theme.codeBackground,
-          fontFamily: theme.monoFont,
-          fontSize: `${theme.codeFontSize}px`,
-          lineHeight: `${Math.round(theme.codeFontSize * 1.55)}px`,
-          paddingLeft: "10px",
-          paddingRight: "10px",
-          boxShadow: `0 0.5px 0 0 ${theme.codeBackground}`,
-        },
-        ".cm-line.cm-md-codeblock-first": {
-          borderTopLeftRadius: "6px",
-          borderTopRightRadius: "6px",
-          paddingTop: "4px",
-          marginTop: "3px",
-        },
-        ".cm-line.cm-md-codeblock-last": {
-          borderBottomLeftRadius: "6px",
-          borderBottomRightRadius: "6px",
-          paddingBottom: "4px",
-          marginBottom: "3px",
-          boxShadow: "none",
-        },
-        ".cm-line.cm-md-codeblock-fence-collapsed": {
-          lineHeight: "4px",
-          minHeight: "4px",
-          fontSize: "4px",
-        },
-        ".cm-line.cm-md-blockquote-line": {
-          borderLeft: `3px solid ${theme.foregroundExtraMuted}`,
-          paddingLeft: "calc(10px + (var(--cm-quote-depth, 1) - 1) * 10px)",
-          color: theme.foregroundMuted,
-        },
-        ".cm-line.cm-md-blockquote-line.cm-md-list-line": {
-          paddingLeft:
-            "calc(10px + (var(--cm-quote-depth, 1) - 1) * 10px + 1.5em + var(--cm-list-depth, 0) * 1.4em)",
-        },
-        ".cm-line.cm-md-blockquote-line.cm-md-ordered-line": {
-          paddingLeft:
-            "calc(10px + (var(--cm-quote-depth, 1) - 1) * 10px + var(--cm-ol-width, 1.75em) + var(--cm-list-depth, 0) * 1.4em)",
-        },
-        ".cm-line.cm-md-blockquote-line.cm-md-task-line": {
-          paddingLeft:
-            "calc(10px + (var(--cm-quote-depth, 1) - 1) * 10px + 1.75em + var(--cm-list-depth, 0) * 1.4em)",
-        },
-        ".cm-line.cm-md-table-line": {
-          fontFamily: theme.monoFont,
-          fontSize: `${theme.codeFontSize}px`,
-        },
-        ".cm-line.cm-md-table-header": {
-          fontWeight: "600",
-        },
-        ".cm-line.cm-md-hr-line": {
-          color: theme.foregroundExtraMuted,
-        },
-        ".cm-md-hr-widget": {
-          display: "inline-flex",
-          alignItems: "center",
-          width: "100%",
-          height: "1em",
-          verticalAlign: "middle",
-          userSelect: "none",
-        },
-        ".cm-md-hr-bar": {
-          display: "block",
-          width: "100%",
-          height: "1px",
-          backgroundColor: theme.border,
-        },
-      },
-      { dark: theme.colorScheme === "dark" },
-    ),
-    syntaxHighlighting(createCodeMirrorHighlightStyle(composerSyntaxColors)),
-  ];
-  composerMarkdownThemeCache.set(key, extension);
-  return extension;
 }
 
 export interface MarkdownLineEdit {
@@ -2275,7 +2314,7 @@ export function computeMarkdownListIndentEdit(
   };
 }
 
-export function isPositionInsideFencedCode(view: EditorView, pos: number): boolean {
+export function isPositionInsideFencedCode(view: MarkdownCommandView, pos: number): boolean {
   let node = syntaxTree(view.state).resolveInner(pos, -1);
   while (node) {
     if (node.name === "FencedCode") return true;
@@ -2285,7 +2324,7 @@ export function isPositionInsideFencedCode(view: EditorView, pos: number): boole
   return false;
 }
 
-export function insertMarkdownNewline(view: EditorView): boolean {
+export function insertMarkdownNewline(view: MarkdownCommandView): boolean {
   const { selection, doc } = view.state;
   if (selection.ranges.length !== 1 || !selection.main.empty) return false;
   const pos = selection.main.head;
@@ -2311,6 +2350,16 @@ export function insertMarkdownNewline(view: EditorView): boolean {
 }
 
 export function handleMarkdownBackspace(view: EditorView): boolean {
+  return applyMarkdownBackspace(
+    view,
+    view.plugin(composerMarkdownLivePreviewPlugin)?.inlineHiddenMarks ?? [],
+  );
+}
+
+export function applyMarkdownBackspace(
+  view: MarkdownCommandView,
+  inlineHiddenMarks: readonly { from: number; to: number }[],
+): boolean {
   if (view.composing || view.state.readOnly) return false;
   const { selection, doc } = view.state;
   if (selection.ranges.length !== 1 || !selection.main.empty) return false;
@@ -2340,9 +2389,8 @@ export function handleMarkdownBackspace(view: EditorView): boolean {
   // When backspacing immediately after a hidden multi-char inline closing delimiter
   // (e.g. `**bold**|` or `[docs](https://...)|`), delete only the final character so
   // atomicRanges does not wipe the entire closing URL/syntax at once.
-  const plugin = view.plugin(composerMarkdownLivePreviewPlugin);
-  if (plugin) {
-    for (const hidden of plugin.inlineHiddenMarks) {
+  {
+    for (const hidden of inlineHiddenMarks) {
       if (hidden.to === pos && hidden.to - hidden.from > 1) {
         view.dispatch({
           changes: { from: pos - 1, to: pos, insert: "" },
@@ -2373,7 +2421,7 @@ function mapPositionAcrossListEdit(
 }
 
 function tryIndentEmptyLineAfterList(
-  view: EditorView,
+  view: MarkdownCommandView,
   line: { from: number; to: number; number: number; text: string },
   pos: number,
 ): boolean {
@@ -2411,7 +2459,7 @@ function tryIndentEmptyLineAfterList(
 }
 
 function indentSingleListLine(
-  view: EditorView,
+  view: MarkdownCommandView,
   line: ReturnType<Text["line"]>,
   range: SelectionRange,
 ): boolean {
@@ -2450,7 +2498,7 @@ function indentSingleListLine(
 }
 
 function collectSelectedListLines(
-  view: EditorView,
+  view: MarkdownCommandView,
   firstLineNumber: number,
   lastLineNumber: number,
 ): {
@@ -2477,7 +2525,7 @@ function collectSelectedListLines(
 }
 
 function indentMultiLineListSelection(
-  view: EditorView,
+  view: MarkdownCommandView,
   firstLineNumber: number,
   lastLineNumber: number,
   range: SelectionRange,
@@ -2551,7 +2599,7 @@ function indentMultiLineListSelection(
   return true;
 }
 
-export function indentMarkdownListItem(view: EditorView): boolean {
+export function indentMarkdownListItem(view: MarkdownCommandView): boolean {
   if (view.composing || view.state.readOnly) return false;
   const { selection, doc } = view.state;
   if (selection.ranges.length !== 1) return false;

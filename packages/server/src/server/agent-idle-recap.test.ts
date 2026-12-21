@@ -1,7 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { buildStoredAgentPayload } from "./agent/agent-projections.js";
@@ -191,14 +189,6 @@ async function flushAsyncWork(ticks = 6): Promise<void> {
 }
 
 describe("createAgentIdleRecap", () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   function setupHarness(options?: {
     idleRecapConfig?: Partial<IdleRecapConfig>;
     autoTitleConfig?: Partial<AutoAgentTitleConfig>;
@@ -209,8 +199,8 @@ describe("createAgentIdleRecap", () => {
     batchCooldownMs?: number;
     retryDelayMs?: number;
   }) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "paseo-idle-recap-test-"));
-    dirs.push(dir);
+    const dir = createTempDirSync("paseo-idle-recap-test-");
+
     const logger = createTestLogger();
     const storage = new AgentStorage(dir, logger);
     const timeline = new AgentTimeline();
@@ -853,8 +843,8 @@ describe("createAgentIdleRecap", () => {
   test("arms and cancels deadline timer reactively from agent_state lifecycle events without polling", async () => {
     const timers = new FakeIdleRecapTimers(NOW_MS);
     const subscribers = new Set<(event: unknown) => void>();
-    const dir = mkdtempSync(path.join(os.tmpdir(), "paseo-idle-recap-events-"));
-    dirs.push(dir);
+    const dir = createTempDirSync("paseo-idle-recap-events-");
+
     const logger = createTestLogger();
     const storage = new AgentStorage(dir, logger);
     const generateStub = vi.fn().mockResolvedValue({

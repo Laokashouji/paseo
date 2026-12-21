@@ -1,7 +1,7 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
-import { normalizeMarkdownHtml, TABLE_CELL_LINE_BREAK } from "./html";
+import { CELL_LINE_BREAK, normalizeMarkdownHtml } from "./html";
 import { adaptMarkdownMath, isOffsetInRanges } from "./math";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
@@ -72,12 +72,21 @@ const FILE_NAME = String.raw`${PATH_SEGMENT}\.(?:${FILE_EXTENSIONS})`;
 // Bare prose paths need a known extension, a line suffix, or at least two separators.
 const PROSE_PATH = String.raw`(?:${PATH_PREFIX}${HAS_PATH_LETTER}${SEPARATED_PATH}|${HAS_PATH_LETTER}(?:${PATH_SEGMENT}(?:[\\/]${PATH_SEGMENT})*[\\/]${FILE_NAME}|${PATH_SEGMENT}(?:[\\/]${PATH_SEGMENT}){2,}|${SEPARATED_PATH}(?=:)))`;
 
+const PATH_END = String.raw`(?![a-zA-Z0-9${PATH_NON_ASCII}_@%+:/\\-]|\.${PATH_CHARACTER})`;
+// Korean particles attach without whitespace. Prefer a known filename before a
+// complete particle, even where the broader absolute-path rule could consume it.
+// Particles stack (에는, 에서도, 와의) and a copula can follow (입니다, 이다).
+const KOREAN_PARTICLE =
+  "(?:에서|에게|한테|으로|부터|까지|처럼|보다|이나|은|는|이|가|을|를|에|로|와|과|의|도|만)";
+const KOREAN_ENDING = String.raw`(?:${KOREAN_PARTICLE}{1,3}(?:입니다|이다)?|입니다|이다)`;
+const FILE_BEFORE_PARTICLE = String.raw`${PATH_PREFIX}?(?:${PATH_SEGMENT}[\\/])*${FILE_NAME}${LINE_SUFFIX}(?=${KOREAN_ENDING}${PATH_END})`;
+
 function createTextPattern(path: string, forgeReferencePattern?: string): RegExp {
   // Forge references come before paths so `group/project#12` is not read as a path.
   const forgeReference = forgeReferencePattern ? `|${forgeReferencePattern}` : "";
   // The native adapter mistakes a literal + in lookbehind for a quantifier; use its hex escape.
   return new RegExp(
-    String.raw`(?:${BARE_URL}${forgeReference}|(?<![a-zA-Z0-9${PATH_NON_ASCII}_@.%\x2b~:/\\-])(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9${PATH_NON_ASCII}_@%+:/\\-]|\.${PATH_CHARACTER}))`,
+    String.raw`(?:${BARE_URL}${forgeReference}|(?<![a-zA-Z0-9${PATH_NON_ASCII}_@.%\x2b~:/\\-])(?:${FILE_BEFORE_PARTICLE}|(?:${path}|${FILE_NAME})${LINE_SUFFIX}${PATH_END}))`,
     "g",
   );
 }
@@ -377,12 +386,12 @@ export function prepareMarkdownSource(
   function adaptTextNode(start: number, end: number, inTableCell: boolean) {
     const slice = source.slice(start, end);
     const text = slice.replace(
-      /(?<!\\)(?:(&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)|(\|\|))/g,
-      (match, entity: string | undefined, _bars: string | undefined, offset: number) => {
+      /(?<!\\)(?:((?:&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)+)|\|\|)/g,
+      (match, entities: string | undefined, offset: number) => {
         if (isOffsetInRanges(start + offset, mathRanges)) return match;
-        if (entity) {
-          const decoded = decodeString(entity).replace(/[!-/:-@[-`{-~]/g, "\\$&");
-          return inTableCell ? decoded.replace(/\r\n?|\n/g, ` ${TABLE_CELL_LINE_BREAK} `) : decoded;
+        if (entities) {
+          const decoded = escapeMarkdownText(decodeString(entities));
+          return inTableCell ? decoded.replace(/\r\n?|\n/g, CELL_LINE_BREAK) : decoded;
         }
         return "\\|\\|";
       },
@@ -390,7 +399,6 @@ export function prepareMarkdownSource(
     if (text !== slice) edits.push({ start, end, text });
   }
   function visit(node: Nodes, previous?: Nodes, inTableCell = false) {
-    const insideTableCell = inTableCell || node.type === "tableCell";
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
       const start = position.start.offset;
@@ -411,11 +419,11 @@ export function prepareMarkdownSource(
         if (!isOffsetInRanges(start, mathRanges)) collectImage(node, start, end);
         return;
       }
-      if (node.type === "text") adaptTextNode(start, end, insideTableCell);
+      if (node.type === "text") adaptTextNode(start, end, inTableCell);
     }
     if ("children" in node)
       node.children.forEach((child, index) =>
-        visit(child, node.children[index - 1], insideTableCell),
+        visit(child, node.children[index - 1], inTableCell || node.type === "tableCell"),
       );
   }
   visit(getTree());
