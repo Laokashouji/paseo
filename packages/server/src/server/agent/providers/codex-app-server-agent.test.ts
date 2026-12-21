@@ -12104,6 +12104,41 @@ describe("Codex interrupt recovery", () => {
   });
 });
 
+describe("Codex native fork", () => {
+  test("releases a failed fork's writer without closing or rebinding the original session", async () => {
+    const source = createFakeCodexAppServer();
+    const writer = createFakeCodexAppServer({
+      "thread/fork": () => ({
+        __jsonRpcError: { code: -32600, message: "fork rejected" },
+      }),
+    });
+    const exited = vi.fn();
+    writer.child.once("exit", exited);
+    const spawn = vi.fn().mockResolvedValueOnce(source.child).mockResolvedValueOnce(writer.child);
+    const session = new CodexAppServerAgentSession(
+      createConfig(),
+      { sessionId: "source" },
+      createTestLogger(),
+      spawn,
+    );
+    try {
+      await session.connect();
+      const before = session.describePersistence();
+      await expect(session.forkSession({})).rejects.toThrow("fork rejected");
+      expect(exited).toHaveBeenCalledOnce();
+      expect(session.describePersistence()).toEqual(before);
+      expect(source.requests().some((request) => request.method === "thread/fork")).toBe(false);
+      await session.startTurn("continue");
+      expect(await source.waitForTurnStart()).toMatchObject({ threadId: "source" });
+      source.completeTurn({ threadId: "source" });
+      source.assertNoErrors();
+      writer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+});
+
 describe("Codex /btw", () => {
   test("uses a separate temporary thread and aborts only that client", async () => {
     const side = createFakeCodexAppServer({
