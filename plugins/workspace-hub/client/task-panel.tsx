@@ -926,7 +926,7 @@ function SummaryLine({
   themed: PanelThemed;
   onToggleConstraint: () => void;
 }): ReactElement {
-  const { inProgressCount, blockedCount, todoCount, doneCount } = snapshot.summary;
+  const { inProgressCount, blockedCount, todoCount, watchingCount, doneCount } = snapshot.summary;
   const parts: ReactElement[] = [];
 
   if (inProgressCount > 0) {
@@ -947,6 +947,13 @@ function SummaryLine({
     parts.push(
       <Text key="bl" style={themed.summaryDanger}>
         {blockedCount} 阻塞中
+      </Text>,
+    );
+  }
+  if (watchingCount > 0) {
+    parts.push(
+      <Text key="wt" style={themed.summaryText}>
+        {watchingCount} 观察中
       </Text>,
     );
   }
@@ -1156,16 +1163,16 @@ function TaskRowNote({
   themed: PanelThemed;
 }): ReactElement | null {
   if (task.blockerNote) {
+    let noteStyle = themed.rowNoteWarning;
+    if (task.status === "blocked") noteStyle = themed.rowNoteDanger;
+    else if (task.status === "watching") noteStyle = themed.rowNoteMuted;
     return (
-      <Text
-        numberOfLines={2}
-        style={task.status === "blocked" ? themed.rowNoteDanger : themed.rowNoteWarning}
-      >
+      <Text numberOfLines={2} style={noteStyle}>
         {task.blockerNote}
       </Text>
     );
   }
-  if (task.latestUpdate && task.status === "in_progress") {
+  if (task.latestUpdate && (task.status === "in_progress" || task.status === "watching")) {
     return (
       <Text numberOfLines={1} style={themed.rowNoteMuted}>
         {task.latestUpdate}
@@ -1294,7 +1301,7 @@ function TaskRow({
       </Pressable>
 
       <View style={styles.rowTrailing}>
-        {task.status === "todo" && canAdvance ? (
+        {(task.status === "todo" || task.status === "watching") && canAdvance ? (
           <Pressable
             accessibilityRole="button"
             disabled={busyAction}
@@ -1302,10 +1309,12 @@ function TaskRow({
             hitSlop={4}
             style={themed.advanceBtn}
           >
-            <Text style={themed.advanceBtnText}>推进</Text>
+            <Text style={themed.advanceBtnText}>
+              {task.status === "watching" ? "复查" : "推进"}
+            </Text>
           </Pressable>
         ) : null}
-        {task.status !== "todo" && task.hasRunningAgent ? (
+        {task.status !== "todo" && task.status !== "watching" && task.hasRunningAgent ? (
           <View style={themed.liveDotBlue} />
         ) : null}
         <Pressable
@@ -1518,7 +1527,8 @@ function TasksListCard({
   onAdvanceTask: (task: HubTaskItem) => void;
   onOpenDetail: (taskId: string) => void;
 }): ReactElement {
-  const { inProgressCount, todoCount, blockedCount, doneCount } = snapshot.summary;
+  const { inProgressCount, todoCount, blockedCount, watchingCount, doneCount } = snapshot.summary;
+  const showWatchingTab = watchingCount > 0 || filterTab === "watching";
 
   return (
     <View style={themed.card}>
@@ -1544,6 +1554,15 @@ function TasksListCard({
           themed={themed}
           onSelect={onSelectFilter}
         />
+        {showWatchingTab ? (
+          <PanelFilterChip
+            value="watching"
+            label={watchingCount > 0 ? `观察中 ${watchingCount}` : "观察中"}
+            active={filterTab === "watching"}
+            themed={themed}
+            onSelect={onSelectFilter}
+          />
+        ) : null}
         <PanelFilterChip
           value="done"
           label={doneCount > 0 ? `已完成 ${doneCount}` : "已完成"}

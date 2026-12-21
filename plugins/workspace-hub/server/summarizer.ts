@@ -42,11 +42,20 @@ function cleanGeneratedSummary(raw: string): string {
 
 export function computeSummaryFingerprint(snapshot: HubSnapshot): string {
   const active = snapshot.tasks
-    .filter((t) => t.status !== "done")
+    .filter((t) => t.status !== "done" && t.status !== "watching")
     .map((t) => `${t.code}:${t.status}:${t.title}:${t.blockerNote}:${t.latestUpdate.slice(0, 80)}`);
+  const watching = snapshot.tasks
+    .filter((t) => t.status === "watching")
+    .map((t) => `${t.code}:${t.title}:${t.blockerNote}:${t.latestUpdate.slice(0, 60)}`);
   const done = snapshot.tasks.filter((t) => t.status === "done").map((t) => `${t.code}:${t.title}`);
   const constraints = snapshot.pinnedConstraints.map((c) => c.text);
-  return JSON.stringify({ active, done, constraints, branch: snapshot.integrationBranch });
+  return JSON.stringify({
+    active,
+    watching,
+    done,
+    constraints,
+    branch: snapshot.integrationBranch,
+  });
 }
 
 interface MetadataProviderEntry {
@@ -210,12 +219,36 @@ async function fetchBriefLatestReply(paseo: PaseoApi, agentId: string): Promise<
   return "";
 }
 
+function appendSecondarySummarySections(
+  lines: string[],
+  watchingTasks: HubSnapshot["tasks"],
+  doneTasks: HubSnapshot["tasks"],
+): void {
+  if (watchingTasks.length > 0) {
+    lines.push("", `观察中任务（${watchingTasks.length} 条，本轮已收口待复查）：`);
+    for (const t of watchingTasks) {
+      const detail = t.blockerNote || t.latestUpdate.slice(0, 100);
+      lines.push(`- ${t.title}${detail ? ` — ${detail}` : ""}`);
+    }
+  }
+
+  if (doneTasks.length > 0) {
+    lines.push("", `已完成任务（${doneTasks.length} 条）：`);
+    for (const t of doneTasks) {
+      lines.push(`- ${t.title}${t.latestUpdate ? ` — ${t.latestUpdate.slice(0, 100)}` : ""}`);
+    }
+  }
+}
+
 async function buildSummaryPrompt(
   paseo: PaseoApi,
   snapshot: HubSnapshot,
   hostInstructions?: string,
 ): Promise<string> {
-  const activeTasks = snapshot.tasks.filter((t) => t.status !== "done").slice(0, 15);
+  const activeTasks = snapshot.tasks
+    .filter((t) => t.status !== "done" && t.status !== "watching")
+    .slice(0, 15);
+  const watchingTasks = snapshot.tasks.filter((t) => t.status === "watching").slice(0, 10);
   const doneTasks = snapshot.tasks.filter((t) => t.status === "done").slice(0, 8);
 
   const lines: string[] = [
@@ -257,14 +290,7 @@ async function buildSummaryPrompt(
     lines.push(`- [${TASK_STATUS_LABEL[t.status]}${ext}] ${t.title}${suffix}`);
   }
 
-  if (doneTasks.length > 0) {
-    lines.push("", `已完成任务（${doneTasks.length} 条）：`);
-    for (const t of doneTasks) {
-      const suffix = t.latestUpdate ? ` — ${t.latestUpdate.slice(0, 100)}` : "";
-      lines.push(`- ${t.title}${suffix}`);
-    }
-  }
-
+  appendSecondarySummarySections(lines, watchingTasks, doneTasks);
   return lines.join("\n");
 }
 

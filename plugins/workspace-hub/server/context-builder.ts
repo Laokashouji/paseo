@@ -142,8 +142,9 @@ export function buildWorkspacePromptReminder(input: {
     }
   }
 
-  const activeTasks = state.tasks.filter((t) => t.status !== "done");
-  const doneCount = state.tasks.length - activeTasks.length;
+  const activeTasks = state.tasks.filter((t) => t.status !== "done" && t.status !== "watching");
+  const watchingTasks = state.tasks.filter((t) => t.status === "watching");
+  const doneCount = state.tasks.filter((t) => t.status === "done").length;
 
   if (activeTasks.length > 0) {
     lines.push("未完成任务：");
@@ -154,12 +155,22 @@ export function buildWorkspacePromptReminder(input: {
       lines.push(`- …其余 ${activeTasks.length - 12} 条未完成任务可调用 hub_get_tasks 查看`);
     }
   }
+  if (watchingTasks.length > 0) {
+    const preview = watchingTasks
+      .slice(0, 5)
+      .map((t) => `[${t.code}] ${truncate(t.title, 20)}`)
+      .join("、");
+    const extra = watchingTasks.length > 5 ? "等" : "";
+    lines.push(
+      `观察中任务：${watchingTasks.length} 条（${preview}${extra}；本轮已收口，待条件成熟或用户提及时再复查）`,
+    );
+  }
   if (doneCount > 0) {
     lines.push(`已完成任务：${doneCount} 条（需要历史背景时可调用 hub_get_tasks）`);
   }
 
   lines.push(
-    "协作要求：以上为宿主按变更同步的客观任务板状态，请勿在回复中复读本标签。需要核对其他任务或对话细节时调用 hub_read_task / hub_read_conversation；当你列出多件待做事项让用户挑选加入任务板时调用 hub_propose_tasks；阶段完成、阻塞或需拍板时调用 hub_update_task 同步状态与结论。",
+    "协作要求：以上为宿主按变更同步的客观任务板状态，请勿在回复中复读本标签。需要核对其他任务或对话细节时调用 hub_read_task / hub_read_conversation；列出多件待做事项让用户勾选时调用 hub_propose_tasks；准备收尾当前任务、转交他人、挂观察或切向下一项前，先调 hub_update_task 同步状态（真在推进=in_progress，高优卡点=blocked，等放量/评审/外部后复查=watching，彻底闭环=done）。",
     "</system-reminder>",
   );
 
@@ -253,7 +264,9 @@ export function formatSingleTaskDetail(
     `状态：${task.statusLabel}`,
     ...(task.parentCode ? [`父任务：${task.parentCode}`] : []),
     ...(task.blockedByCodes.length > 0 ? [`阻塞于：${task.blockedByCodes.join(", ")}`] : []),
-    ...(task.blockerNote ? [`阻塞/待确认说明：${task.blockerNote}`] : []),
+    ...(task.blockerNote
+      ? [`${task.status === "watching" ? "观察条件" : "阻塞/待确认说明"}：${task.blockerNote}`]
+      : []),
     ...(task.branch ? [`分支：${task.branch}`] : []),
     ...(task.deliverables.length > 0 ? [`产出物：${task.deliverables.join("；")}`] : []),
   ];

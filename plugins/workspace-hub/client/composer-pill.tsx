@@ -416,7 +416,11 @@ function findCurrentWorkingTask(snapshot: HubSnapshot | null, agentId: string): 
   if (!snapshot) return null;
   return (
     snapshot.tasks.find(
-      (task) => task.status !== "done" && task.status !== "todo" && task.agent?.id === agentId,
+      (task) =>
+        task.status !== "done" &&
+        task.status !== "todo" &&
+        task.status !== "watching" &&
+        task.agent?.id === agentId,
     ) ?? null
   );
 }
@@ -426,7 +430,10 @@ function resolvePopoverTaskSubline(
   ownedByOther: boolean,
 ): { text: string; isBlocker: boolean } | null {
   if (task.blockerNote) {
-    return { text: task.blockerNote, isBlocker: true };
+    return { text: task.blockerNote, isBlocker: task.status === "blocked" };
+  }
+  if (task.status === "watching" && task.latestUpdate) {
+    return { text: task.latestUpdate, isBlocker: false };
   }
   const owner = task.agent;
   if (!owner) return null;
@@ -472,7 +479,7 @@ function PopoverTaskRow({
   const ownedByOther = Boolean(primaryOwner && !ownedByCurrent);
 
   let middleTrailing: ReactElement | null = null;
-  if (task.status === "todo" && !ownedByOther) {
+  if ((task.status === "todo" || task.status === "watching") && !ownedByOther) {
     middleTrailing = (
       <Pressable
         accessibilityRole="button"
@@ -481,10 +488,10 @@ function PopoverTaskRow({
         hitSlop={4}
         style={themed.advanceBtn}
       >
-        <Text style={themed.advanceBtnText}>推进</Text>
+        <Text style={themed.advanceBtnText}>{task.status === "watching" ? "复查" : "推进"}</Text>
       </Pressable>
     );
-  } else if (task.status === "todo" && ownedByOther) {
+  } else if ((task.status === "todo" || task.status === "watching") && ownedByOther) {
     middleTrailing = <Icon name="ArrowUpRight" size={13} color={theme.colors.foregroundMuted} />;
   } else if (isCurrentWorking) {
     middleTrailing = <Text style={themed.currentTag}>当前</Text>;
@@ -958,7 +965,8 @@ function PopoverListView({
   onToggleAddTodo: () => void;
   onOpenCoordinator: () => void;
 }): ReactElement {
-  const { inProgressCount, todoCount, blockedCount, doneCount } = snapshot.summary;
+  const { inProgressCount, todoCount, blockedCount, watchingCount, doneCount } = snapshot.summary;
+  const showWatchingTab = watchingCount > 0 || filterTab === "watching";
   const quickAddDisabled = busy || !todoDraft.trim();
 
   return (
@@ -1045,6 +1053,15 @@ function PopoverListView({
           themed={themed}
           onSelect={onSelectFilter}
         />
+        {showWatchingTab ? (
+          <FilterChip
+            value="watching"
+            label={watchingCount > 0 ? `观察中 ${watchingCount}` : "观察中"}
+            active={filterTab === "watching"}
+            themed={themed}
+            onSelect={onSelectFilter}
+          />
+        ) : null}
         <FilterChip
           value="done"
           label={doneCount > 0 ? `已完成 ${doneCount}` : "已完成"}
@@ -1513,6 +1530,9 @@ function resolvePillPresentation(
     if (summary.todoCount > 0) {
       return { icon: "Compass", label: `主对话 · ${summary.todoCount} 待推进` };
     }
+    if (summary.watchingCount > 0) {
+      return { icon: "Compass", label: `主对话 · ${summary.watchingCount} 观察中` };
+    }
     return { icon: "Compass", label: "主对话" };
   }
 
@@ -1524,6 +1544,9 @@ function resolvePillPresentation(
   }
   if (summary.todoCount > 0) {
     return { icon: "ListTodo", label: `任务 · ${summary.todoCount} 待推进` };
+  }
+  if (summary.watchingCount > 0) {
+    return { icon: "Eye", label: `任务 · ${summary.watchingCount} 观察中` };
   }
   return { icon: "ListTodo", label: "任务协同" };
 }
