@@ -22,7 +22,12 @@ import {
 } from "../shared/schema.js";
 import { statusColor, withAlpha } from "./theme.js";
 
-const INITIAL_CREATE_STATUSES: readonly TaskStatus[] = ["todo", "in_progress", "blocked"];
+const INITIAL_CREATE_STATUSES: readonly TaskStatus[] = [
+  "todo",
+  "in_progress",
+  "blocked",
+  "watching",
+];
 
 function createThemedStyles(theme: PluginTheme) {
   const border = theme.colors.border;
@@ -47,6 +52,12 @@ function createThemedStyles(theme: PluginTheme) {
       borderRadius: 4,
       backgroundColor: statusColor(theme, "blocked"),
     },
+    watching: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+      backgroundColor: statusColor(theme, "watching"),
+    },
     todo: { width: 7, height: 7, borderRadius: 4, backgroundColor: statusColor(theme, "todo") },
     done: { width: 7, height: 7, borderRadius: 4, backgroundColor: statusColor(theme, "done") },
   };
@@ -59,6 +70,10 @@ function createThemedStyles(theme: PluginTheme) {
     blocked: {
       borderColor: statusColor(theme, "blocked"),
       backgroundColor: withAlpha(statusColor(theme, "blocked"), 0.14),
+    },
+    watching: {
+      borderColor: statusColor(theme, "watching"),
+      backgroundColor: withAlpha(statusColor(theme, "watching"), 0.14),
     },
     todo: {
       borderColor: statusColor(theme, "todo"),
@@ -75,6 +90,7 @@ function createThemedStyles(theme: PluginTheme) {
     statusActiveChips: StyleSheet.create({
       in_progress: { ...chipBase, ...statusActiveChips.in_progress },
       blocked: { ...chipBase, ...statusActiveChips.blocked },
+      watching: { ...chipBase, ...statusActiveChips.watching },
       todo: { ...chipBase, ...statusActiveChips.todo },
       done: { ...chipBase, ...statusActiveChips.done },
     }),
@@ -541,6 +557,45 @@ interface CreateTaskModalProps {
   }) => void;
 }
 
+function CreateTaskNoteField({
+  status,
+  hasDependencies,
+  value,
+  placeholderTextColor,
+  themed,
+  onChangeText,
+}: {
+  status: TaskStatus;
+  hasDependencies: boolean;
+  value: string;
+  placeholderTextColor: string;
+  themed: ThemedBundle;
+  onChangeText: (text: string) => void;
+}): ReactElement | null {
+  if (!hasDependencies && status !== "blocked" && status !== "watching") {
+    return null;
+  }
+  const isWatching = status === "watching";
+  return (
+    <View style={styles.field}>
+      <Text style={themed.styles.label}>
+        {isWatching ? "观察条件（可选）" : "阻塞说明（可选）"}
+      </Text>
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={
+          isWatching
+            ? "填写回查时机或条件（如放量 4 天后验收、等他人反馈）"
+            : "填写阻塞原因或待拍板问题"
+        }
+        placeholderTextColor={placeholderTextColor}
+        style={themed.styles.input}
+      />
+    </View>
+  );
+}
+
 export function CreateTaskModal({
   open,
   onOpenChange,
@@ -761,17 +816,17 @@ export function CreateTaskModal({
                 />
               ))}
             </View>
-            {blockedBy.length > 0 || status === "blocked" ? (
-              <TextInput
-                value={blockerNote}
-                onChangeText={setBlockerNote}
-                placeholder="阻塞说明（可选）"
-                placeholderTextColor={theme.colors.foregroundMuted}
-                style={themed.styles.inputSpaced}
-              />
-            ) : null}
           </View>
         ) : null}
+
+        <CreateTaskNoteField
+          status={status}
+          hasDependencies={blockedBy.length > 0}
+          value={blockerNote}
+          placeholderTextColor={theme.colors.foregroundMuted}
+          themed={themed}
+          onChangeText={setBlockerNote}
+        />
 
         <View style={themed.styles.launchBox}>
           <Pressable

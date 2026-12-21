@@ -346,7 +346,9 @@ function buildAutoTrackedTaskForAgent(params: {
   // 主对话派出的子对话属于顶层任务，不随机挂到主对话名下的某条任务下
   const parentTask =
     parentAgentId && parentAgentId !== cur.coordinatorAgentId
-      ? (nextTasks.find((t) => t.agentId === parentAgentId && t.status !== "done") ?? null)
+      ? (nextTasks.find(
+          (t) => t.agentId === parentAgentId && t.status !== "done" && t.status !== "watching",
+        ) ?? null)
       : null;
   const resolvedParentId = parentTask ? (parentTask.parentTaskId ?? parentTask.id) : null;
   const allocated = allocateTaskCode(
@@ -493,6 +495,7 @@ function findAutoCapturedTask(params: {
         !t.titleLocked &&
         t.updates.length === 0 &&
         t.status !== "done" &&
+        t.status !== "watching" &&
         t.parentTaskId === resolvedParentId,
     ) ?? null
   );
@@ -520,6 +523,38 @@ function autoBranchName(title: string): string {
   return `feat/task-${Date.now().toString(36).slice(-5)}`;
 }
 
+function countTaskStatuses(tasks: ReadonlyArray<{ status: TaskStatus }>) {
+  const counts: Record<TaskStatus, number> = {
+    in_progress: 0,
+    blocked: 0,
+    todo: 0,
+    watching: 0,
+    done: 0,
+  };
+  for (const t of tasks) {
+    counts[t.status] += 1;
+  }
+  return {
+    inProgressCount: counts.in_progress,
+    blockedCount: counts.blocked,
+    todoCount: counts.todo,
+    watchingCount: counts.watching,
+    doneCount: counts.done,
+    activeTotal: counts.in_progress + counts.blocked + counts.todo,
+  };
+}
+
+function formatBadgeCompactLabel(counts: ReturnType<typeof countTaskStatuses>): string {
+  const parts: string[] = [];
+  if (counts.inProgressCount > 0) parts.push(`${counts.inProgressCount} 进行中`);
+  if (counts.blockedCount > 0) parts.push(`${counts.blockedCount} 阻塞中`);
+  if (counts.todoCount > 0) parts.push(`${counts.todoCount} 待推进`);
+  if (parts.length > 0) return parts.join(" · ");
+  if (counts.watchingCount > 0) return `${counts.watchingCount} 观察中`;
+  if (counts.doneCount > 0) return `${counts.doneCount} 已完成`;
+  return "已开启";
+}
+
 function computeSummaryBadge(input: {
   enabled: boolean;
   hubId?: string;
@@ -532,18 +567,6 @@ function computeSummaryBadge(input: {
   compactLabelOverride?: string;
   toneOverride?: HubSummaryBadge["tone"];
 }): HubSummaryBadge {
-  let inProgressCount = 0;
-  let blockedCount = 0;
-  let todoCount = 0;
-  let doneCount = 0;
-  for (const t of input.tasks) {
-    if (t.status === "in_progress") inProgressCount += 1;
-    else if (t.status === "blocked") blockedCount += 1;
-    else if (t.status === "todo") todoCount += 1;
-    else doneCount += 1;
-  }
-  const activeTotal = inProgressCount + blockedCount + todoCount;
-
   if (!input.enabled) {
     return {
       enabled: false,
@@ -554,6 +577,7 @@ function computeSummaryBadge(input: {
       inProgressCount: 0,
       blockedCount: 0,
       todoCount: 0,
+      watchingCount: 0,
       doneCount: 0,
       activeTotal: 0,
       unassignedCount: 0,
@@ -563,23 +587,8 @@ function computeSummaryBadge(input: {
     };
   }
 
-  const parts: string[] = [];
-  if (inProgressCount > 0) parts.push(`${inProgressCount} 进行中`);
-  if (blockedCount > 0) parts.push(`${blockedCount} 阻塞中`);
-  if (todoCount > 0) parts.push(`${todoCount} 待推进`);
-  if (parts.length === 0) {
-    if (doneCount > 0) parts.push(`${doneCount} 已完成`);
-    else parts.push("已开启");
-  }
-
-  const tone =
-    input.toneOverride ??
-    resolveBadgeTone({
-      blockedCount,
-      inProgressCount,
-      doneCount,
-      activeTotal,
-    });
+  const counts = countTaskStatuses(input.tasks);
+  const tone = input.toneOverride ?? resolveBadgeTone(counts);
 
   return {
     enabled: true,
@@ -587,14 +596,10 @@ function computeSummaryBadge(input: {
     hubTitle: input.hubTitle ?? "",
     badgeKind: input.badgeKind ?? "home",
     revision: input.revision,
-    inProgressCount,
-    blockedCount,
-    todoCount,
-    doneCount,
-    activeTotal,
+    ...counts,
     unassignedCount: input.unassignedCount,
     constraintCount: input.constraintCount,
-    compactLabel: input.compactLabelOverride ?? parts.join(" · "),
+    compactLabel: input.compactLabelOverride ?? formatBadgeCompactLabel(counts),
     tone,
   };
 }
@@ -602,12 +607,15 @@ function computeSummaryBadge(input: {
 function resolveBadgeTone(counts: {
   blockedCount: number;
   inProgressCount: number;
+  watchingCount: number;
   doneCount: number;
   activeTotal: number;
 }): HubSummaryBadge["tone"] {
   if (counts.blockedCount > 0) return "danger";
   if (counts.inProgressCount > 0) return "accent";
-  if (counts.doneCount > 0 && counts.activeTotal === 0) return "success";
+  if (counts.doneCount > 0 && counts.activeTotal === 0 && counts.watchingCount === 0) {
+    return "success";
+  }
   return "muted";
 }
 
@@ -3863,6 +3871,7 @@ export class WorkspaceHubService {
     let targetCode = "";
     let targetTitle = "";
     let targetNote = "";
+    let wasWatching = false;
 
     await mutateStoredHub(rootId, (cur) => {
       const idx = cur.tasks.findIndex((t) => t.id === input.taskId);
@@ -3872,7 +3881,10 @@ export class WorkspaceHubService {
       const prev = cur.tasks[idx]!;
       targetCode = prev.code;
       targetTitle = prev.title;
-      targetNote = prev.description.trim() || prev.blockerNote.trim();
+      wasWatching = prev.status === "watching";
+      targetNote = wasWatching
+        ? prev.blockerNote.trim() || prev.description.trim()
+        : prev.description.trim() || prev.blockerNote.trim();
 
       const nextTasks = [...cur.tasks];
       nextTasks[idx] = {
@@ -3898,9 +3910,10 @@ export class WorkspaceHubService {
     this.invalidateLinkCache();
     this.notifyChanged(rootId);
     void this.emitHubBadgeRefresh(rootId, { agentIds: [input.agentId] });
+    const verb = wasWatching ? "开始复查" : "开始推进";
     const promptText = targetNote
-      ? `开始推进 [${targetCode}] ${targetTitle}（${targetNote}）`
-      : `开始推进 [${targetCode}] ${targetTitle}`;
+      ? `${verb} [${targetCode}] ${targetTitle}（${targetNote}）`
+      : `${verb} [${targetCode}] ${targetTitle}`;
     return {
       promptText,
       snapshot: await this.buildSnapshot(paseo, rootId),
@@ -4129,8 +4142,10 @@ export class WorkspaceHubService {
       // 主对话派出的子对话属于顶层任务，不随机嵌套到主对话名下的某条任务下
       const parentTask =
         agent.parentAgentId && agent.parentAgentId !== cur.coordinatorAgentId
-          ? (cur.tasks.find((t) => t.agentId === agent.parentAgentId && t.status !== "done") ??
-            null)
+          ? (cur.tasks.find(
+              (t) =>
+                t.agentId === agent.parentAgentId && t.status !== "done" && t.status !== "watching",
+            ) ?? null)
           : null;
       const resolvedParentTaskId = parentTask ? (parentTask.parentTaskId ?? parentTask.id) : null;
       const { code, nextTaskNumber } = allocateTaskCode(cur, resolvedParentTaskId);
@@ -4201,7 +4216,7 @@ export class WorkspaceHubService {
         if (!cur.enabled || cur.coordinatorAgentId === agent.id) return cur;
         const now = new Date().toISOString();
         const nextTasks = cur.tasks.map((t) => {
-          if (t.agentId !== agent.id || t.status === "done") return t;
+          if (t.agentId !== agent.id || t.status === "done" || t.status === "watching") return t;
           updated = true;
           return { ...t, status: "done" as const, updatedAt: now };
         });

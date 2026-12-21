@@ -59,6 +59,12 @@ function createThemedStyles(theme: PluginTheme) {
         borderRadius: 4,
         backgroundColor: statusColor(theme, "blocked"),
       },
+      watching: {
+        width: 7,
+        height: 7,
+        borderRadius: 4,
+        backgroundColor: statusColor(theme, "watching"),
+      },
       todo: { width: 7, height: 7, borderRadius: 4, backgroundColor: statusColor(theme, "todo") },
       done: { width: 7, height: 7, borderRadius: 4, backgroundColor: statusColor(theme, "done") },
     }),
@@ -72,6 +78,11 @@ function createThemedStyles(theme: PluginTheme) {
         ...statusChipBase,
         borderColor: statusColor(theme, "blocked"),
         backgroundColor: withAlpha(statusColor(theme, "blocked"), 0.14),
+      },
+      watching: {
+        ...statusChipBase,
+        borderColor: statusColor(theme, "watching"),
+        backgroundColor: withAlpha(statusColor(theme, "watching"), 0.14),
       },
       todo: {
         ...statusChipBase,
@@ -671,12 +682,19 @@ function TaskDependenciesSection({
   }
 
   const showBlockerInput =
-    task.status === "blocked" || task.blockedBy.length > 0 || Boolean(task.blockerNote);
+    task.status === "blocked" ||
+    task.status === "watching" ||
+    task.blockedBy.length > 0 ||
+    Boolean(task.blockerNote);
 
   return (
     <View style={styles.section}>
       <View style={styles.sectionHeader}>
-        <Text style={themed.styles.sectionLabel}>前置依赖</Text>
+        <Text style={themed.styles.sectionLabel}>
+          {task.status === "watching" && resolvedDeps.length === 0
+            ? "观察条件与前置依赖"
+            : "前置依赖"}
+        </Text>
         {dependencyCandidates.length > 0 ? (
           <Pressable accessibilityRole="button" onPress={onTogglePicker}>
             <Text style={themed.styles.linkText}>{showPicker ? "收起" : "编辑"}</Text>
@@ -707,7 +725,11 @@ function TaskDependenciesSection({
             onChangeText={onChangeBlockerDraft}
             onBlur={onSaveBlockerNote}
             onSubmitEditing={onSaveBlockerNote}
-            placeholder="填写阻塞原因或待拍板问题…"
+            placeholder={
+              task.status === "watching"
+                ? "填写观察条件或回查时机（如放量后验收、等对方回复）…"
+                : "填写阻塞原因或待拍板问题…"
+            }
             placeholderTextColor={muted}
             style={themed.styles.smallInput}
           />
@@ -994,7 +1016,9 @@ function TaskDispatchSection({
             style={themed.styles.miniBtnAccentSoft}
           >
             <Icon name="Play" size={12} color={statusColor(theme, "in_progress")} />
-            <Text style={themed.styles.miniBtnTextBlue}>当前对话推进</Text>
+            <Text style={themed.styles.miniBtnTextBlue}>
+              {task.status === "watching" ? "当前对话复查" : "当前对话推进"}
+            </Text>
           </Pressable>
         ) : null}
         {forkSourceAgentId ? (
@@ -1255,7 +1279,7 @@ export function TaskDetailPane({
   const ownerAgentId = task.agent?.id ?? null;
   const forkSourceAgentId = ownerAgentId ?? currentAgentId;
   const canAdvanceInCurrent = Boolean(
-    task.status === "todo" &&
+    (task.status === "todo" || task.status === "watching") &&
     onAdvanceInCurrent &&
     currentAgentId &&
     (!ownerAgentId || ownerAgentId === currentAgentId),

@@ -64,7 +64,7 @@ async function patchExistingToolTask(params: {
   agentId: string;
   author: string;
   input: ToolTaskUpdateInput;
-}): Promise<{ message: string }> {
+}): Promise<{ message: string; updatedTaskId: string }> {
   const { service, paseo, rootId, taskId, taskCode, agentId, author, input } = params;
   if (hasTaskFieldPatch(input)) {
     await service.updateTask(
@@ -92,7 +92,35 @@ async function patchExistingToolTask(params: {
       agentId,
     );
   }
-  return { message: `已更新任务 [${taskCode}] 并同步版本号。` };
+  return { message: `已更新任务 [${taskCode}] 并同步版本号。`, updatedTaskId: taskId };
+}
+
+function formatDanglingInProgressHint(
+  tasks: ReadonlyArray<{
+    id: string;
+    code: string;
+    title: string;
+    status: TaskStatus;
+    hasRunningAgent: boolean;
+    agent: { id: string } | null;
+  }>,
+  callerAgentId: string,
+  excludeTaskId: string | undefined,
+): string | null {
+  const dangling = tasks.filter(
+    (t) =>
+      t.id !== excludeTaskId &&
+      t.status === "in_progress" &&
+      !t.hasRunningAgent &&
+      (!t.agent || t.agent.id === callerAgentId),
+  );
+  if (dangling.length === 0) return null;
+  const preview = dangling
+    .slice(0, 6)
+    .map((t) => `[${t.code}] ${t.title.length > 20 ? `${t.title.slice(0, 19)}…` : t.title}`)
+    .join("、");
+  const extra = dangling.length > 6 ? ` 等 ${dangling.length} 项` : "";
+  return `提示：当前工作项还有无子对话运行但仍为「进行中」的任务：${preview}${extra}。若本轮已收口、已转交他人或只需等放量/评审/外部后复查，请顺手调用 hub_update_task 更新为 done / watching / blocked。`;
 }
 
 async function applyToolTaskUpdate(
@@ -102,7 +130,7 @@ async function applyToolTaskUpdate(
   agent: { id: string; workspaceId: string | null; title?: string | null },
   author: string,
   input: ToolTaskUpdateInput,
-): Promise<{ isError?: boolean; text?: string; message?: string }> {
+): Promise<{ isError?: boolean; text?: string; message?: string; updatedTaskId?: string }> {
   if (!hasTaskMutationFields(input)) return {};
 
   const snap = await service.buildSnapshot(paseo, rootId, { readOnly: true });
@@ -158,7 +186,7 @@ async function applyToolTaskUpdate(
       agent.id,
     );
   }
-  return { message: `已创建并同步任务 [${created.code}]。` };
+  return { message: `已创建并同步任务 [${created.code}]。`, updatedTaskId: created.taskId };
 }
 
 interface HubEnableInput {
@@ -387,7 +415,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         ),
       title: z.string().optional().describe("Optional updated concise title"),
       status: TaskStatusSchema.optional().describe(
-        "in_progress | todo | blocked | done (use blocked with blockerNote when waiting on user decision or external blocker)",
+        "in_progress (only while actively worked on; don't leave previous task here when moving on) | todo (ready to start) | blocked (high-priority blocker/decision needed, pair with blockerNote) | watching (this turn wrapped up; waiting on rollout/review/external follow-up, pair with blockerNote noting when to re-check) | done (fully closed)",
       ),
       agentId: z
         .string()
@@ -397,7 +425,12 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
           "Assign or transfer this task to a conversation by full ID or unique prefix (cross-workspace conversations are linked automatically); pass null to unassign.",
         ),
       blockedBy: z.array(z.string()).optional().describe("Task codes/IDs that block this task"),
-      blockerNote: z.string().optional().describe("Short blocker or decision note"),
+      blockerNote: z
+        .string()
+        .optional()
+        .describe(
+          "Short blocker/decision note (for blocked) or follow-up check condition (for watching)",
+        ),
       branch: z.string().optional().describe("Actual working git branch"),
       deliverables: z.array(z.string()).optional().describe("Key MR/PR/doc links"),
       update: z.string().optional().describe("Concise progress update or conclusion to append"),
@@ -467,9 +500,20 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
 
       const taskUpdateRes = await applyToolTaskUpdate(service, paseo, rootId, agent, author, input);
       if (taskUpdateRes.isError) return taskUpdateRes;
-      if (taskUpdateRes.message) messages.push(taskUpdateRes.message);
+      if (taskUpdateRes.message) {
+        messages.push(taskUpdateRes.message);
+        const latestSnap = await service.buildSnapshot(paseo, rootId, { readOnly: true });
+        const danglingHint = formatDanglingInProgressHint(
+          latestSnap.tasks,
+          agent.id,
+          taskUpdateRes.updatedTaskId,
+        );
+        if (danglingHint) {
+          messages.push(danglingHint);
+        }
+      }
 
-      return { text: messages.join(" ") || "无变更。" };
+      return { text: messages.join("\n") || "无变更。" };
     },
   });
 
@@ -481,6 +525,9 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     input: z.object({
       title: z.string().min(1).describe("Concise task title"),
       description: z.string().optional().describe("Goal or implementation brief"),
+      status: TaskStatusSchema.optional().describe(
+        "Optional initial status (in_progress | todo | blocked | watching | done)",
+      ),
       parentTask: z
         .string()
         .optional()
@@ -529,6 +576,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
           workspaceId: rootId,
           title: input.title,
           description: input.description,
+          status: input.status,
           parentTaskId: input.parentTask ?? null,
           blockedBy: input.blockedBy,
           blockerNote: input.blockerNote,

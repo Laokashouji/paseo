@@ -66,6 +66,8 @@ export function statusColor(theme: PluginTheme, status: TaskStatus): string {
       return isDarkTheme(theme) ? "#60a5fa" : "#2563eb";
     case "blocked":
       return theme.colors.statusDanger;
+    case "watching":
+      return isDarkTheme(theme) ? "#94a3b8" : "#64748b";
     case "done":
       return theme.colors.statusSuccess;
     case "todo":
@@ -80,6 +82,8 @@ export function statusIconName(status: TaskStatus): string {
       return "CircleDot";
     case "blocked":
       return "Ban";
+    case "watching":
+      return "Eye";
     case "done":
       return "CheckCircle2";
     case "todo":
@@ -92,6 +96,7 @@ export function pickDefaultFilterTab(summary: HubSummaryBadge): TaskStatus {
   if (summary.inProgressCount > 0) return "in_progress";
   if (summary.blockedCount > 0) return "blocked";
   if (summary.todoCount > 0) return "todo";
+  if (summary.watchingCount > 0) return "watching";
   if (summary.doneCount > 0) return "done";
   return "in_progress";
 }
@@ -239,6 +244,7 @@ function resolveHeaderLabelFromBadge(badge: HubSummaryBadge): string {
   if (badge.blockedCount > 0) return `任务 · ${badge.blockedCount} 阻塞中`;
   if (badge.inProgressCount > 0) return `任务 · ${badge.inProgressCount} 进行中`;
   if (badge.todoCount > 0) return `任务 · ${badge.todoCount} 待推进`;
+  if (badge.watchingCount > 0) return `任务 · ${badge.watchingCount} 观察中`;
   return "任务";
 }
 

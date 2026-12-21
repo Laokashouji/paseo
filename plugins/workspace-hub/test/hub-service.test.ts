@@ -1965,4 +1965,234 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     expect(uiSpawn.subscribed).toBe(false);
     expect(createdCalls[2]?.subscribeParent).toBeUndefined();
   });
+
+  test("supports low-disturbance watching status and echoes dangling in_progress tasks on hub_update_task", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-watching-"));
+    tempDirs.push(dir);
+
+    const now = new Date().toISOString();
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_ios",
+          projectId: "proj_kmp",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dir,
+          title: "Plaker iOS 稳定性报警治理",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "agent_coord",
+          workspaceId: "wks_ios",
+          provider: "antigravity",
+          status: "idle",
+          model: "gemini-4-neon",
+          title: "iOS 质量问题排查与修复",
+          cwd: dir,
+          background: false,
+          updatedAt: now,
+        },
+        {
+          id: "agent_sibling_running",
+          workspaceId: "wks_ios",
+          provider: "codex",
+          status: "running",
+          model: "gpt-6.3-astra",
+          title: "修复Plaker启动首帧指标",
+          cwd: dir,
+          background: false,
+          updatedAt: now,
+        },
+        {
+          id: "agent_sibling_idle",
+          workspaceId: "wks_ios",
+          provider: "codex",
+          status: "idle",
+          model: "gpt-6.3-astra",
+          title: "修复看板口径总结",
+          cwd: dir,
+          background: false,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const service = createService();
+    await service.setHubEnabled(paseo, {
+      workspaceId: "wks_ios",
+      enabled: true,
+      prefix: "IOS",
+      coordinatorAgentId: "agent_coord",
+    });
+
+    // 为两个兄弟对话绑定进行中任务，再由主对话串行创建 3 个未绑子对话的任务
+    await service.createTask(
+      paseo,
+      {
+        workspaceId: "wks_ios",
+        title: "MR 8741529 待评审合入",
+        status: "in_progress",
+      },
+      "agent_coord",
+    );
+    const knTask = await service.createTask(
+      paseo,
+      {
+        workspaceId: "wks_ios",
+        title: "K/N GC WatchDog 合并挂观察",
+        status: "in_progress",
+      },
+      "agent_coord",
+    );
+    const verifyTask = await service.createTask(
+      paseo,
+      {
+        workspaceId: "wks_ios",
+        title: "1.3.5 放量验收",
+        status: "todo",
+      },
+      "agent_coord",
+    );
+
+    const hooks = new Map<
+      string,
+      (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>
+    >();
+    attachHubHooks(
+      {
+        addHook(
+          name: string,
+          fn: (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>,
+        ) {
+          hooks.set(name, fn);
+          return () => hooks.delete(name);
+        },
+      } as unknown as Parameters<typeof attachHubHooks>[0],
+      service,
+    );
+
+    const openRes = (await hooks.get("agent.open.before")!(
+      {
+        request: {
+          agentId: "agent_coord",
+          workspaceId: "wks_ios",
+          background: false,
+          purpose: "interactive",
+          capabilities: { appendSystemPrompt: true },
+          labels: {},
+          metadata: {},
+          tools: [],
+        },
+      },
+      { paseo },
+    )) as {
+      tools: Array<{
+        name: string;
+        execute: (
+          input: unknown,
+          ctx: { agent: { id: string; workspaceId: string; title: string }; paseo: PaseoApi },
+        ) => Promise<{ text: string; isError?: boolean }>;
+      }>;
+    };
+
+    const updateTool = openRes.tools.find((t) => t.name === "hub_update_task")!;
+    const toolCtx = {
+      agent: { id: "agent_coord", workspaceId: "wks_ios", title: "iOS 质量问题排查与修复" },
+      paseo,
+    };
+
+    // 1. 切去做 verifyTask 时，返回顺带提醒未绑子对话的悬空 in_progress 任务，但绝不误报另两个兄弟对话的任务
+    const startVerify = await updateTool.execute(
+      { task: verifyTask.code, status: "in_progress", update: "开始核查 1.3.5 放量" },
+      toolCtx,
+    );
+    expect(startVerify.text).toContain("还有无子对话运行但仍为「进行中」的任务");
+    expect(startVerify.text).toContain("MR 8741529 待评审合入");
+    expect(startVerify.text).toContain("K/N GC WatchDog");
+    expect(startVerify.text).not.toContain("修复Plaker启动首帧指标");
+    expect(startVerify.text).not.toContain("修复看板口径总结");
+
+    // 2. 把前两项改入 watching（观察中）并写明回查条件；再收口 verifyTask 为 done，应不再有悬空提示
+    const snapBeforeWatch = await service.buildSnapshot(paseo, "wks_ios", { readOnly: true });
+    const mrTask = snapBeforeWatch.tasks.find((t) => t.title.includes("MR 8741529"))!;
+    await updateTool.execute(
+      {
+        task: mrTask.code,
+        status: "watching",
+        blockerNote: "等 BITS 评审合入 release-1.4.0 后复查",
+      },
+      toolCtx,
+    );
+    await updateTool.execute(
+      {
+        task: knTask.code,
+        status: "watching",
+        blockerNote: "等 Compose 同学反馈后下版本压测 CMS",
+      },
+      toolCtx,
+    );
+    const finishVerify = await updateTool.execute(
+      { task: verifyTask.code, status: "done", update: "1.3.5 放量验收零复现" },
+      toolCtx,
+    );
+    expect(finishVerify.text).not.toContain("还有无子对话运行但仍为「进行中」的任务");
+
+    // 3. 兄弟对话全部归档后，仅剩 watching + done：徽标应为低打扰 muted 且展示「2 观察中」，不计入 activeTotal
+    await service.handleAgentArchiveAfter(paseo, {
+      id: "agent_sibling_running",
+      workspaceId: "wks_ios",
+      background: false,
+    });
+    await service.handleAgentArchiveAfter(paseo, {
+      id: "agent_sibling_idle",
+      workspaceId: "wks_ios",
+      background: false,
+    });
+
+    const snap = await service.buildSnapshot(paseo, "wks_ios");
+    expect(snap.summary.watchingCount).toBe(2);
+    expect(snap.summary.activeTotal).toBe(0);
+    expect(snap.summary.compactLabel).toBe("2 观察中");
+    expect(snap.summary.tone).toBe("muted");
+
+    // 4. <system-reminder> 将观察中任务折叠成单行低打扰摘要，不混入「未完成任务」
+    const reminder = await service.buildIncrementalPromptReminder(paseo, {
+      workspaceId: "wks_ios",
+      agentId: "agent_coord",
+    });
+    expect(reminder).toContain("观察中任务：2 条");
+    expect(reminder).not.toContain("未完成任务：");
+    expect(reminder).toContain("watching");
+
+    // 5. 观察中任务点「复查」（advanceTask）恢复为 in_progress 并生成复查提示词
+    const recheck = await service.advanceTask(paseo, {
+      workspaceId: "wks_ios",
+      taskId: knTask.taskId,
+      agentId: "agent_coord",
+    });
+    expect(recheck.promptText).toContain("开始复查");
+    expect(recheck.promptText).toContain("等 Compose 同学反馈后下版本压测 CMS");
+    expect(recheck.snapshot.tasks.find((t) => t.id === knTask.taskId)?.status).toBe("in_progress");
+
+    // 6. 对话归档不会把显式标为 watching 的任务强行覆盖为 done
+    await service.updateTask(
+      paseo,
+      { workspaceId: "wks_ios", taskId: mrTask.id, status: "watching" },
+      "agent_coord",
+    );
+    await service.assignTaskAgent(
+      paseo,
+      { workspaceId: "wks_ios", taskId: mrTask.id, agentId: "agent_sibling_idle" },
+      "agent_coord",
+    );
+    await service.handleAgentArchiveAfter(paseo, {
+      id: "agent_sibling_idle",
+      workspaceId: "wks_ios",
+      background: false,
+    });
+    const afterArchive = await service.buildSnapshot(paseo, "wks_ios", { readOnly: true });
+    expect(afterArchive.tasks.find((t) => t.id === mrTask.id)?.status).toBe("watching");
+  });
 });
