@@ -409,6 +409,81 @@ describe("Codex app-server provider (local e2e)", () => {
     60_000,
   );
 
+  test.runIf(supportsCodexMinor(156))(
+    "opens full and historical native forks immediately while their source stays writable",
+    async () => {
+      const cwd = mkdtempSync(path.join(os.tmpdir(), "codex-fork-cwd-"));
+      const codexHome = mkdtempSync(path.join(os.tmpdir(), "codex-fork-home-"));
+      const server = await startMockResponsesServer(
+        ["first-answer", "second-answer", "full-answer", "history-answer", "parent-answer"].map(
+          assistantMessageSse,
+        ),
+      );
+      const logger = createTestLogger();
+      const storage = new AgentStorage(path.join(cwd, "agents"), logger);
+      const manager = new AgentManager({
+        clients: { codex: new CodexAppServerAgentClient(logger) },
+        registry: storage,
+        logger,
+      });
+      try {
+        writeMockCodexConfig(codexHome, server.url);
+        vi.stubEnv("CODEX_HOME", codexHome);
+        const source = await manager.createAgent(
+          { provider: "codex", cwd, modeId: "auto", model: "mock-model" },
+          undefined,
+          { workspaceId: undefined },
+        );
+        await manager.runAgent(source.id, "first-question");
+        await manager.runAgent(source.id, "second-question");
+        const original = source.session?.describePersistence();
+        expect(original?.sessionId).toBeTruthy();
+        const rows = await manager.getTimelineRows(source.id);
+        const first = rows.find((row) => row.item.type === "assistant_message");
+        const head = await manager.getLoadedTimelineHead(source.id);
+        expect(first).toBeDefined();
+        expect(head).toBeTruthy();
+
+        const full = await manager.forkAgent({ sourceAgentId: source.id });
+        await manager.runAgent(full.id, "on-full-fork");
+        expect(server.requestBodies.at(-1)).toContain("first-answer");
+        expect(server.requestBodies.at(-1)).toContain("second-answer");
+
+        const history = await manager.forkAgent({
+          sourceAgentId: source.id,
+          boundaryCursor: { epoch: head!.epoch, seq: first!.seq },
+        });
+        await manager.runAgent(history.id, "on-history-fork");
+        expect(server.requestBodies.at(-1)).toContain("first-answer");
+        expect(server.requestBodies.at(-1)).not.toContain("second-question");
+        expect(server.requestBodies.at(-1)).not.toContain("second-answer");
+        expect(server.requestBodies.at(-1)).not.toContain("full-answer");
+
+        await manager.runAgent(source.id, "continue-source");
+        expect(server.requestBodies.at(-1)).toContain("second-answer");
+        expect(server.requestBodies.at(-1)).not.toContain("full-answer");
+        expect(server.requestBodies.at(-1)).not.toContain("history-answer");
+        expect(source.session?.describePersistence()).toMatchObject({
+          sessionId: original!.sessionId,
+          metadata: { paseoInstructionReceipt: original!.metadata?.paseoInstructionReceipt },
+        });
+        const ids = [source, full, history].map(
+          (agent) => agent.session?.describePersistence()?.sessionId,
+        );
+        expect(ids.every(Boolean)).toBe(true);
+        expect(new Set(ids).size).toBe(3);
+      } finally {
+        await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+        await storage.flush();
+        vi.unstubAllEnvs();
+        await server.close();
+        rmSync(cwd, { recursive: true, force: true });
+        rmSync(codexHome, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
+
   test.runIf(isCodexInstalled())(
     "reloads a persisted idle thread repeatedly without overlapping writers",
     async () => {

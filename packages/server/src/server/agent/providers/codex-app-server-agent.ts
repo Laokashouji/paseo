@@ -6080,26 +6080,26 @@ export class CodexAppServerAgentSession implements AgentSession {
     await this.ensureHistoryIndexed();
 
     const targetCwd = input.targetCwd?.trim() || this.config.cwd;
-    const forked = await forkCodexConversation({
-      client: this.client,
-      threadId: this.currentThreadId,
-      nextUserMessageId: input.nextUserMessageId,
-      cwd: targetCwd ?? null,
-      model: this.config.model ?? null,
-      serviceTier: this.serviceTier,
-      config: this.buildCodexInnerConfig(),
-      developerInstructions: composeAgentSystemPrompt(this.config),
-      userMessageTurns: this.codexUserMessageTurns(),
-      threadRollbackAvailable: this.threadRollbackAvailable,
-    });
-    await this.instructionSnapshot.apply(
-      forked.threadId,
-      this.client.request.bind(this.client),
-      this.supportsInstructionSnapshots,
+    const threadId = this.currentThreadId;
+    // 创建分支的进程持有写入权，必须在新会话恢复前退出。指令快照由新会话恢复时注入。
+    const forked = await this.withTemporaryClient(this.startupAbort.signal, (client, initialized) =>
+      forkCodexConversation({
+        client,
+        threadId,
+        nextUserMessageId: input.nextUserMessageId,
+        cwd: targetCwd ?? null,
+        model: this.config.model ?? null,
+        serviceTier: this.serviceTier,
+        config: this.buildCodexInnerConfig(),
+        developerInstructions: this.threadDeveloperInstructions(),
+        userMessageTurns: this.codexUserMessageTurns(),
+        threadRollbackAvailable: codexServerHasThreadRollback(
+          toObjectRecord(initialized)?.userAgent,
+        ),
+      }),
     );
 
     const thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId) ?? null;
-    const receipt = this.instructionSnapshot.describe(forked.threadId);
     return {
       provider: CODEX_PROVIDER,
       sessionId: forked.threadId,
@@ -6115,7 +6115,6 @@ export class CodexAppServerAgentSession implements AgentSession {
         toolPolicy: this.config.toolPolicy,
         systemPrompt: this.config.systemPrompt,
         mcpServers: this.config.mcpServers,
-        ...(receipt ? { paseoInstructionReceipt: receipt } : {}),
       },
     };
   }
