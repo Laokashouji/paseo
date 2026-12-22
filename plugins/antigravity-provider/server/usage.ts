@@ -42,6 +42,7 @@ const response = z.object({
 
 const USAGE_FETCH_FAILED_MESSAGE =
   "Antigravity usage command failed or timed out. Check that agy is signed in.";
+const ANTIGRAVITY_USAGE_CACHE_TTL_MS = 15 * 60_000;
 
 function readFailedResponse(error: unknown): z.infer<typeof response> {
   const failure = z
@@ -180,9 +181,9 @@ export class Usage {
       input,
       provider: "antigravity",
       locatorEnvKeys: ["ANTIGRAVITY_HOME"],
-      // Each `agy -p /usage` refreshes the quota on Google's backend, and Google publishes no safe
-      // polling interval. Google's CLI maintainers ask callers to run it only when the user asks.
-      refresh: "manual",
+      // `agy usage --json` (1.5.22+) queries quota without creating a conversation; use a 15-minute
+      // cache TTL (matching Claude) so the sidebar and modal auto-refresh without polling aggressively.
+      cacheTtlMs: ANTIGRAVITY_USAGE_CACHE_TTL_MS,
       discover: async (scope) => {
         if (scope.kind === "session" && scope.provider !== "antigravity") return [];
         if (!scope.launch) return [];
