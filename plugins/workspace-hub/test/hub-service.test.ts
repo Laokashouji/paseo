@@ -7,6 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+  COORDINATOR_SYSTEM_INSTRUCTIONS,
+  TODO_ROUTING_SYSTEM_INSTRUCTIONS,
   allocateTaskCode,
   buildWorkspacePromptReminder,
   normalizePrefix,
@@ -1297,7 +1299,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     );
     expect(bgRes).toBeUndefined();
 
-    // 未开启的工作空间：前台对话默认挂载全套工具（含 hub_enable），但零系统提示词和零轮次注入
+    // 未开启的工作空间：前台对话默认挂载全套工具（含 hub_enable），仅注入极简待办路由提示，不注入主对话提示词且零轮次注入
     const openRes = (await openHook(
       {
         request: {
@@ -1325,7 +1327,8 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     const toolNames = openRes.tools.map((t) => t.name);
     expect(toolNames).toContain("hub_enable");
     expect(toolNames).toContain("hub_create_task");
-    expect(openRes.appendSystemPrompt).toBeUndefined();
+    expect(openRes.appendSystemPrompt).toEqual([TODO_ROUTING_SYSTEM_INSTRUCTIONS]);
+    expect(openRes.appendSystemPrompt).not.toContain(COORDINATOR_SYSTEM_INSTRUCTIONS);
 
     const promptBeforeEnable = await promptHook(
       {
@@ -2194,5 +2197,193 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     });
     const afterArchive = await service.buildSnapshot(paseo, "wks_ios", { readOnly: true });
     expect(afterArchive.tasks.find((t) => t.id === mrTask.id)?.status).toBe("watching");
+  });
+
+  test("injects concise todo routing prompt and auto-enables work item when calling hub_propose_tasks or hub_create_task directly", async () => {
+    const dirA = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-auto-todo-a-"));
+    const dirB = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-auto-todo-b-"));
+    tempDirs.push(dirA, dirB);
+
+    const now = new Date().toISOString();
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_fresh",
+          projectId: "proj_kmp",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dirA,
+          title: "fmkit E2E 调研",
+          branch: null,
+        },
+        {
+          id: "wks_multi",
+          projectId: "proj_kmp",
+          projectDisplayName: "Plaker KMP",
+          workspaceDirectory: dirB,
+          title: "多工作项共享区",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "agent_fresh",
+          workspaceId: "wks_fresh",
+          provider: "antigravity",
+          status: "running",
+          model: "gemini-4-neon",
+          title: "fmkit端到端AI实践分享",
+          cwd: dirA,
+          background: false,
+          updatedAt: now,
+        },
+        {
+          id: "agent_other_hub",
+          workspaceId: "wks_multi",
+          provider: "codex",
+          status: "idle",
+          model: "gpt-6.3-astra",
+          title: "质量专项主对话",
+          cwd: dirB,
+          background: false,
+          updatedAt: now,
+        },
+        {
+          id: "agent_independent",
+          workspaceId: "wks_multi",
+          provider: "antigravity",
+          status: "running",
+          model: "gemini-4-neon",
+          title: "独立待办探索对话",
+          cwd: dirB,
+          background: false,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const service = createService();
+    const activations: Array<{ hubId: string; enabled: boolean }> = [];
+    service.onActivation((ev) => activations.push({ hubId: ev.hubId, enabled: ev.enabled }));
+
+    const hooks = new Map<
+      string,
+      (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>
+    >();
+    attachHubHooks(
+      {
+        addHook(
+          name: string,
+          fn: (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>,
+        ) {
+          hooks.set(name, fn);
+          return () => hooks.delete(name);
+        },
+      } as unknown as Parameters<typeof attachHubHooks>[0],
+      service,
+    );
+
+    const openHook = hooks.get("agent.open.before")!;
+    const openRes = (await openHook(
+      {
+        request: {
+          agentId: "agent_fresh",
+          workspaceId: "wks_fresh",
+          background: false,
+          purpose: "interactive",
+          capabilities: { appendSystemPrompt: true },
+          labels: {},
+          metadata: {},
+          tools: [],
+          appendSystemPrompt: [TODO_ROUTING_SYSTEM_INSTRUCTIONS],
+        },
+      },
+      { paseo },
+    )) as {
+      tools: Array<{
+        name: string;
+        execute: (
+          input: unknown,
+          ctx: { agent: { id: string; workspaceId: string; title: string }; paseo: PaseoApi },
+        ) => Promise<{ text: string; isError?: boolean }>;
+      }>;
+      appendSystemPrompt?: string[];
+    };
+
+    // 已存在时不重复追加，且路由口径遵循「除非用户明确指定了其他方式」
+    expect(TODO_ROUTING_SYSTEM_INSTRUCTIONS).toContain("除非用户明确指定了其他方式");
+    expect(openRes.appendSystemPrompt).toEqual([TODO_ROUTING_SYSTEM_INSTRUCTIONS]);
+
+    const proposeTool = openRes.tools.find((t) => t.name === "hub_propose_tasks")!;
+    const createTool = openRes.tools.find((t) => t.name === "hub_create_task")!;
+
+    // 1. 未开启工作项时直接调用 hub_propose_tasks：自动开启默认工作项并返回合规 proposal 载荷
+    const proposeRes = await proposeTool.execute(
+      {
+        items: [
+          { title: "接入常驻长连接快采", note: "把控件树采集降到百毫秒内" },
+          { title: "评估 AppBridge 白盒通道" },
+        ],
+      },
+      {
+        agent: { id: "agent_fresh", workspaceId: "wks_fresh", title: "fmkit端到端AI实践分享" },
+        paseo,
+      },
+    );
+    expect(proposeRes.isError).toBeUndefined();
+    const proposePayload = JSON.parse(proposeRes.text) as {
+      kind: string;
+      proposalId: string;
+      workspaceId: string;
+      items: Array<{ title: string }>;
+      autoEnabledHub?: { hubId: string; title: string; mode: string };
+    };
+    expect(proposePayload.kind).toBe("workspace-hub.proposal");
+    expect(proposePayload.items).toHaveLength(2);
+    expect(proposePayload.autoEnabledHub).toEqual({
+      hubId: "wks_fresh",
+      title: "fmkit E2E 调研",
+      mode: "workspace_default",
+    });
+    expect(activations.some((a) => a.hubId === "wks_fresh" && a.enabled)).toBe(true);
+
+    // 2. 多工作项共享区已有独立工作项 hub_existing，另一无关对话直接调 hub_create_task 时新建独立工作项，不污染已有工作项
+    const existingHub = await service.createHub(paseo, {
+      title: "质量专项",
+      homeWorkspaceId: "wks_multi",
+      initialAgentId: "agent_other_hub",
+      setAsCoordinator: true,
+    });
+    const directCreateRes = await createTool.execute(
+      { title: "调研 AppBridge 接入成本", status: "todo" },
+      {
+        agent: { id: "agent_independent", workspaceId: "wks_multi", title: "独立待办探索对话" },
+        paseo,
+      },
+    );
+    expect(directCreateRes.isError).toBeUndefined();
+    const createPayload = JSON.parse(directCreateRes.text) as {
+      ok: boolean;
+      code: string;
+      autoEnabledHub?: {
+        hubId: string;
+        title: string;
+        mode: string;
+        otherWorkspaceHubs?: Array<{ hubId: string; title: string }>;
+      };
+    };
+    expect(createPayload.ok).toBe(true);
+    expect(createPayload.autoEnabledHub?.mode).toBe("dedicated_work_item");
+    expect(createPayload.autoEnabledHub?.title).toBe("独立待办探索对话");
+    expect(createPayload.autoEnabledHub?.hubId).not.toBe(existingHub.hubId);
+    expect(createPayload.autoEnabledHub?.otherWorkspaceHubs).toEqual([
+      { hubId: existingHub.hubId, title: "质量专项" },
+    ]);
+
+    // 确认已有「质量专项」未被污染
+    const existingAfter = await service.buildSnapshot(paseo, "wks_multi", {
+      hubId: existingHub.hubId,
+      readOnly: true,
+    });
+    expect(existingAfter.tasks.some((t) => t.title.includes("AppBridge"))).toBe(false);
   });
 });
