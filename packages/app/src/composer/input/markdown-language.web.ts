@@ -128,6 +128,66 @@ class BulletWidget extends WidgetType {
   }
 }
 
+const ORDERED_MARKER_PARTS_RE = /^(\d+)([.)])$/;
+const ROMAN_NUMERALS: ReadonlyArray<readonly [number, string]> = [
+  [1000, "m"],
+  [900, "cm"],
+  [500, "d"],
+  [400, "cd"],
+  [100, "c"],
+  [90, "xc"],
+  [50, "l"],
+  [40, "xl"],
+  [10, "x"],
+  [9, "ix"],
+  [5, "v"],
+  [4, "iv"],
+  [1, "i"],
+];
+
+function formatLowerAlpha(value: number): string {
+  let remaining = value;
+  let out = "";
+  while (remaining > 0) {
+    remaining -= 1;
+    out = String.fromCharCode(97 + (remaining % 26)) + out;
+    remaining = Math.floor(remaining / 26);
+  }
+  return out;
+}
+
+function formatLowerRoman(value: number): string {
+  if (value <= 0 || value > 3999) return String(value);
+  let remaining = value;
+  let out = "";
+  for (const [unit, symbol] of ROMAN_NUMERALS) {
+    while (remaining >= unit) {
+      out += symbol;
+      remaining -= unit;
+    }
+  }
+  return out;
+}
+
+/**
+ * Formats an ordered list marker for Live Preview according to its ordered-list nesting depth
+ * (`1. -> a. -> i.`, cycling every 3 levels) while keeping raw CommonMark digits untouched.
+ */
+export function formatOrderedListMarker(rawMarker: string, orderedDepth: number): string {
+  if (orderedDepth <= 0) return rawMarker;
+  const styleLevel = orderedDepth % 3;
+  if (styleLevel === 0) return rawMarker;
+
+  const match = ORDERED_MARKER_PARTS_RE.exec(rawMarker);
+  if (!match) return rawMarker;
+  const value = Number.parseInt(match[1], 10);
+  if (value <= 0) return rawMarker;
+
+  const delim = match[2];
+  const formatted = styleLevel === 1 ? formatLowerAlpha(value) : formatLowerRoman(value);
+  return `${formatted}${delim}`;
+}
+
 class OrderedListMarkerWidget extends WidgetType {
   readonly markerText: string;
 
@@ -668,6 +728,32 @@ function countListAncestors(node: SyntaxNode): number {
   return count;
 }
 
+function countOrderedListAncestors(node: SyntaxNode): number {
+  let count = 0;
+  let cursor = node.parent;
+  while (cursor) {
+    if (cursor.name === "OrderedList") count += 1;
+    cursor = cursor.parent;
+  }
+  return count;
+}
+
+function resolvePendingOrderedListDepth(
+  doc: Text,
+  parentListItem: SyntaxNode | null,
+  indentColumn: number,
+  isInsideBlockquote: boolean,
+): number {
+  let cursor = parentListItem;
+  while (cursor) {
+    if (indentColumn >= getListItemContentColumn(doc, cursor, isInsideBlockquote)) {
+      return countOrderedListAncestors(cursor);
+    }
+    cursor = findAncestorNode(cursor, "ListItem");
+  }
+  return 0;
+}
+
 function findAncestorNode(node: SyntaxNode, name: string): SyntaxNode | null {
   let cursor = node.parent;
   while (cursor) {
@@ -782,6 +868,7 @@ function decorateListPrefixLine(
     depth: number;
     canSetListDepth: boolean;
     isOrdered: boolean;
+    orderedDepth?: number;
   },
 ): void {
   const {
@@ -794,11 +881,13 @@ function decorateListPrefixLine(
     depth,
     canSetListDepth,
     isOrdered,
+    orderedDepth = 0,
   } = options;
   ctx.decoratedListLines.add(lineNumber);
 
   if (isOrdered) {
-    const markerText = ctx.doc.sliceString(markFrom, markTo);
+    const rawMarkerText = ctx.doc.sliceString(markFrom, markTo);
+    const markerText = formatOrderedListMarker(rawMarkerText, orderedDepth);
     const olWidth = `${Math.max(1.75, markerText.length * 0.62 + 0.55).toFixed(2)}em`;
     ctx.markRanges.push(
       Decoration.line({
@@ -891,6 +980,11 @@ function decoratePendingParagraphListLines(
       );
       const replaceFrom = lineFrom + quotePrefixLen;
 
+      const isOrdered = marker[0] === "1";
+      const orderedDepth = isOrdered
+        ? resolvePendingOrderedListDepth(ctx.doc, parentListItem, indentColumn, isInsideBlockquote)
+        : 0;
+
       decorateListPrefixLine(ctx, {
         lineFrom,
         lineNumber,
@@ -900,7 +994,8 @@ function decoratePendingParagraphListLines(
         prefixTo,
         depth,
         canSetListDepth: true,
-        isOrdered: marker[0] === "1",
+        isOrdered,
+        orderedDepth,
       });
     },
   );
@@ -998,6 +1093,9 @@ function decorateListItemNode(ctx: LivePreviewContext, node: SyntaxNodeRef): voi
     return;
   }
 
+  const isOrdered = node.node.parent?.name === "OrderedList";
+  const orderedDepth = isOrdered ? Math.max(0, countOrderedListAncestors(node.node) - 1) : 0;
+
   decorateListPrefixLine(ctx, {
     lineFrom: line.from,
     lineNumber: line.number,
@@ -1007,7 +1105,8 @@ function decorateListItemNode(ctx: LivePreviewContext, node: SyntaxNodeRef): voi
     prefixTo: listMark.to + 1,
     depth,
     canSetListDepth: canHideIndent,
-    isOrdered: node.node.parent?.name === "OrderedList",
+    isOrdered,
+    orderedDepth,
   });
 }
 
@@ -1889,6 +1988,7 @@ interface ParsedMarkdownListLine {
   bulletChar?: string;
   bulletSpace?: string;
   orderedNumber?: number;
+  orderedNumberText?: string;
   orderedDelim?: string;
   orderedSpace?: string;
   taskSpace?: string;
@@ -1972,6 +2072,7 @@ function parseMarkdownListLine(lineText: string): ParsedMarkdownListLine | null 
       prefixEnd,
       contentColumn: indentColumn + numStr.length + orderedDelim.length + padWidth,
       orderedNumber: Number.parseInt(numStr, 10),
+      orderedNumberText: numStr,
       orderedDelim,
       orderedSpace,
       body,
@@ -2314,6 +2415,225 @@ export function computeMarkdownListIndentEdit(
   };
 }
 
+export interface MarkdownDocumentChange {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+export interface FencedCodeContext {
+  startLineNumber: number;
+  enclosingListItemIndentColumn: number | null;
+}
+
+export interface OrderedListRenumberOptions {
+  doc: Text;
+  startLineNumber: number;
+  quoteDepth: number;
+  targetIndentColumn: number;
+  delim: string;
+  startNumber: number;
+  prevOriginalNumber: number;
+  initialSawBlankLine?: boolean;
+  getFencedCodeContext?: (pos: number) => FencedCodeContext | null;
+}
+
+interface PendingChildIndentShift {
+  oldContentColumn: number;
+  newContentColumn: number;
+  delta: number;
+  needsShift: boolean;
+  insertPositions: number[];
+}
+
+function flushChildIndentShift(
+  shift: PendingChildIndentShift | null,
+  changes: MarkdownDocumentChange[],
+): void {
+  if (!shift || !shift.needsShift || shift.delta <= 0) return;
+  const spaces = " ".repeat(shift.delta);
+  for (const pos of shift.insertPositions) {
+    changes.push({ from: pos, to: pos, insert: spaces });
+  }
+}
+
+function recordChildIndentLine(
+  shift: PendingChildIndentShift | null,
+  lineIndent: number,
+  insertPos: number,
+): void {
+  if (!shift || lineIndent < shift.oldContentColumn) return;
+  if (lineIndent < shift.newContentColumn) {
+    shift.needsShift = true;
+  }
+  shift.insertPositions.push(insertPos);
+}
+
+interface OrderedSiblingMatch {
+  orderedNumber: number;
+  orderedNumberText: string;
+  markerStart: number;
+  contentColumn: number;
+}
+
+function isFenceInsideTargetList(options: {
+  doc: Text;
+  fenceContext: FencedCodeContext;
+  quoteDepth: number;
+  targetIndentColumn: number;
+}): boolean {
+  const { doc, fenceContext, quoteDepth, targetIndentColumn } = options;
+  if (fenceContext.enclosingListItemIndentColumn === null) return false;
+  if (fenceContext.enclosingListItemIndentColumn < targetIndentColumn) return false;
+  const fenceLine = doc.line(fenceContext.startLineNumber);
+  const { quotePrefix: fenceQuote } = splitBlockquotePrefix(fenceLine.text);
+  return countQuoteDepth(fenceQuote) === quoteDepth;
+}
+
+function parseSiblingOrderedItem(lineText: string, delim: string): OrderedSiblingMatch | null {
+  const parsed = parseMarkdownListLine(lineText);
+  if (
+    !parsed ||
+    parsed.kind !== "ordered" ||
+    parsed.orderedDelim !== delim ||
+    parsed.orderedNumber === undefined ||
+    parsed.orderedNumberText === undefined
+  ) {
+    return null;
+  }
+  return {
+    orderedNumber: parsed.orderedNumber,
+    orderedNumberText: parsed.orderedNumberText,
+    markerStart: parsed.markerStart,
+    contentColumn: parsed.contentColumn,
+  };
+}
+
+function applyOrderedItemRenumber(options: {
+  lineFrom: number;
+  item: OrderedSiblingMatch;
+  expectedNumber: number;
+  changes: MarkdownDocumentChange[];
+}): PendingChildIndentShift | null {
+  const { lineFrom, item, expectedNumber, changes } = options;
+  if (item.orderedNumber === expectedNumber) return null;
+
+  const nextNumText = String(expectedNumber);
+  const numFrom = lineFrom + item.markerStart;
+  const numTo = numFrom + item.orderedNumberText.length;
+  changes.push({ from: numFrom, to: numTo, insert: nextNumText });
+
+  const widthDelta = nextNumText.length - item.orderedNumberText.length;
+  if (widthDelta <= 0) return null;
+  return {
+    oldContentColumn: item.contentColumn,
+    newContentColumn: item.contentColumn + widthDelta,
+    delta: widthDelta,
+    needsShift: false,
+    insertPositions: [],
+  };
+}
+
+/**
+ * Collects minimal document edits to keep subsequent sibling ordered list items
+ * sequentially numbered after inserting, removing, indenting, or outdenting an item.
+ * When a renumbered item gains digits (e.g. `9.` -> `10.`), nested child lines whose
+ * indent would fall below the new CommonMark content column are shifted right to stay nested.
+ */
+export function collectOrderedListRenumberChanges(
+  options: OrderedListRenumberOptions,
+): MarkdownDocumentChange[] {
+  const { doc, startLineNumber, quoteDepth, targetIndentColumn, delim, getFencedCodeContext } =
+    options;
+  const changes: MarkdownDocumentChange[] = [];
+  let nextNumber = options.startNumber;
+  let prevOriginalNumber = options.prevOriginalNumber;
+  let sawBlankLine = options.initialSawBlankLine ?? false;
+  let activeShift: PendingChildIndentShift | null = null;
+
+  for (let num = startLineNumber; num <= doc.lines; num += 1) {
+    const line = doc.line(num);
+    const { quotePrefix, rest } = splitBlockquotePrefix(line.text);
+    if (countQuoteDepth(quotePrefix) !== quoteDepth) break;
+    if (rest.trim().length === 0) {
+      sawBlankLine = true;
+      continue;
+    }
+
+    const leading = rest.match(/^[ \t]*/)?.[0] ?? "";
+    const lineIndent = measureCommonMarkIndent(leading);
+    const contentStartPos = line.from + quotePrefix.length + leading.length;
+    const fenceContext = getFencedCodeContext?.(contentStartPos) ?? null;
+    if (fenceContext !== null) {
+      if (!isFenceInsideTargetList({ doc, fenceContext, quoteDepth, targetIndentColumn })) {
+        break;
+      }
+      recordChildIndentLine(activeShift, lineIndent, contentStartPos);
+      sawBlankLine = false;
+      continue;
+    }
+
+    if (lineIndent < targetIndentColumn) break;
+    if (lineIndent > targetIndentColumn) {
+      recordChildIndentLine(activeShift, lineIndent, contentStartPos);
+      sawBlankLine = false;
+      continue;
+    }
+
+    flushChildIndentShift(activeShift, changes);
+    activeShift = null;
+
+    const item = parseSiblingOrderedItem(line.text, delim);
+    if (!item) break;
+
+    // Preserve an intentional new list starting at `1.` after a blank line unless `1` was
+    // already the expected continuation of the preceding item (e.g. after `0.`).
+    if (sawBlankLine && item.orderedNumber === 1 && prevOriginalNumber + 1 !== 1) {
+      break;
+    }
+
+    const expectedNumber = nextNumber;
+    nextNumber += 1;
+    prevOriginalNumber = item.orderedNumber;
+    sawBlankLine = false;
+    activeShift = applyOrderedItemRenumber({
+      lineFrom: line.from,
+      item,
+      expectedNumber,
+      changes,
+    });
+  }
+
+  flushChildIndentShift(activeShift, changes);
+  return changes;
+}
+
+function findEnclosingFencedCodeContext(
+  view: MarkdownCommandView,
+  pos: number,
+): FencedCodeContext | null {
+  let node = syntaxTree(view.state).resolveInner(pos, 1);
+  while (node) {
+    if (node.name === "FencedCode") {
+      const doc = view.state.doc;
+      const startLineNumber = doc.lineAt(node.from).number;
+      const listItem = findAncestorNode(node, "ListItem");
+      let enclosingListItemIndentColumn: number | null = null;
+      if (listItem) {
+        const itemLine = doc.lineAt(listItem.from);
+        const parsedItem = parseMarkdownListLine(itemLine.text);
+        if (parsedItem) {
+          enclosingListItemIndentColumn = parsedItem.indentColumn;
+        }
+      }
+      return { startLineNumber, enclosingListItemIndentColumn };
+    }
+    if (!node.parent) break;
+    node = node.parent;
+  }
+  return null;
+}
+
 export function isPositionInsideFencedCode(view: MarkdownCommandView, pos: number): boolean {
   let node = syntaxTree(view.state).resolveInner(pos, -1);
   while (node) {
@@ -2324,6 +2644,272 @@ export function isPositionInsideFencedCode(view: MarkdownCommandView, pos: numbe
   return false;
 }
 
+interface OrderedMarkerRef {
+  number: number;
+  delim: string;
+}
+
+function findMatchingPrecedingOrderedNumber(
+  precedingItems: readonly MarkdownListAncestor[],
+  targetIndent: number,
+  delim: string,
+): number | null {
+  const sibling = findNearestPrecedingAtIndent(precedingItems, targetIndent);
+  if (
+    sibling?.kind === "ordered" &&
+    sibling.orderedDelim === delim &&
+    sibling.orderedNumber !== undefined
+  ) {
+    return sibling.orderedNumber;
+  }
+  return null;
+}
+
+function collectOutdentRenumberChanges(options: {
+  view: MarkdownCommandView;
+  nextLineNumber: number;
+  quoteDepth: number;
+  parsedBefore: ParsedMarkdownListLine;
+  parsedAfter: ParsedMarkdownListLine;
+  context: MarkdownListEditContext;
+}): MarkdownDocumentChange[] {
+  const { view, nextLineNumber, quoteDepth, parsedBefore, parsedAfter, context } = options;
+  const doc = view.state.doc;
+  if (nextLineNumber > doc.lines) return [];
+  const getFencedCodeContext = (pos: number) => findEnclosingFencedCodeContext(view, pos);
+  const changes: MarkdownDocumentChange[] = [];
+
+  if (
+    parsedBefore.kind === "ordered" &&
+    parsedBefore.orderedDelim !== undefined &&
+    parsedBefore.indentColumn > parsedAfter.indentColumn
+  ) {
+    // Remaining ordered items at the previous nested indent now start a fresh sublist under the outdented line.
+    changes.push(
+      ...collectOrderedListRenumberChanges({
+        doc,
+        startLineNumber: nextLineNumber,
+        quoteDepth,
+        targetIndentColumn: parsedBefore.indentColumn,
+        delim: parsedBefore.orderedDelim,
+        startNumber: 1,
+        prevOriginalNumber: parsedBefore.orderedNumber ?? 0,
+        getFencedCodeContext,
+      }),
+    );
+  }
+
+  if (
+    parsedAfter.kind === "ordered" &&
+    parsedAfter.orderedNumber !== undefined &&
+    parsedAfter.orderedDelim !== undefined
+  ) {
+    const prevOrderedNumber = findMatchingPrecedingOrderedNumber(
+      context.precedingItems,
+      parsedAfter.indentColumn,
+      parsedAfter.orderedDelim,
+    );
+    changes.push(
+      ...collectOrderedListRenumberChanges({
+        doc,
+        startLineNumber: nextLineNumber,
+        quoteDepth,
+        targetIndentColumn: parsedAfter.indentColumn,
+        delim: parsedAfter.orderedDelim,
+        startNumber: parsedAfter.orderedNumber + 1,
+        prevOriginalNumber: prevOrderedNumber ?? parsedAfter.orderedNumber,
+        getFencedCodeContext,
+      }),
+    );
+  }
+
+  return changes;
+}
+
+function collectNewlineRenumberChanges(options: {
+  view: MarkdownCommandView;
+  line: ReturnType<Text["line"]>;
+  column: number;
+  continuation: MarkdownNewlineContinuation;
+  context: MarkdownListEditContext;
+}): MarkdownDocumentChange[] {
+  const { view, line, column, continuation, context } = options;
+  const doc = view.state.doc;
+  const nextLineNumber = line.number + 1;
+  if (nextLineNumber > doc.lines) return [];
+
+  const parsedBefore = parseMarkdownListLine(line.text.slice(0, column));
+  if (!parsedBefore) return [];
+
+  const quoteDepth = countQuoteDepth(parsedBefore.quotePrefix);
+  const getFencedCodeContext = (pos: number) => findEnclosingFencedCodeContext(view, pos);
+
+  if (continuation.insert.startsWith("\n")) {
+    if (
+      parsedBefore.kind !== "ordered" ||
+      parsedBefore.orderedNumber === undefined ||
+      parsedBefore.orderedDelim === undefined
+    ) {
+      return [];
+    }
+    return collectOrderedListRenumberChanges({
+      doc,
+      startLineNumber: nextLineNumber,
+      quoteDepth,
+      targetIndentColumn: parsedBefore.indentColumn,
+      delim: parsedBefore.orderedDelim,
+      startNumber: parsedBefore.orderedNumber + 2,
+      prevOriginalNumber: parsedBefore.orderedNumber,
+      getFencedCodeContext,
+    });
+  }
+
+  const newLineText =
+    line.text.slice(0, continuation.replaceFrom) +
+    continuation.insert +
+    line.text.slice(continuation.replaceTo);
+  const newParsed = parseMarkdownListLine(newLineText);
+  if (!newParsed) {
+    if (
+      parsedBefore.kind !== "ordered" ||
+      parsedBefore.orderedNumber === undefined ||
+      parsedBefore.orderedDelim === undefined
+    ) {
+      return [];
+    }
+    const prevOrderedNumber = findMatchingPrecedingOrderedNumber(
+      context.precedingItems,
+      parsedBefore.indentColumn,
+      parsedBefore.orderedDelim,
+    );
+    const startNumber =
+      prevOrderedNumber !== null ? prevOrderedNumber + 1 : parsedBefore.orderedNumber;
+    return collectOrderedListRenumberChanges({
+      doc,
+      startLineNumber: nextLineNumber,
+      quoteDepth,
+      targetIndentColumn: parsedBefore.indentColumn,
+      delim: parsedBefore.orderedDelim,
+      startNumber,
+      prevOriginalNumber: parsedBefore.orderedNumber,
+      initialSawBlankLine: true,
+      getFencedCodeContext,
+    });
+  }
+
+  return collectOutdentRenumberChanges({
+    view,
+    nextLineNumber,
+    quoteDepth,
+    parsedBefore,
+    parsedAfter: newParsed,
+    context,
+  });
+}
+
+function findLazyContinuationOrderedNumber(options: {
+  view: MarkdownCommandView;
+  line: ReturnType<Text["line"]>;
+  quoteDepth: number;
+  targetIndentColumn: number;
+  delim: string;
+  context: MarkdownListEditContext;
+}): number | null {
+  const { view, line, quoteDepth, targetIndentColumn, delim, context } = options;
+  if (line.number <= 1) return null;
+  const prevLine = view.state.doc.line(line.number - 1);
+  const { quotePrefix: prevQuote, rest: prevRest } = splitBlockquotePrefix(prevLine.text);
+  if (countQuoteDepth(prevQuote) !== quoteDepth || prevRest.trim().length === 0) return null;
+
+  const prevLeading = prevRest.match(/^[ \t]*/)?.[0] ?? "";
+  const prevContentPos = prevLine.from + prevQuote.length + prevLeading.length;
+  if (findEnclosingFencedCodeContext(view, prevContentPos) !== null) return null;
+
+  return findMatchingPrecedingOrderedNumber(context.precedingItems, targetIndentColumn, delim);
+}
+
+function collectBackspaceRenumberChanges(options: {
+  view: MarkdownCommandView;
+  line: ReturnType<Text["line"]>;
+  blockEdit: MarkdownLineEdit;
+  context: MarkdownListEditContext;
+}): MarkdownDocumentChange[] {
+  const { view, line, blockEdit, context } = options;
+  const doc = view.state.doc;
+  const nextLineNumber = line.number + 1;
+  if (nextLineNumber > doc.lines) return [];
+
+  const parsedBefore = parseMarkdownListLine(line.text);
+  if (!parsedBefore) return [];
+
+  const quoteDepth = countQuoteDepth(parsedBefore.quotePrefix);
+  const newLineText =
+    line.text.slice(0, blockEdit.replaceFrom) +
+    blockEdit.insert +
+    line.text.slice(blockEdit.replaceTo);
+  const newParsed = parseMarkdownListLine(newLineText);
+
+  if (!newParsed) {
+    if (
+      parsedBefore.kind !== "ordered" ||
+      parsedBefore.orderedNumber === undefined ||
+      parsedBefore.orderedDelim === undefined
+    ) {
+      return [];
+    }
+    const getFencedCodeContext = (pos: number) => findEnclosingFencedCodeContext(view, pos);
+    const { rest: newRest } = splitBlockquotePrefix(newLineText);
+    if (newRest.trim().length === 0) {
+      const prevOrderedNumber = findMatchingPrecedingOrderedNumber(
+        context.precedingItems,
+        parsedBefore.indentColumn,
+        parsedBefore.orderedDelim,
+      );
+      const startNumber =
+        prevOrderedNumber !== null ? prevOrderedNumber + 1 : parsedBefore.orderedNumber;
+      return collectOrderedListRenumberChanges({
+        doc,
+        startLineNumber: nextLineNumber,
+        quoteDepth,
+        targetIndentColumn: parsedBefore.indentColumn,
+        delim: parsedBefore.orderedDelim,
+        startNumber,
+        prevOriginalNumber: parsedBefore.orderedNumber,
+        initialSawBlankLine: true,
+        getFencedCodeContext,
+      });
+    }
+
+    const lazyPrevNumber = findLazyContinuationOrderedNumber({
+      view,
+      line,
+      quoteDepth,
+      targetIndentColumn: parsedBefore.indentColumn,
+      delim: parsedBefore.orderedDelim,
+      context,
+    });
+    return collectOrderedListRenumberChanges({
+      doc,
+      startLineNumber: nextLineNumber,
+      quoteDepth,
+      targetIndentColumn: parsedBefore.indentColumn,
+      delim: parsedBefore.orderedDelim,
+      startNumber: lazyPrevNumber !== null ? lazyPrevNumber + 1 : 1,
+      prevOriginalNumber: parsedBefore.orderedNumber,
+      getFencedCodeContext,
+    });
+  }
+
+  return collectOutdentRenumberChanges({
+    view,
+    nextLineNumber,
+    quoteDepth,
+    parsedBefore,
+    parsedAfter: newParsed,
+    context,
+  });
+}
+
 export function insertMarkdownNewline(view: MarkdownCommandView): boolean {
   const { selection, doc } = view.state;
   if (selection.ranges.length !== 1 || !selection.main.empty) return false;
@@ -2331,17 +2917,25 @@ export function insertMarkdownNewline(view: MarkdownCommandView): boolean {
   if (isPositionInsideFencedCode(view, pos)) return false;
 
   const line = doc.lineAt(pos);
+  const column = pos - line.from;
   const { quotePrefix } = splitBlockquotePrefix(line.text);
   const context = collectMarkdownListContext(doc, line.number, quotePrefix, (lineFrom) =>
     isPositionInsideFencedCode(view, lineFrom),
   );
-  const continuation = computeMarkdownNewlineContinuation(line.text, pos - line.from, context);
+  const continuation = computeMarkdownNewlineContinuation(line.text, column, context);
   if (!continuation) return false;
 
   const from = line.from + continuation.replaceFrom;
   const to = line.from + continuation.replaceTo;
+  const renumberChanges = collectNewlineRenumberChanges({
+    view,
+    line,
+    column,
+    continuation,
+    context,
+  });
   view.dispatch({
-    changes: { from, to, insert: continuation.insert },
+    changes: [{ from, to, insert: continuation.insert }, ...renumberChanges],
     selection: { anchor: from + continuation.insert.length },
     scrollIntoView: true,
     userEvent: "input",
@@ -2377,8 +2971,14 @@ export function applyMarkdownBackspace(
     const to = line.from + blockEdit.replaceTo;
     const removed = to - from;
     const nextCursor = pos - removed + blockEdit.insert.length;
+    const renumberChanges = collectBackspaceRenumberChanges({
+      view,
+      line,
+      blockEdit,
+      context,
+    });
     view.dispatch({
-      changes: { from, to, insert: blockEdit.insert },
+      changes: [{ from, to, insert: blockEdit.insert }, ...renumberChanges],
       selection: { anchor: Math.max(line.from, nextCursor) },
       scrollIntoView: true,
       userEvent: "delete.backward",
@@ -2484,17 +3084,119 @@ function indentSingleListLine(
   const nextHead = range.empty
     ? nextAnchor
     : mapPositionAcrossListEdit(range.head, line.from, parsed.prefixEnd, edit);
+  const renumberChanges = collectSingleIndentRenumberChanges({
+    view,
+    line,
+    parsedBefore: parsed,
+    edit,
+    context,
+  });
   view.dispatch({
-    changes: {
-      from: line.from + edit.replaceFrom,
-      to: line.from + edit.replaceTo,
-      insert: edit.insert,
-    },
+    changes: [
+      {
+        from: line.from + edit.replaceFrom,
+        to: line.from + edit.replaceTo,
+        insert: edit.insert,
+      },
+      ...renumberChanges,
+    ],
     selection: { anchor: nextAnchor, head: nextHead },
     scrollIntoView: true,
     userEvent: "input.indent",
   });
   return true;
+}
+
+function collectSingleIndentRenumberChanges(options: {
+  view: MarkdownCommandView;
+  line: ReturnType<Text["line"]>;
+  parsedBefore: ParsedMarkdownListLine;
+  edit: MarkdownLineEdit;
+  context: MarkdownListEditContext;
+}): MarkdownDocumentChange[] {
+  const { view, line, parsedBefore, edit, context } = options;
+  const doc = view.state.doc;
+  const nextLineNumber = line.number + 1;
+  if (nextLineNumber > doc.lines) return [];
+
+  const newLineText =
+    line.text.slice(0, edit.replaceFrom) + edit.insert + line.text.slice(edit.replaceTo);
+  const parsedAfter = parseMarkdownListLine(newLineText);
+  if (!parsedAfter || parsedAfter.indentColumn <= parsedBefore.indentColumn) return [];
+
+  const quoteDepth = countQuoteDepth(parsedBefore.quotePrefix);
+  const getFencedCodeContext = (pos: number) => findEnclosingFencedCodeContext(view, pos);
+  const changes: MarkdownDocumentChange[] = [];
+
+  if (
+    parsedAfter.kind === "ordered" &&
+    parsedAfter.orderedNumber !== undefined &&
+    parsedAfter.orderedDelim !== undefined
+  ) {
+    changes.push(
+      ...collectOrderedListRenumberChanges({
+        doc,
+        startLineNumber: nextLineNumber,
+        quoteDepth,
+        targetIndentColumn: parsedAfter.indentColumn,
+        delim: parsedAfter.orderedDelim,
+        startNumber: parsedAfter.orderedNumber + 1,
+        prevOriginalNumber: 0,
+        getFencedCodeContext,
+      }),
+    );
+  }
+
+  if (
+    parsedBefore.kind === "ordered" &&
+    parsedBefore.orderedNumber !== undefined &&
+    parsedBefore.orderedDelim !== undefined
+  ) {
+    const prevOrderedNumber = findMatchingPrecedingOrderedNumber(
+      context.precedingItems,
+      parsedBefore.indentColumn,
+      parsedBefore.orderedDelim,
+    );
+    const startNumber =
+      prevOrderedNumber !== null ? prevOrderedNumber + 1 : parsedBefore.orderedNumber;
+    changes.push(
+      ...collectOrderedListRenumberChanges({
+        doc,
+        startLineNumber: nextLineNumber,
+        quoteDepth,
+        targetIndentColumn: parsedBefore.indentColumn,
+        delim: parsedBefore.orderedDelim,
+        startNumber,
+        prevOriginalNumber: parsedBefore.orderedNumber,
+        getFencedCodeContext,
+      }),
+    );
+  } else {
+    const prevOldSibling = findNearestPrecedingAtIndent(
+      context.precedingItems,
+      parsedBefore.indentColumn,
+    );
+    if (
+      prevOldSibling?.kind === "ordered" &&
+      prevOldSibling.orderedDelim !== undefined &&
+      prevOldSibling.orderedNumber !== undefined
+    ) {
+      changes.push(
+        ...collectOrderedListRenumberChanges({
+          doc,
+          startLineNumber: nextLineNumber,
+          quoteDepth,
+          targetIndentColumn: parsedBefore.indentColumn,
+          delim: prevOldSibling.orderedDelim,
+          startNumber: prevOldSibling.orderedNumber + 1,
+          prevOriginalNumber: prevOldSibling.orderedNumber,
+          getFencedCodeContext,
+        }),
+      );
+    }
+  }
+
+  return changes;
 }
 
 function collectSelectedListLines(
@@ -2547,9 +3249,12 @@ function indentMultiLineListSelection(
   const anchorQuoteDepth = countQuoteDepth(anchor.parsed.quotePrefix);
   const indentDelta = anchorTargetIndent - anchor.parsed.indentColumn;
   const baseIndentColumn = anchor.parsed.indentColumn;
-  const changes: Array<{ from: number; to: number; insert: string }> = [];
+  const selectedChanges: MarkdownDocumentChange[] = [];
   let runningOrderedNumber = computeNextOrderedNumberAtIndent(anchorContext, anchorTargetIndent);
   let orderedSequenceActive = true;
+  let firstRemovedBaseOrdered: OrderedMarkerRef | null = null;
+  let lastRemovedBaseOrdered: OrderedMarkerRef | null = null;
+  let lastAssignedTargetOrdered: OrderedMarkerRef | null = null;
 
   for (const entry of entries) {
     if (!entry.parsed) continue;
@@ -2563,7 +3268,14 @@ function indentMultiLineListSelection(
       const nextNum = orderedSequenceActive ? runningOrderedNumber : 1;
       runningOrderedNumber = nextNum + 1;
       orderedSequenceActive = true;
-      changes.push({
+      if (parsed.orderedNumber !== undefined && parsed.orderedDelim !== undefined) {
+        if (!firstRemovedBaseOrdered) {
+          firstRemovedBaseOrdered = { number: parsed.orderedNumber, delim: parsed.orderedDelim };
+        }
+        lastRemovedBaseOrdered = { number: parsed.orderedNumber, delim: parsed.orderedDelim };
+        lastAssignedTargetOrdered = { number: nextNum, delim: parsed.orderedDelim };
+      }
+      selectedChanges.push({
         from: line.from + parsed.quotePrefix.length,
         to: line.from + parsed.prefixEnd,
         insert: `${" ".repeat(targetIndent)}${nextNum}${parsed.orderedDelim}${parsed.orderedSpace}`,
@@ -2572,31 +3284,135 @@ function indentMultiLineListSelection(
     }
     if (parsed.indentColumn === baseIndentColumn) {
       orderedSequenceActive = false;
+      lastAssignedTargetOrdered = null;
     }
 
-    changes.push({
+    selectedChanges.push({
       from: line.from + parsed.quotePrefix.length,
       to: line.from + parsed.markerStart,
       insert: " ".repeat(targetIndent),
     });
   }
 
-  if (changes.length === 0) return true;
-  const tr = view.state.update({
-    changes,
+  if (selectedChanges.length === 0) return true;
+  const renumberChanges = collectMultiIndentRenumberChanges({
+    view,
+    nextLineNumber: lastLineNumber + 1,
+    quoteDepth: anchorQuoteDepth,
+    baseIndentColumn,
+    targetIndentColumn: anchorTargetIndent,
+    anchorContext,
+    firstRemovedBaseOrdered,
+    lastRemovedBaseOrdered,
+    lastAssignedTargetOrdered,
+  });
+  // Map selection across only the selected-line edits so a selection ending at the start
+  // of the next line does not expand into a renumbered marker on that line.
+  const selectionTr = view.state.update({
+    changes: selectedChanges,
     scrollIntoView: true,
     userEvent: "input.indent",
   });
   view.dispatch({
-    changes,
+    changes: [...selectedChanges, ...renumberChanges],
     selection: {
-      anchor: tr.changes.mapPos(range.anchor, 1),
-      head: tr.changes.mapPos(range.head, 1),
+      anchor: selectionTr.changes.mapPos(range.anchor, 1),
+      head: selectionTr.changes.mapPos(range.head, 1),
     },
     scrollIntoView: true,
     userEvent: "input.indent",
   });
   return true;
+}
+
+function collectMultiIndentRenumberChanges(options: {
+  view: MarkdownCommandView;
+  nextLineNumber: number;
+  quoteDepth: number;
+  baseIndentColumn: number;
+  targetIndentColumn: number;
+  anchorContext: MarkdownListEditContext;
+  firstRemovedBaseOrdered: OrderedMarkerRef | null;
+  lastRemovedBaseOrdered: OrderedMarkerRef | null;
+  lastAssignedTargetOrdered: OrderedMarkerRef | null;
+}): MarkdownDocumentChange[] {
+  const {
+    view,
+    nextLineNumber,
+    quoteDepth,
+    baseIndentColumn,
+    targetIndentColumn,
+    anchorContext,
+    firstRemovedBaseOrdered,
+    lastRemovedBaseOrdered,
+    lastAssignedTargetOrdered,
+  } = options;
+  const doc = view.state.doc;
+  if (nextLineNumber > doc.lines) return [];
+
+  const getFencedCodeContext = (pos: number) => findEnclosingFencedCodeContext(view, pos);
+  const changes: MarkdownDocumentChange[] = [];
+
+  if (lastAssignedTargetOrdered) {
+    changes.push(
+      ...collectOrderedListRenumberChanges({
+        doc,
+        startLineNumber: nextLineNumber,
+        quoteDepth,
+        targetIndentColumn,
+        delim: lastAssignedTargetOrdered.delim,
+        startNumber: lastAssignedTargetOrdered.number + 1,
+        prevOriginalNumber: 0,
+        getFencedCodeContext,
+      }),
+    );
+  }
+
+  const prevOldSibling = findNearestPrecedingAtIndent(
+    anchorContext.precedingItems,
+    baseIndentColumn,
+  );
+  if (
+    prevOldSibling?.kind === "ordered" &&
+    prevOldSibling.orderedDelim !== undefined &&
+    prevOldSibling.orderedNumber !== undefined
+  ) {
+    const delim = prevOldSibling.orderedDelim;
+    const prevOriginalNumber =
+      lastRemovedBaseOrdered?.delim === delim
+        ? lastRemovedBaseOrdered.number
+        : prevOldSibling.orderedNumber;
+    changes.push(
+      ...collectOrderedListRenumberChanges({
+        doc,
+        startLineNumber: nextLineNumber,
+        quoteDepth,
+        targetIndentColumn: baseIndentColumn,
+        delim,
+        startNumber: prevOldSibling.orderedNumber + 1,
+        prevOriginalNumber,
+        getFencedCodeContext,
+      }),
+    );
+  } else if (lastRemovedBaseOrdered) {
+    const delim = lastRemovedBaseOrdered.delim;
+    const startNumber =
+      firstRemovedBaseOrdered?.delim === delim ? firstRemovedBaseOrdered.number : 1;
+    changes.push(
+      ...collectOrderedListRenumberChanges({
+        doc,
+        startLineNumber: nextLineNumber,
+        quoteDepth,
+        targetIndentColumn: baseIndentColumn,
+        delim,
+        startNumber,
+        prevOriginalNumber: lastRemovedBaseOrdered.number,
+        getFencedCodeContext,
+      }),
+    );
+  }
+
+  return changes;
 }
 
 export function indentMarkdownListItem(view: MarkdownCommandView): boolean {

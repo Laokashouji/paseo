@@ -981,4 +981,135 @@ describe("ComposerMarkdownInput (web Live Preview)", () => {
       expect(widget?.textContent, `sample: ${JSON.stringify(sample)}`).toBe("◦");
     }
   });
+
+  it("auto-renumbers subsequent ordered items on Shift+Enter, Tab indent, Backspace, and supports single-step undo", async () => {
+    const initial = ["1. 第一项", "2. 第二项", "3. 第三项"].join("\n");
+    const mounted = mountEditor({ initialValue: initial, maxHeight: 300 });
+    const { container, inputRef } = mounted;
+    const handle = inputRef.current!;
+
+    const secondLineEnd = initial.indexOf("2. 第二项") + "2. 第二项".length;
+    act(() => {
+      handle.focus();
+      handle.setSelection({ start: secondLineEnd, end: secondLineEnd });
+    });
+
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe(["1. 第一项", "2. 第二项", "3. ", "4. 第三项"].join("\n"));
+    });
+    expect(
+      Array.from(container.querySelectorAll(".cm-md-ordered-widget")).map((el) => el.textContent),
+    ).toEqual(["1.", "2.", "3.", "4."]);
+
+    // Indenting the newly inserted item turns it into a nested `1.` (displayed as `a.`) and pulls `4.` back to `3.`.
+    await userEvent.keyboard("{Tab}");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe(["1. 第一项", "2. 第二项", "   1. ", "3. 第三项"].join("\n"));
+    });
+    expect(
+      Array.from(container.querySelectorAll(".cm-md-ordered-widget")).map((el) => el.textContent),
+    ).toEqual(["1.", "2.", "a.", "3."]);
+
+    // Backspace outdents `   1. ` back to `3. ` and bumps `3. 第三项` back to `4. 第三项`.
+    await userEvent.keyboard("{Backspace}");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe(["1. 第一项", "2. 第二项", "3. ", "4. 第三项"].join("\n"));
+    });
+
+    // Another Backspace removes `3. ` and restores `4. 第三项` to `3. 第三项`.
+    await userEvent.keyboard("{Backspace}");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe(["1. 第一项", "2. 第二项", "", "3. 第三项"].join("\n"));
+    });
+
+    // Verify single-step undo reverses both the newline insertion and subsequent renumbering together.
+    act(() => {
+      handle.replaceText(initial, { start: secondLineEnd, end: secondLineEnd });
+    });
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe(["1. 第一项", "2. 第二项", "3. ", "4. 第三项"].join("\n"));
+    });
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe(initial);
+    });
+  });
+
+  it("preserves nested list structure in CommonMark when renumbering crosses 9. -> 10.", async () => {
+    const initial = ["8. eighth", "9. ninth", "   - child"].join("\n");
+    const mounted = mountEditor({ initialValue: initial, maxHeight: 300 });
+    const { inputRef } = mounted;
+    const handle = inputRef.current!;
+
+    const line1End = "8. eighth".length;
+    act(() => {
+      handle.focus();
+      handle.setSelection({ start: line1End, end: line1End });
+    });
+
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}inserted");
+    await vi.waitFor(() => {
+      expect(handle.getText()).toBe(
+        ["8. eighth", "9. inserted", "10. ninth", "    - child"].join("\n"),
+      );
+    });
+
+    const renderedHtml = createAssistantMarkdownParser().render(handle.getText());
+    expect((renderedHtml.match(/<ol\b/g) ?? []).length).toBe(1);
+    expect((renderedHtml.match(/<ul>/g) ?? []).length).toBe(1);
+    expect(renderedHtml).toContain("<li>ninth\n<ul>\n<li>child</li>\n</ul>\n</li>");
+  });
+
+  it("displays nested ordered list markers as 1. -> a. -> i. while keeping CommonMark digits in raw text", () => {
+    const nested = [
+      "1. level 1",
+      "   1. level 2a",
+      "   2. level 2b",
+      "      1. level 3a",
+      "      2. level 3b",
+      "         1. level 4",
+      "2. level 1 next",
+    ].join("\n");
+    const mounted = mountEditor({ initialValue: nested, maxHeight: 360 });
+    const { container, inputRef } = mounted;
+    const handle = inputRef.current!;
+
+    expect(handle.getText()).toBe(nested);
+    expect(
+      Array.from(container.querySelectorAll(".cm-md-ordered-widget")).map((el) => el.textContent),
+    ).toEqual(["1.", "a.", "b.", "i.", "ii.", "1.", "2."]);
+
+    // Ordered list inside a bullet list starts at `1.`; an ordered list under an ordered ancestor uses `a.`.
+    const mixed = [
+      "- bullet",
+      "  1. under bullet",
+      "1. ordered",
+      "   - mid bullet",
+      "     1. nested",
+    ].join("\n");
+    act(() => {
+      handle.replaceText(mixed, { start: mixed.length, end: mixed.length });
+    });
+    expect(
+      Array.from(container.querySelectorAll(".cm-md-ordered-widget")).map((el) => el.textContent),
+    ).toEqual(["1.", "1.", "a."]);
+
+    // Pending empty nested ordered prefixes render the nested style immediately without flicker.
+    for (const [sample, expected] of [
+      ["1. first\n   1. ", ["1.", "a."]],
+      ["1. first\n   1. child\n      1. ", ["1.", "a.", "i."]],
+      ["1) first\n   1) child\n      1) grand", ["1)", "a)", "i)"]],
+      ["> 1. quoted\n>    1. nested", ["1.", "a."]],
+    ] as const) {
+      act(() => {
+        handle.replaceText(sample, { start: sample.length, end: sample.length });
+      });
+      expect(
+        Array.from(container.querySelectorAll(".cm-md-ordered-widget")).map((el) => el.textContent),
+        `sample: ${JSON.stringify(sample)}`,
+      ).toEqual(expected);
+    }
+  });
 });

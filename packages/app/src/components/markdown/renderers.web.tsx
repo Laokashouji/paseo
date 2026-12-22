@@ -385,6 +385,27 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
+const NESTED_ORDERED_LIST_STYLE_ID = "paseo-markdown-nested-ol-css";
+const NESTED_ORDERED_LIST_CSS = [
+  ".enrm-text ol { list-style-type: decimal; }",
+  ".enrm-text ol ol { list-style-type: lower-alpha; }",
+  ".enrm-text ol ol ol { list-style-type: lower-roman; }",
+  ".enrm-text ol ol ol ol { list-style-type: decimal; }",
+  ".enrm-text ol ol ol ol ol { list-style-type: lower-alpha; }",
+  ".enrm-text ol ol ol ol ol ol { list-style-type: lower-roman; }",
+].join("\n");
+
+function ensureNestedOrderedListStyles(): void {
+  if (typeof document === "undefined") return;
+  if (document.getElementById(NESTED_ORDERED_LIST_STYLE_ID) !== null) return;
+  const style = document.createElement("style");
+  style.id = NESTED_ORDERED_LIST_STYLE_ID;
+  style.textContent = NESTED_ORDERED_LIST_CSS;
+  document.head.appendChild(style);
+}
+
+ensureNestedOrderedListStyles();
+
 registerKaTeXStyleLoader(async () => {
   const mod = await import("./katex-styles.web");
   mod.ensureKaTeXStyles();
