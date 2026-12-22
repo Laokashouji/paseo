@@ -8,6 +8,7 @@ import { z } from "zod";
 import { TaskStatusSchema, type TaskStatus } from "../shared/schema.js";
 import {
   COORDINATOR_SYSTEM_INSTRUCTIONS,
+  TODO_ROUTING_SYSTEM_INSTRUCTIONS,
   formatSingleTaskDetail,
   formatTasksForTool,
 } from "./context-builder.js";
@@ -25,6 +26,18 @@ interface ToolTaskUpdateInput {
   deliverables?: string[];
   update?: string;
   agentId?: string | null;
+}
+
+function formatAutoEnabledHubMeta(ensured: Exclude<EnsuredTodoHub, { errorText: string }>) {
+  if (!ensured.autoEnabled) return undefined;
+  return {
+    hubId: ensured.rootId,
+    title: ensured.hubTitle,
+    mode: ensured.autoEnabledMode,
+    ...(ensured.otherWorkspaceHubs?.length
+      ? { otherWorkspaceHubs: ensured.otherWorkspaceHubs }
+      : {}),
+  };
 }
 
 function hasTaskFieldPatch(input: ToolTaskUpdateInput): boolean {
@@ -53,6 +66,66 @@ async function resolveAgentHubRoot(
     workspaceId: agent.workspaceId,
   });
   return resolved?.rootId ?? null;
+}
+
+type EnsuredTodoHub =
+  | {
+      rootId: string;
+      autoEnabled: boolean;
+      autoEnabledMode?: "workspace_default" | "dedicated_work_item";
+      hubTitle?: string;
+      otherWorkspaceHubs?: Array<{ hubId: string; title: string }>;
+    }
+  | { errorText: string };
+
+async function ensureAgentHubRootForTodo(
+  service: WorkspaceHubService,
+  paseo: PaseoApi,
+  agent: { id: string; workspaceId: string | null; title?: string | null },
+): Promise<EnsuredTodoHub> {
+  const existingRoot = await resolveAgentHubRoot(service, paseo, agent);
+  if (existingRoot) {
+    return { rootId: existingRoot, autoEnabled: false };
+  }
+
+  const workspaceId = agent.workspaceId?.trim() || null;
+  if (!workspaceId) {
+    return {
+      errorText:
+        '当前对话未绑定任何工作空间，请先调用 hub_enable(createNew=true, title="...") 创建工作项。',
+    };
+  }
+
+  const allHubs = await service.listHubs();
+  const sameWorkspaceHubs = allHubs.filter((h) => h.homeWorkspaceId === workspaceId);
+
+  if (sameWorkspaceHubs.length === 0) {
+    const snap = await service.setHubEnabled(paseo, {
+      workspaceId,
+      enabled: true,
+      initialAgentId: agent.id,
+    });
+    return {
+      rootId: snap.hubId || snap.rootWorkspaceId,
+      autoEnabled: true,
+      autoEnabledMode: "workspace_default",
+      hubTitle: snap.title,
+    };
+  }
+
+  // 同工作区已存在其他独立工作项但当前对话未加入时，为当前对话新建独立工作项避免串味污染
+  const snap = await service.createHub(paseo, {
+    title: agent.title?.trim() || "待办事项",
+    homeWorkspaceId: workspaceId,
+    initialAgentId: agent.id,
+  });
+  return {
+    rootId: snap.hubId || snap.rootWorkspaceId,
+    autoEnabled: true,
+    autoEnabledMode: "dedicated_work_item",
+    hubTitle: snap.title,
+    otherWorkspaceHubs: sameWorkspaceHubs.map((h) => ({ hubId: h.hubId, title: h.title })),
+  };
 }
 
 async function patchExistingToolTask(params: {
@@ -519,9 +592,9 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
 
   const hubCreateTask = defineAgentTool({
     name: "hub_create_task",
-    title: "Workspace Hub: Create or dispatch task",
+    title: "Workspace Hub: Create or dispatch task / todo",
     description:
-      "Create a task (or sub-task via parentTask) on the workspace board. Set spawnAgent=true to immediately launch a child conversation and auto-subscribe the caller to completion/error/input wakeups by default (pass subscribe=false to opt out), or pass agentId to bind an existing same-workspace or cross-workspace conversation.",
+      "Default tool for creating a todo/task (待办/任务) or sub-task (via parentTask) on the Paseo workspace board unless the user explicitly specifies another tool. Automatically enables a work item if this conversation is not yet in one. Set spawnAgent=true to launch a child conversation with auto-subscribed completion/error/input wakeups by default (pass subscribe=false to opt out), or pass agentId to bind an existing same-workspace or cross-workspace conversation.",
     input: z.object({
       title: z.string().min(1).describe("Concise task title"),
       description: z.string().optional().describe("Goal or implementation brief"),
@@ -563,17 +636,14 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe("Optional initial prompt for the spawned conversation"),
     }),
     async execute(input, { agent, paseo }) {
-      const rootId = await resolveAgentHubRoot(service, paseo, agent);
-      if (!rootId) {
-        return {
-          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
-          isError: true,
-        };
+      const ensured = await ensureAgentHubRootForTodo(service, paseo, agent);
+      if ("errorText" in ensured) {
+        return { text: ensured.errorText, isError: true };
       }
       const res = await service.createTask(
         paseo,
         {
-          workspaceId: rootId,
+          workspaceId: ensured.rootId,
           title: input.title,
           description: input.description,
           status: input.status,
@@ -595,6 +665,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
           ? "已自动订阅该子对话的生命周期通知：完成后、报错或需要输入时系统会自动唤醒你，无需轮询或再调用 subscribe_agent。"
           : "当前未订阅该子对话完成通知，如需完成自动唤醒请调用 subscribe_agent。";
       }
+      const autoEnabledHub = formatAutoEnabledHubMeta(ensured);
       return {
         text: JSON.stringify(
           {
@@ -603,6 +674,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
             taskId: res.taskId,
             agentId: res.agentId,
             workspaceId: res.workspaceId,
+            ...(autoEnabledHub ? { autoEnabledHub } : {}),
             ...(input.spawnAgent ? { subscribed: res.subscribed, guidance } : {}),
           },
           null,
@@ -616,7 +688,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     name: "hub_propose_tasks",
     title: "Workspace Hub: Propose todo candidates",
     description:
-      "Present a short interactive checklist of candidate todo items in the chat so the user can check which ones to add to the workspace todo list and advance them one by one.",
+      "Default tool in Paseo when the user asks to create a todo list (待办/待办清单) and advance items step by step, unless they explicitly specify another tool. Presents a short interactive checklist in chat so the user can check items into the workspace board; automatically enables a work item if not yet enabled.",
     input: z.object({
       items: z
         .array(
@@ -630,24 +702,23 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe("Candidate todo items for the user to select"),
     }),
     async execute({ items }, { agent, paseo }) {
-      const rootId = await resolveAgentHubRoot(service, paseo, agent);
-      if (!rootId) {
-        return {
-          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
-          isError: true,
-        };
+      const ensured = await ensureAgentHubRootForTodo(service, paseo, agent);
+      if ("errorText" in ensured) {
+        return { text: ensured.errorText, isError: true };
       }
       const proposal = await service.proposeTasks(paseo, {
-        workspaceId: rootId,
+        workspaceId: ensured.rootId,
         agentId: agent.id,
         items,
       });
+      const autoEnabledHub = formatAutoEnabledHubMeta(ensured);
       return {
         text: JSON.stringify({
           kind: "workspace-hub.proposal",
           proposalId: proposal.id,
           workspaceId: proposal.workspaceId,
           items: proposal.items,
+          ...(autoEnabledHub ? { autoEnabledHub } : {}),
         }),
       };
     },
@@ -688,8 +759,8 @@ export function attachHubHooks(
 ): () => void {
   const tools = createHubAgentTools(service);
 
-  // 对所有前台对话默认挂载 hub_* 工具，方便直接调用 hub_enable 开启并在同轮继续操作；
-  // 未开启的工作空间不注入主对话提示词，agent.prompt.before 也保持零注入。
+  // 对所有前台对话默认挂载 hub_* 工具，并注入极简待办路由提示（避免懒加载 MCP 场景被外部技能截胡）；
+  // 未开启工作项时仍不注入主对话提示词，agent.prompt.before 也保持零注入。
   const removeOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     if (request.background) return;
     const access = await service.resolveHubAccessForOpen(paseo, {
@@ -699,22 +770,26 @@ export function attachHubHooks(
       metadata: request.metadata,
     });
 
-    const shouldAppendCoordinatorPrompt =
+    const canAppendPrompt =
+      request.purpose === "interactive" && request.capabilities.appendSystemPrompt;
+    const nextPrompts = [...(request.appendSystemPrompt ?? [])];
+    if (canAppendPrompt && !nextPrompts.includes(TODO_ROUTING_SYSTEM_INSTRUCTIONS)) {
+      nextPrompts.push(TODO_ROUTING_SYSTEM_INSTRUCTIONS);
+    }
+    if (
+      canAppendPrompt &&
       access.enabled &&
       access.isCoordinator &&
-      request.purpose === "interactive" &&
-      request.capabilities.appendSystemPrompt;
+      !nextPrompts.includes(COORDINATOR_SYSTEM_INSTRUCTIONS)
+    ) {
+      nextPrompts.push(COORDINATOR_SYSTEM_INSTRUCTIONS);
+    }
 
     return {
       ...request,
       tools: [...request.tools, ...tools],
-      ...(shouldAppendCoordinatorPrompt
-        ? {
-            appendSystemPrompt: [
-              ...(request.appendSystemPrompt ?? []),
-              COORDINATOR_SYSTEM_INSTRUCTIONS,
-            ],
-          }
+      ...(nextPrompts.length > (request.appendSystemPrompt?.length ?? 0)
+        ? { appendSystemPrompt: nextPrompts }
         : {}),
     };
   });

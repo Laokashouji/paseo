@@ -95,6 +95,13 @@ function formatReminderTaskLine(
 }
 
 /**
+ * 前台对话通用的极简待办路由提示：避免 Antigravity 等懒加载 MCP 环境下，
+ * 模型看不到 hub_* 工具描述而被外部技能截胡「创建待办」意图。
+ */
+export const TODO_ROUTING_SYSTEM_INSTRUCTIONS =
+  "在 Paseo 环境中，当用户要求创建/记录待办、列出待办清单或一步步推进多件事项时，默认使用 Paseo 任务板工具（hub_propose_tasks 展示可勾选待办清单，或 hub_create_task 直接建任务；未开启工作项时会自动启用），除非用户明确指定了其他方式。";
+
+/**
  * 主对话的「偏紧版 A」分工约定：保留完整执行权限，但默认将耗时独立工作拆派出去，
  * 避免主对话上下文被命令日志塞爆或长时间阻塞并行协调。
  */
