@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createPaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { PluginTranslationRuntime, type PluginSubscribe } from "@getpaseo/plugin/client/host";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -83,6 +83,10 @@ vi.mock("@/runtime/host-runtime", async (importOriginal) => {
   };
 });
 
+import {
+  PluginWorkspaceRowBadgeItems,
+  usePluginWorkspaceRowBadgeItems,
+} from "../workspace-row-badge-items";
 import { PluginChatDockedItems } from "./index";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
@@ -187,11 +191,14 @@ async function createDecisionBoardInstalledPlugin(
   const clientBundle = compilePluginClientBundle(pluginDir);
 
   const watchObservers: Array<(payload: unknown) => void> = [];
+  const workspaceWatchObservers: Array<(payload: unknown) => void> = [];
   const invoke = vi.fn(invokeImpl);
 
   const subscribeImpl: PluginSubscribe = (method, _input, observer) => {
     if (method === "decision.watch") {
       watchObservers.push((payload) => observer.event(payload));
+    } else if (method === "decision.watch_workspaces") {
+      workspaceWatchObservers.push((payload) => observer.event(payload));
     }
     return Object.assign(() => undefined, {
       ready: Promise.resolve(),
@@ -224,6 +231,8 @@ async function createDecisionBoardInstalledPlugin(
     subscribe(contract: { name: string }, _input: unknown, onEvent: (payload: unknown) => void) {
       if (contract.name === "decision.watch") {
         watchObservers.push(onEvent);
+      } else if (contract.name === "decision.watch_workspaces") {
+        workspaceWatchObservers.push(onEvent);
       }
       return Object.assign(() => undefined, {
         ready: Promise.resolve(),
@@ -266,7 +275,13 @@ async function createDecisionBoardInstalledPlugin(
     queryClient: new QueryClient(),
   };
 
-  return { installed, invoke, watchObservers, cleanupPlugin: evaluated.cleanup };
+  return {
+    installed,
+    invoke,
+    watchObservers,
+    workspaceWatchObservers,
+    cleanupPlugin: evaluated.cleanup,
+  };
 }
 
 describe("PluginChatDockedItems with compiled decision-board plugin", () => {
@@ -402,5 +417,101 @@ describe("PluginChatDockedItems with compiled decision-board plugin", () => {
     });
     expect(view.queryByTestId("decision-board-collapsed")).toBeNull();
     expect(view.queryByTestId("decision-board-expanded")).toBeNull();
+  });
+
+  it("registers a workspace row badge and shares one host-level subscription across sidebar rows", async () => {
+    const harness = await createDecisionBoardInstalledPlugin(async () => ({}));
+    cleanupPlugin = harness.cleanupPlugin;
+    installedPluginsMock.current = [harness.installed];
+
+    expect(
+      harness.installed.workspaceRowBadgeItems.map(({ id, title, icon }) => ({ id, title, icon })),
+    ).toEqual([{ id: "decision-summary", title: "待决策提醒", icon: "CircleHelp" }]);
+
+    function SidebarBadgeProbe({ workspaceId }: { workspaceId: string }) {
+      const targets = usePluginWorkspaceRowBadgeItems(SERVER_ID);
+      return (
+        <div data-testid={`sidebar-row-${workspaceId}`}>
+          <PluginWorkspaceRowBadgeItems targets={targets} workspaceId={workspaceId} />
+        </div>
+      );
+    }
+
+    const view = render(
+      <QueryClientProvider client={harness.installed.queryClient}>
+        <SidebarBadgeProbe workspaceId="ws-1" />
+        <SidebarBadgeProbe workspaceId="ws-2" />
+      </QueryClientProvider>,
+    );
+
+    // 多个侧边栏工作区行共享同一条 decision.watch_workspaces 订阅
+    expect(harness.workspaceWatchObservers).toHaveLength(1);
+    expect(view.getByTestId("sidebar-row-ws-1").textContent).toBe("");
+    expect(view.getByTestId("sidebar-row-ws-2").textContent).toBe("");
+
+    // 推送多工作区汇总：ws-1 紧急待决策，ws-2 普通待决策
+    act(() => {
+      for (const push of harness.workspaceWatchObservers) {
+        push({
+          updatedAt: "2026-12-22T08:00:00.000Z",
+          workspaces: {
+            "ws-1": {
+              workspaceId: "ws-1",
+              pendingCount: 2,
+              urgentCount: 1,
+              submittedCount: 0,
+              activeAgentCount: 1,
+              updatedAt: "2026-12-22T08:00:00.000Z",
+            },
+            "ws-2": {
+              workspaceId: "ws-2",
+              pendingCount: 1,
+              urgentCount: 0,
+              submittedCount: 0,
+              activeAgentCount: 1,
+              updatedAt: "2026-12-22T08:00:00.000Z",
+            },
+          },
+        });
+      }
+    });
+
+    expect(view.getByTestId("sidebar-row-ws-1").textContent).toContain("待决策 2 · 1 紧急");
+    expect(view.getByTestId("sidebar-row-ws-2").textContent).toContain("待决策 1");
+
+    // ws-1 转为已提交执行中，ws-2 全部清零
+    act(() => {
+      for (const push of harness.workspaceWatchObservers) {
+        push({
+          updatedAt: "2026-12-22T08:05:00.000Z",
+          workspaces: {
+            "ws-1": {
+              workspaceId: "ws-1",
+              pendingCount: 0,
+              urgentCount: 0,
+              submittedCount: 1,
+              activeAgentCount: 1,
+              updatedAt: "2026-12-22T08:05:00.000Z",
+            },
+          },
+        });
+      }
+    });
+
+    expect(view.getByTestId("sidebar-row-ws-1").textContent).toContain("决策执行中 1");
+    expect(view.getByTestId("sidebar-row-ws-2").textContent).toBe("");
+
+    // 全部清零后徽标彻底消失
+    act(() => {
+      for (const push of harness.workspaceWatchObservers) {
+        push({
+          updatedAt: "2026-12-22T08:10:00.000Z",
+          workspaces: {},
+        });
+      }
+    });
+
+    expect(view.getByTestId("sidebar-row-ws-1").textContent).toBe("");
+    expect(view.getByTestId("sidebar-row-ws-2").textContent).toBe("");
   });
 });

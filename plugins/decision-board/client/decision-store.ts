@@ -1,10 +1,15 @@
 import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import { useEffect, useSyncExternalStore } from "react";
-import { watchDecisionBoardSubscription } from "../shared/rpc.js";
+import {
+  watchDecisionBoardSubscription,
+  watchWorkspaceDecisionsSubscription,
+} from "../shared/rpc.js";
 import {
   DECISION_CUSTOM_OPTION_VALUE,
   type DecisionBoardSnapshot,
   type DecisionItem,
+  type DecisionWorkspaceSummarySnapshot,
+  type WorkspaceDecisionSummary,
 } from "../shared/schema.js";
 
 const RELEASE_GRACE_MS = 5_000;
@@ -49,6 +54,12 @@ const EMPTY_UI_STATE: AgentDecisionUiState = {
 let boundClient: PluginClientContext | null = null;
 const entries = new Map<string, AgentBoardEntry>();
 const listenersByAgent = new Map<string, Set<() => void>>();
+
+let workspaceSummaries: Record<string, WorkspaceDecisionSummary> = {};
+let workspaceSummaryRefCount = 0;
+let workspaceSummarySub: PluginSubscriptionHandle | null = null;
+let workspaceSummaryReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+const listenersByWorkspace = new Map<string, Set<() => void>>();
 
 function getOrCreateEntry(agentId: string): AgentBoardEntry {
   let entry = entries.get(agentId);
@@ -427,6 +438,107 @@ function subscribeAgentKey(agentId: string, listener: () => void): () => void {
   };
 }
 
+function emitWorkspace(workspaceId: string): void {
+  const set = listenersByWorkspace.get(workspaceId);
+  if (!set) return;
+  for (const listener of set) {
+    listener();
+  }
+}
+
+function isSameWorkspaceSummary(
+  a: WorkspaceDecisionSummary | undefined,
+  b: WorkspaceDecisionSummary | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.workspaceId === b.workspaceId &&
+    a.pendingCount === b.pendingCount &&
+    a.urgentCount === b.urgentCount &&
+    a.submittedCount === b.submittedCount &&
+    a.activeAgentCount === b.activeAgentCount
+  );
+}
+
+export function publishWorkspaceDecisionSummaries(
+  snapshot: DecisionWorkspaceSummarySnapshot,
+): void {
+  const next: Record<string, WorkspaceDecisionSummary> = {};
+  const changedWorkspaceIds = new Set<string>();
+
+  for (const [workspaceId, incoming] of Object.entries(snapshot.workspaces)) {
+    if (incoming.pendingCount <= 0 && incoming.submittedCount <= 0) continue;
+    const prev = workspaceSummaries[workspaceId];
+    if (isSameWorkspaceSummary(prev, incoming)) {
+      next[workspaceId] = prev!;
+    } else {
+      next[workspaceId] = incoming;
+      changedWorkspaceIds.add(workspaceId);
+    }
+  }
+
+  for (const workspaceId of Object.keys(workspaceSummaries)) {
+    if (!(workspaceId in next)) {
+      changedWorkspaceIds.add(workspaceId);
+    }
+  }
+
+  workspaceSummaries = next;
+  for (const workspaceId of changedWorkspaceIds) {
+    emitWorkspace(workspaceId);
+  }
+}
+
+function startWorkspaceSummarySubscription(): void {
+  if (!boundClient || workspaceSummarySub) return;
+  workspaceSummarySub = boundClient.subscribe(
+    watchWorkspaceDecisionsSubscription,
+    {},
+    (snapshot) => {
+      publishWorkspaceDecisionSummaries(snapshot);
+    },
+  );
+}
+
+function retainWorkspaceSummaries(): () => void {
+  workspaceSummaryRefCount += 1;
+  if (workspaceSummaryReleaseTimer) {
+    clearTimeout(workspaceSummaryReleaseTimer);
+    workspaceSummaryReleaseTimer = null;
+  }
+  startWorkspaceSummarySubscription();
+
+  return () => {
+    workspaceSummaryRefCount = Math.max(0, workspaceSummaryRefCount - 1);
+    if (workspaceSummaryRefCount === 0 && workspaceSummarySub && !workspaceSummaryReleaseTimer) {
+      workspaceSummaryReleaseTimer = setTimeout(() => {
+        workspaceSummaryReleaseTimer = null;
+        if (workspaceSummaryRefCount === 0 && workspaceSummarySub) {
+          const handle = workspaceSummarySub;
+          workspaceSummarySub = null;
+          void handle.release().catch(() => {});
+        }
+      }, RELEASE_GRACE_MS);
+    }
+  };
+}
+
+function subscribeWorkspaceKey(workspaceId: string, listener: () => void): () => void {
+  let set = listenersByWorkspace.get(workspaceId);
+  if (!set) {
+    set = new Set();
+    listenersByWorkspace.set(workspaceId, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) {
+      listenersByWorkspace.delete(workspaceId);
+    }
+  };
+}
+
 export function initDecisionStore(client: PluginClientContext): () => void {
   boundClient = client;
   return () => {
@@ -446,6 +558,19 @@ export function initDecisionStore(client: PluginClientContext): () => void {
     }
     entries.clear();
     listenersByAgent.clear();
+
+    if (workspaceSummaryReleaseTimer) {
+      clearTimeout(workspaceSummaryReleaseTimer);
+      workspaceSummaryReleaseTimer = null;
+    }
+    if (workspaceSummarySub) {
+      const handle = workspaceSummarySub;
+      workspaceSummarySub = null;
+      void handle.release().catch(() => {});
+    }
+    workspaceSummaryRefCount = 0;
+    workspaceSummaries = {};
+    listenersByWorkspace.clear();
   };
 }
 
@@ -459,5 +584,18 @@ export function useAgentDecisionState(agentId: string): AgentDecisionUiState {
     (listener) => (agentId ? subscribeAgentKey(agentId, listener) : () => {}),
     () => (agentId ? (entries.get(agentId)?.state ?? EMPTY_UI_STATE) : EMPTY_UI_STATE),
     () => EMPTY_UI_STATE,
+  );
+}
+
+export function useWorkspaceDecisionSummary(workspaceId: string): WorkspaceDecisionSummary | null {
+  useEffect(() => {
+    if (!workspaceId) return;
+    return retainWorkspaceSummaries();
+  }, [workspaceId]);
+
+  return useSyncExternalStore(
+    (listener) => (workspaceId ? subscribeWorkspaceKey(workspaceId, listener) : () => {}),
+    () => (workspaceId ? (workspaceSummaries[workspaceId] ?? null) : null),
+    () => null,
   );
 }

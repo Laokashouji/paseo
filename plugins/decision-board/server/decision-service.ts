@@ -10,11 +10,15 @@ import {
   type DecisionOption,
   type DecisionPriority,
   type DecisionSelectionInput,
+  type DecisionWorkspaceSummarySnapshot,
   type StoredDecisionBoard,
   type SubmitDecisionsResult,
+  type WorkspaceDecisionSummary,
 } from "../shared/schema.js";
 import {
   createEmptyStoredBoard,
+  getDecisionBoardFileName,
+  listStoredBoardFileNames,
   readStoredBoard,
   withAgentBoardLock,
   writeStoredBoard,
@@ -22,6 +26,7 @@ import {
 
 type PaseoApi = PluginHandlerContext["paseo"];
 type BoardChangeListener = (agentId: string) => void;
+type WorkspaceSummaryChangeListener = () => void;
 
 export interface UpsertDecisionInput {
   id: string;
@@ -170,12 +175,30 @@ export function formatBoardForTool(snapshot: DecisionBoardSnapshot): string {
 
 export class DecisionBoardService {
   private readonly listeners = new Set<BoardChangeListener>();
+  private readonly workspaceSummaryListeners = new Set<WorkspaceSummaryChangeListener>();
 
   onChange(listener: BoardChangeListener): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  onWorkspaceSummaryChange(listener: WorkspaceSummaryChangeListener): () => void {
+    this.workspaceSummaryListeners.add(listener);
+    return () => {
+      this.workspaceSummaryListeners.delete(listener);
+    };
+  }
+
+  notifyWorkspaceSummariesChanged(): void {
+    for (const listener of this.workspaceSummaryListeners) {
+      try {
+        listener();
+      } catch {
+        // 忽略单个订阅方异常，避免影响其他观察者
+      }
+    }
   }
 
   private notifyChanged(agentId: string): void {
@@ -186,11 +209,87 @@ export class DecisionBoardService {
         // 忽略单个订阅方异常，避免影响其他观察者
       }
     }
+    this.notifyWorkspaceSummariesChanged();
   }
 
   async getSnapshot(agentId: string): Promise<DecisionBoardSnapshot> {
     const board = (await readStoredBoard(agentId)) ?? createEmptyStoredBoard(agentId);
     return buildDecisionSnapshot(board);
+  }
+
+  /**
+   * 汇总所有活跃前台对话的待决策与执行中数量，按 workspaceId 聚合供左侧目录徽标展示。
+   * 已归档对话、后台子 Agent 与空决策卡会自动排除，零决策文件时不触发对话列表查询。
+   */
+  async getWorkspaceSummaries(paseo: PaseoApi): Promise<DecisionWorkspaceSummarySnapshot> {
+    const storedFiles = await listStoredBoardFileNames();
+    if (storedFiles.size === 0) {
+      return {
+        workspaces: {},
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    const { entries } = await paseo.agents.list({ scope: "active" });
+    const candidates: Array<{ agentId: string; workspaceId: string }> = [];
+    for (const entry of entries) {
+      const agent = entry.agent;
+      if (agent.background || !agent.workspaceId) continue;
+      if (!storedFiles.has(getDecisionBoardFileName(agent.id))) continue;
+      candidates.push({ agentId: agent.id, workspaceId: agent.workspaceId });
+    }
+
+    if (candidates.length === 0) {
+      return {
+        workspaces: {},
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    const boards = await Promise.all(
+      candidates.map(async (candidate) => ({
+        workspaceId: candidate.workspaceId,
+        board: await readStoredBoard(candidate.agentId),
+      })),
+    );
+
+    const workspaces: Record<string, WorkspaceDecisionSummary> = {};
+    let latestUpdatedAt = "";
+
+    for (const { workspaceId, board } of boards) {
+      if (!board || board.items.length === 0) continue;
+      const snap = buildDecisionSnapshot(board);
+      if (snap.pendingCount === 0 && snap.submittedCount === 0) continue;
+
+      const existing = workspaces[workspaceId];
+      if (!existing) {
+        workspaces[workspaceId] = {
+          workspaceId,
+          pendingCount: snap.pendingCount,
+          urgentCount: snap.urgentCount,
+          submittedCount: snap.submittedCount,
+          activeAgentCount: 1,
+          updatedAt: snap.updatedAt,
+        };
+      } else {
+        existing.pendingCount += snap.pendingCount;
+        existing.urgentCount += snap.urgentCount;
+        existing.submittedCount += snap.submittedCount;
+        existing.activeAgentCount += 1;
+        if (snap.updatedAt > existing.updatedAt) {
+          existing.updatedAt = snap.updatedAt;
+        }
+      }
+
+      if (snap.updatedAt > latestUpdatedAt) {
+        latestUpdatedAt = snap.updatedAt;
+      }
+    }
+
+    return {
+      workspaces,
+      updatedAt: latestUpdatedAt || new Date().toISOString(),
+    };
   }
 
   async upsertDecision(agentId: string, input: UpsertDecisionInput): Promise<UpsertDecisionResult> {

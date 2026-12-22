@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   DecisionBoardSnapshotSchema,
   DecisionSelectionInputSchema,
+  DecisionWorkspaceSummarySnapshotSchema,
   SubmitDecisionsResultSchema,
 } from "./schema.js";
 
@@ -29,4 +30,16 @@ export const watchDecisionBoardSubscription = defineSubscription({
     agentId: z.string().min(1),
   }),
   event: DecisionBoardSnapshotSchema,
+});
+
+export const getWorkspaceDecisionsRpc = defineRpc({
+  name: "decision.get_workspace_summaries",
+  input: z.object({}),
+  output: DecisionWorkspaceSummarySnapshotSchema,
+});
+
+export const watchWorkspaceDecisionsSubscription = defineSubscription({
+  name: "decision.watch_workspaces",
+  input: z.object({}),
+  event: DecisionWorkspaceSummarySnapshotSchema,
 });

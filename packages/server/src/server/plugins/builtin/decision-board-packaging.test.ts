@@ -1,6 +1,6 @@
 import { cp } from "node:fs/promises";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createTempDir } from "../../../test-utils/temp-dir.js";
 import type { AgentPromptInput } from "../../agent/agent-sdk-types.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
@@ -113,12 +113,52 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
       ],
     });
 
-    // 3. 通过插件 RPC 读取快照
+    // 3. 通过插件 RPC 读取单对话快照与工作区汇总，并订阅工作区实时汇总流
+    const wsId = createdWs.workspace!.id;
     const snap = (await client.invokePluginRpc("decision-board", "decision.get_board", {
       agentId: agent.id,
     })) as { pendingCount: number; items: Array<{ id: string; revision: number }> };
     expect(snap.pendingCount).toBe(1);
     expect(snap.items[0]?.id).toBe("release-foundation");
+
+    const wsSummaryRpc = (await client.invokePluginRpc(
+      "decision-board",
+      "decision.get_workspace_summaries",
+      {},
+    )) as {
+      workspaces: Record<
+        string,
+        {
+          workspaceId: string;
+          pendingCount: number;
+          urgentCount: number;
+          submittedCount: number;
+          activeAgentCount: number;
+        }
+      >;
+    };
+    expect(wsSummaryRpc.workspaces[wsId]).toMatchObject({
+      workspaceId: wsId,
+      pendingCount: 1,
+      urgentCount: 1,
+      submittedCount: 0,
+      activeAgentCount: 1,
+    });
+
+    const watchedSummaries: Array<typeof wsSummaryRpc> = [];
+    const wsSub = client.observePluginRpc("decision-board", "decision.watch_workspaces", {});
+    wsSub.subscribe({
+      snapshot: () => undefined,
+      update: (message) => {
+        if (message.type === "plugin.rpc.event") {
+          watchedSummaries.push(message.payload.event as typeof wsSummaryRpc);
+        }
+      },
+    });
+    await wsSub.ready;
+    await vi.waitFor(() => {
+      expect(watchedSummaries.at(-1)?.workspaces[wsId]?.pendingCount).toBe(1);
+    });
 
     // 4. 活跃决策项存在时，下一轮发消息模型收到隐藏提醒，人类时间线无泄露
     await client.sendMessage(agent.id, "查一下当前状态");
@@ -128,7 +168,7 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
     expect(secondPrompt).toContain("<system-reminder>");
     expect(secondPrompt).toContain("[release-foundation]");
 
-    // 5. 通过 decision.submit RPC 提交决策，真实把消息发给 Agent 并将条目标记为 submitted
+    // 5. 通过 decision.submit RPC 提交决策，真实把消息发给 Agent 并将条目标记为 submitted，同时实时推送工作区汇总
     const submitRes = (await client.invokePluginRpc("decision-board", "decision.submit", {
       agentId: agent.id,
       selections: [
@@ -148,6 +188,16 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
     expect(submitRes.snapshot.pendingCount).toBe(0);
     expect(submitRes.snapshot.submittedCount).toBe(1);
 
+    await vi.waitFor(() => {
+      expect(watchedSummaries.at(-1)?.workspaces[wsId]).toMatchObject({
+        workspaceId: wsId,
+        pendingCount: 0,
+        urgentCount: 0,
+        submittedCount: 1,
+        activeAgentCount: 1,
+      });
+    });
+
     await client.waitForFinish(agent.id, 10_000);
     expect(receivedPrompts).toHaveLength(3);
     expect(promptToStrings(receivedPrompts[2]!).join("\n")).toContain(
@@ -160,6 +210,13 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
       .map((entry) => (entry.item.type === "user_message" ? entry.item.text : ""));
     expect(userMessages.some((text) => text.includes("<system-reminder>"))).toBe(false);
     expect(userMessages.some((text) => text.includes("[release-foundation]"))).toBe(true);
+
+    // 6. 归档该对话后，agent.archive.after 自动触发侧边栏汇总清零
+    await client.archiveAgent(agent.id);
+    await vi.waitFor(() => {
+      expect(watchedSummaries.at(-1)?.workspaces[wsId]).toBeUndefined();
+    });
+    await wsSub.release();
   } finally {
     await client.close();
     await daemon.close();
