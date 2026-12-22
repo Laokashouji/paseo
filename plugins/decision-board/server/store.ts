@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { StoredDecisionBoardSchema, type StoredDecisionBoard } from "../shared/schema.js";
@@ -16,8 +16,25 @@ function sanitizeAgentId(agentId: string): string {
   return agentId.replace(/[^a-zA-Z0-9._-]/g, "_");
 }
 
+export function getDecisionBoardAgentsDir(): string {
+  return path.join(getDecisionBoardStateDir(), "agents");
+}
+
+export function getDecisionBoardFileName(agentId: string): string {
+  return `${sanitizeAgentId(agentId)}.json`;
+}
+
 export function getDecisionBoardPath(agentId: string): string {
-  return path.join(getDecisionBoardStateDir(), "agents", `${sanitizeAgentId(agentId)}.json`);
+  return path.join(getDecisionBoardAgentsDir(), getDecisionBoardFileName(agentId));
+}
+
+export async function listStoredBoardFileNames(): Promise<Set<string>> {
+  try {
+    const names = await readdir(getDecisionBoardAgentsDir());
+    return new Set(names);
+  } catch {
+    return new Set();
+  }
 }
 
 export function createEmptyStoredBoard(agentId: string): StoredDecisionBoard {

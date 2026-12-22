@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatDecisionSidebarBadge } from "../client/sidebar-badge.js";
 import { DecisionBoardService, formatBoardForTool } from "../server/decision-service.js";
 import { DECISION_CUSTOM_OPTION_VALUE } from "../shared/schema.js";
 
@@ -24,19 +25,43 @@ afterEach(async () => {
   await rm(tempDir, { recursive: true, force: true });
 });
 
-function createMockPaseo(sendImpl?: (prompt: string) => Promise<void>): {
+function createMockPaseo(
+  options?:
+    | ((prompt: string) => Promise<void>)
+    | {
+        sendImpl?: (prompt: string) => Promise<void>;
+        activeAgents?: Array<{
+          id: string;
+          workspaceId: string | null;
+          background?: boolean;
+        }>;
+      },
+): {
   paseo: PluginHandlerContext["paseo"];
   sendSpy: ReturnType<typeof vi.fn>;
+  listSpy: ReturnType<typeof vi.fn>;
 } {
+  const sendImpl = typeof options === "function" ? options : options?.sendImpl;
+  const activeAgents = typeof options === "function" ? [] : (options?.activeAgents ?? []);
   const sendSpy = vi.fn(sendImpl ?? (async () => {}));
+  const listSpy = vi.fn(async () => ({
+    entries: activeAgents.map((agent) => ({
+      agent: {
+        id: agent.id,
+        workspaceId: agent.workspaceId,
+        background: agent.background ?? false,
+      },
+    })),
+  }));
   const paseo = {
     agents: {
+      list: listSpy,
       ref: () => ({
         send: sendSpy,
       }),
     },
   } as unknown as PluginHandlerContext["paseo"];
-  return { paseo, sendSpy };
+  return { paseo, sendSpy, listSpy };
 }
 
 describe("DecisionBoardService", () => {
@@ -256,5 +281,195 @@ describe("DecisionBoardService", () => {
         options: [{ value: DECISION_CUSTOM_OPTION_VALUE, label: "其他" }],
       }),
     ).rejects.toThrow("保留值");
+  });
+
+  it("aggregates active foreground workspace summaries and excludes archived, background, and empty boards", async () => {
+    const service = new DecisionBoardService();
+    let workspaceSummarySignals = 0;
+    const offSummary = service.onWorkspaceSummaryChange(() => {
+      workspaceSummarySignals += 1;
+    });
+
+    // 零落盘文件时短路返回，不触发 agents.list
+    const emptyMock = createMockPaseo({
+      activeAgents: [{ id: "agent-a1", workspaceId: "ws-a" }],
+    });
+    const emptySummary = await service.getWorkspaceSummaries(emptyMock.paseo);
+    expect(emptySummary.workspaces).toEqual({});
+    expect(emptyMock.listSpy).not.toHaveBeenCalled();
+
+    // ws-a 下有 2 个活跃对话，ws-b 下有 1 个仅执行中对话，另有后台对话、已归档对话与已清空对话
+    await service.upsertDecision("agent-a1", {
+      id: "urgent-1",
+      title: "紧急发版确认",
+      summary: "等待确认是否发布",
+      priority: "urgent",
+      options: [{ value: "ship", label: "发版", recommended: true }],
+    });
+    await service.upsertDecision("agent-a1", {
+      id: "normal-1",
+      title: "文案调整",
+      summary: "确认按钮文案",
+      options: [{ value: "ok", label: "确认" }],
+    });
+    await service.upsertDecision("agent-a2", {
+      id: "normal-2",
+      title: "依赖升级",
+      summary: "是否升级补丁版",
+      options: [{ value: "yes", label: "升级" }],
+    });
+    await service.upsertDecision("agent-a2", {
+      id: "submitted-a2",
+      title: "已提交项",
+      summary: "提交给 Agent 执行",
+      options: [{ value: "go", label: "执行" }],
+    });
+    const submitMock = createMockPaseo();
+    await service.submitDecisions(submitMock.paseo, {
+      agentId: "agent-a2",
+      selections: [{ itemId: "submitted-a2", expectedRevision: 1, optionValue: "go" }],
+    });
+
+    await service.upsertDecision("agent-b1", {
+      id: "submitted-b1",
+      title: "仅执行中",
+      summary: "已提交等待收口",
+      options: [{ value: "run", label: "执行" }],
+    });
+    await service.submitDecisions(submitMock.paseo, {
+      agentId: "agent-b1",
+      selections: [{ itemId: "submitted-b1", expectedRevision: 1, optionValue: "run" }],
+    });
+
+    await service.upsertDecision("agent-bg", {
+      id: "bg-item",
+      title: "后台子对话",
+      summary: "不应统计到侧边栏",
+      options: [{ value: "x", label: "忽略" }],
+    });
+    await service.upsertDecision("agent-archived", {
+      id: "arch-item",
+      title: "已归档对话",
+      summary: "不应统计到侧边栏",
+      options: [{ value: "x", label: "忽略" }],
+    });
+    await service.upsertDecision("agent-empty", {
+      id: "temp-item",
+      title: "已清空",
+      summary: "会被移除",
+      options: [{ value: "x", label: "忽略" }],
+    });
+    await service.removeDecisions("agent-empty", ["temp-item"]);
+
+    expect(workspaceSummarySignals).toBeGreaterThanOrEqual(8);
+
+    const activeMock = createMockPaseo({
+      activeAgents: [
+        { id: "agent-a1", workspaceId: "ws-a" },
+        { id: "agent-a2", workspaceId: "ws-a" },
+        { id: "agent-b1", workspaceId: "ws-b" },
+        { id: "agent-bg", workspaceId: "ws-a", background: true },
+        { id: "agent-empty", workspaceId: "ws-c" },
+        { id: "agent-no-board", workspaceId: "ws-d" },
+      ],
+    });
+
+    const summary = await service.getWorkspaceSummaries(activeMock.paseo);
+    expect(activeMock.listSpy).toHaveBeenCalledWith({ scope: "active" });
+    expect(Object.keys(summary.workspaces).sort()).toEqual(["ws-a", "ws-b"]);
+    expect(summary.workspaces["ws-a"]).toMatchObject({
+      workspaceId: "ws-a",
+      pendingCount: 3,
+      urgentCount: 1,
+      submittedCount: 1,
+      activeAgentCount: 2,
+    });
+    expect(summary.workspaces["ws-b"]).toMatchObject({
+      workspaceId: "ws-b",
+      pendingCount: 0,
+      urgentCount: 0,
+      submittedCount: 1,
+      activeAgentCount: 1,
+    });
+
+    offSummary();
+  });
+
+  it("formats sidebar badges cleanly across urgent, normal, submitted-only, and empty states", () => {
+    expect(formatDecisionSidebarBadge(null)).toBeNull();
+    expect(
+      formatDecisionSidebarBadge({
+        workspaceId: "ws-0",
+        pendingCount: 0,
+        urgentCount: 0,
+        submittedCount: 0,
+        activeAgentCount: 0,
+        updatedAt: "2026-12-22T00:00:00.000Z",
+      }),
+    ).toBeNull();
+
+    expect(
+      formatDecisionSidebarBadge({
+        workspaceId: "ws-1",
+        pendingCount: 2,
+        urgentCount: 2,
+        submittedCount: 0,
+        activeAgentCount: 1,
+        updatedAt: "2026-12-22T00:00:00.000Z",
+      }),
+    ).toEqual({
+      icon: "CircleAlert",
+      label: "待决策 2 · 紧急",
+      tone: "danger",
+      accessibilityLabel: "待决策 2 项，其中 2 项紧急",
+    });
+
+    expect(
+      formatDecisionSidebarBadge({
+        workspaceId: "ws-2",
+        pendingCount: 3,
+        urgentCount: 1,
+        submittedCount: 1,
+        activeAgentCount: 2,
+        updatedAt: "2026-12-22T00:00:00.000Z",
+      }),
+    ).toEqual({
+      icon: "CircleAlert",
+      label: "待决策 3 · 1 紧急",
+      tone: "danger",
+      accessibilityLabel: "待决策 3 项，其中 1 项紧急，另有 1 项执行中",
+    });
+
+    expect(
+      formatDecisionSidebarBadge({
+        workspaceId: "ws-3",
+        pendingCount: 2,
+        urgentCount: 0,
+        submittedCount: 0,
+        activeAgentCount: 1,
+        updatedAt: "2026-12-22T00:00:00.000Z",
+      }),
+    ).toEqual({
+      icon: "CircleHelp",
+      label: "待决策 2",
+      tone: "warning",
+      accessibilityLabel: "待决策 2 项",
+    });
+
+    expect(
+      formatDecisionSidebarBadge({
+        workspaceId: "ws-4",
+        pendingCount: 0,
+        urgentCount: 0,
+        submittedCount: 1,
+        activeAgentCount: 1,
+        updatedAt: "2026-12-22T00:00:00.000Z",
+      }),
+    ).toEqual({
+      icon: "Clock",
+      label: "决策执行中 1",
+      tone: "info",
+      accessibilityLabel: "决策执行中 1 项",
+    });
   });
 });

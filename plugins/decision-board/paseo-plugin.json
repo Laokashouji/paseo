@@ -1,7 +1,7 @@
 {
   "id": "decision-board",
   "name": "Decision Board",
-  "description": "单对话底部常驻可折叠决策卡：支持原地增改删待拍板事项、展开查看完整依据与分批点选提交",
+  "description": "单对话底部常驻可折叠决策卡与左侧目录待决策徽标：支持原地增改删待拍板事项、工作区实时汇总提醒、展开查看完整依据与分批点选提交",
   "requirements": {
     "paseo": ">=0.21.5"
   }

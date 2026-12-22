@@ -133,6 +133,9 @@ export function attachDecisionBoardHooks(
   // 默认对所有前台对话启用（后台子 Agent 不挂载，避免污染或干扰主对话）
   const removeOpen = server.addHook("agent.open.before", async ({ request }) => {
     if (request.background) return;
+    if (request.reason === "resume" || request.reason === "import") {
+      service.notifyWorkspaceSummariesChanged();
+    }
     return {
       ...request,
       tools: [...request.tools, ...tools],
@@ -159,8 +162,24 @@ export function attachDecisionBoardHooks(
     };
   });
 
+  // 对话或工作区归档/关闭时及时刷新左侧目录待决策汇总，避免残留已归档对话计数
+  const removeArchive = server.addHook("agent.archive.after", async ({ agent }) => {
+    if (agent.background) return;
+    service.notifyWorkspaceSummariesChanged();
+  });
+  const removeClose = server.addHook("agent.close.after", async ({ agent }) => {
+    if (agent.background) return;
+    service.notifyWorkspaceSummariesChanged();
+  });
+  const removeWorkspaceArchive = server.addHook("workspace.archive.after", async () => {
+    service.notifyWorkspaceSummariesChanged();
+  });
+
   return () => {
     removeOpen();
     removePrompt();
+    removeArchive();
+    removeClose();
+    removeWorkspaceArchive();
   };
 }

@@ -64,6 +64,24 @@ export const DecisionBoardSnapshotSchema = z.object({
 });
 export type DecisionBoardSnapshot = z.infer<typeof DecisionBoardSnapshotSchema>;
 
+export const WorkspaceDecisionSummarySchema = z.object({
+  workspaceId: z.string(),
+  pendingCount: z.number().int().nonnegative(),
+  urgentCount: z.number().int().nonnegative(),
+  submittedCount: z.number().int().nonnegative(),
+  activeAgentCount: z.number().int().nonnegative(),
+  updatedAt: z.string(),
+});
+export type WorkspaceDecisionSummary = z.infer<typeof WorkspaceDecisionSummarySchema>;
+
+export const DecisionWorkspaceSummarySnapshotSchema = z.object({
+  workspaces: z.record(z.string(), WorkspaceDecisionSummarySchema),
+  updatedAt: z.string(),
+});
+export type DecisionWorkspaceSummarySnapshot = z.infer<
+  typeof DecisionWorkspaceSummarySnapshotSchema
+>;
+
 export const DecisionSelectionInputSchema = z.object({
   itemId: z.string().trim().min(1).max(80),
   expectedRevision: z.number().int().positive(),
