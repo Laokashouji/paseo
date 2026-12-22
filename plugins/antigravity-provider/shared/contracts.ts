@@ -6,6 +6,10 @@ export const SWARM_PANEL_ID = "swarm";
 export const ARTIFACTS_PANEL_ID = "artifacts";
 export const ARTIFACT_TIMELINE_KIND = "antigravity-artifact";
 export const SWARM_TIMELINE_KIND = "antigravity-swarm";
+export const EMBED_TIMELINE_KIND = "antigravity-embed";
+
+export const ArtifactContentKindSchema = z.enum(["text", "markdown", "html", "image"]);
+export type ArtifactContentKind = z.infer<typeof ArtifactContentKindSchema>;
 
 export const SwarmMemberStateSchema = z.enum(["working", "waiting", "killed", "stopped"]);
 export type SwarmMemberState = z.infer<typeof SwarmMemberStateSchema>;
@@ -24,6 +28,7 @@ export const SwarmMemberSchema = z.object({
   activity: z.string().nullable().optional(),
   unreadCount: z.number().int().nonnegative().optional(),
   isSupportRole: z.boolean().optional(),
+  narratorNow: z.string().nullable().optional(),
 });
 export type SwarmMember = z.infer<typeof SwarmMemberSchema>;
 
@@ -34,8 +39,19 @@ export const SwarmPostSchema = z.object({
   text: z.string(),
   time: z.string().nullable(),
   kind: z.string().nullable().optional(),
+  channel: z.string().optional(),
+  channelMentions: z.array(z.string()).optional(),
+  isControl: z.boolean().optional(),
 });
 export type SwarmPost = z.infer<typeof SwarmPostSchema>;
+
+export const SwarmChannelSchema = z.object({
+  name: z.string(),
+  topic: z.string().nullable(),
+  archived: z.boolean(),
+  postCount: z.number().int().nonnegative(),
+});
+export type SwarmChannel = z.infer<typeof SwarmChannelSchema>;
 
 export const SwarmPlanSchema = z.object({
   goalTitle: z.string().nullable(),
@@ -52,6 +68,132 @@ export const SwarmPlanSchema = z.object({
 });
 export type SwarmPlan = z.infer<typeof SwarmPlanSchema>;
 
+export const SwarmNarratorRefSchema = z.object({
+  seq: z.number().int().positive().optional(),
+  member: z.string().optional(),
+});
+export type SwarmNarratorRef = z.infer<typeof SwarmNarratorRefSchema>;
+
+export const SwarmNarratorActionSchema = z.object({
+  type: z.enum(["open_conv", "board_post", "url", "file"]),
+  target: z.union([z.string(), z.number()]),
+  label: z.string(),
+});
+export type SwarmNarratorAction = z.infer<typeof SwarmNarratorActionSchema>;
+
+export const SwarmNarratorShortCopySchema = z.object({
+  title: z.string(),
+  line: z.string(),
+});
+
+export const SwarmNarratorAttentionKindSchema = z.enum([
+  "decision",
+  "failure",
+  "review",
+  "stuck",
+  "quota",
+  "error",
+  "fyi",
+]);
+export type SwarmNarratorAttentionKind = z.infer<typeof SwarmNarratorAttentionKindSchema>;
+
+export const SwarmNarratorWorkstreamStateSchema = z.enum([
+  "queued",
+  "active",
+  "blocked",
+  "review",
+  "done",
+  "failed",
+]);
+export type SwarmNarratorWorkstreamState = z.infer<typeof SwarmNarratorWorkstreamStateSchema>;
+
+export const SwarmNarratorAttentionSchema = z.object({
+  id: z.string(),
+  kind: SwarmNarratorAttentionKindSchema,
+  severity: z.enum(["high", "med", "low"]),
+  title: z.string(),
+  why: z.string(),
+  short: SwarmNarratorShortCopySchema.nullable(),
+  refs: z.array(SwarmNarratorRefSchema),
+  actions: z.array(SwarmNarratorActionSchema),
+});
+export type SwarmNarratorAttention = z.infer<typeof SwarmNarratorAttentionSchema>;
+
+export const SwarmNarratorWorkstreamSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  owners: z.array(z.string()),
+  state: SwarmNarratorWorkstreamStateSchema,
+  note: z.string(),
+  short: SwarmNarratorShortCopySchema.nullable(),
+  progress: z
+    .object({
+      done: z.number().int().nonnegative(),
+      total: z.number().int().positive(),
+    })
+    .nullable(),
+  refs: z.array(SwarmNarratorRefSchema),
+});
+export type SwarmNarratorWorkstream = z.infer<typeof SwarmNarratorWorkstreamSchema>;
+
+export const SwarmNarratorThreadSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  goal: z.string().nullable(),
+  now: z.string().nullable(),
+  workstreams: z.array(z.string()),
+  attention: z.array(z.string()),
+});
+export type SwarmNarratorThread = z.infer<typeof SwarmNarratorThreadSchema>;
+
+export const SwarmNarratorNoteItemSchema = z.object({
+  id: z.string(),
+  text: z.string(),
+  refs: z.array(SwarmNarratorRefSchema),
+});
+
+export const SwarmNarratorReelFrameSchema = z.object({
+  path: z.string(),
+  seq: z.number().int().positive().nullable(),
+  caption: z.string(),
+});
+export type SwarmNarratorReelFrame = z.infer<typeof SwarmNarratorReelFrameSchema>;
+
+export const SwarmNarratorViewSchema = z.object({
+  asOfSeq: z.number().int().nonnegative().nullable(),
+  updatedAt: z.string().nullable(),
+  headline: z.string().nullable(),
+  runningSummary: z.string().nullable(),
+  phase: z
+    .object({
+      label: z.string(),
+      index: z.number().int().positive(),
+      total: z.number().int().positive(),
+    })
+    .nullable(),
+  goal: z
+    .object({
+      title: z.string(),
+      line: z.string().nullable(),
+    })
+    .nullable(),
+  now: z.record(z.string(), z.string()),
+  attention: z.array(SwarmNarratorAttentionSchema),
+  workstreams: z.array(SwarmNarratorWorkstreamSchema),
+  threads: z.array(SwarmNarratorThreadSchema),
+  milestones: z.array(SwarmNarratorNoteItemSchema),
+  risks: z.array(SwarmNarratorNoteItemSchema),
+  feedbackAck: z
+    .object({
+      throughSeq: z.number().int().nonnegative().nullable(),
+      text: z.string(),
+    })
+    .nullable(),
+  reel: z.array(SwarmNarratorReelFrameSchema),
+  hasCustomViewHtml: z.boolean(),
+});
+export type SwarmNarratorView = z.infer<typeof SwarmNarratorViewSchema>;
+
 export const SwarmEdgeSchema = z.object({
   from: z.string(),
   to: z.string(),
@@ -65,6 +207,8 @@ export const SwarmSnapshotSchema = z.object({
   active: z.boolean(),
   title: z.string().nullable(),
   plan: SwarmPlanSchema.nullable(),
+  view: SwarmNarratorViewSchema.nullable().optional(),
+  channels: z.array(SwarmChannelSchema).optional(),
   members: z.array(SwarmMemberSchema),
   posts: z.array(SwarmPostSchema),
   edges: z.array(SwarmEdgeSchema),
@@ -120,6 +264,25 @@ export const SwarmCardDataSchema = z.object({
 });
 export type SwarmCardData = z.infer<typeof SwarmCardDataSchema>;
 
+export const EmbedSegmentSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("markdown"),
+    text: z.string(),
+  }),
+  z.object({
+    type: z.literal("embed"),
+    src: z.string(),
+    fileName: z.string(),
+    kind: ArtifactContentKindSchema,
+  }),
+]);
+export type EmbedSegment = z.infer<typeof EmbedSegmentSchema>;
+
+export const EmbedCardDataSchema = z.object({
+  segments: z.array(EmbedSegmentSchema),
+});
+export type EmbedCardData = z.infer<typeof EmbedCardDataSchema>;
+
 export const watchSwarmStateSubscription = defineSubscription({
   name: "antigravity.swarm.watch",
   input: z.object({ agentId: z.string().min(1) }),
@@ -137,6 +300,31 @@ export const readWorkerTranscriptRpc = defineRpc({
     workerConversationId: z.string(),
     steps: z.array(WorkerTranscriptStepSchema),
     totalSteps: z.number().int().nonnegative(),
+  }),
+});
+
+export const readSwarmViewHtmlRpc = defineRpc({
+  name: "antigravity.swarm.view_html",
+  input: z.object({
+    agentId: z.string().min(1),
+  }),
+  output: z.object({
+    html: z.string().nullable(),
+  }),
+});
+
+export const readSwarmMediaRpc = defineRpc({
+  name: "antigravity.swarm.media",
+  input: z.object({
+    agentId: z.string().min(1),
+    path: z.string().min(1),
+  }),
+  output: z.object({
+    path: z.string(),
+    fileName: z.string(),
+    mimeType: z.string(),
+    dataUri: z.string().nullable(),
+    truncated: z.boolean(),
   }),
 });
 
@@ -160,6 +348,9 @@ export const readArtifactContentRpc = defineRpc({
     summary: z.string(),
     requestFeedback: z.boolean(),
     updatedAt: z.string().nullable(),
+    kind: ArtifactContentKindSchema.optional(),
+    mimeType: z.string().nullable().optional(),
+    dataUri: z.string().nullable().optional(),
   }),
 });
 

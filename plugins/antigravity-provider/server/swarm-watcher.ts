@@ -12,6 +12,13 @@ import type {
 } from "../shared/contracts.js";
 import { watchDirectoryWithPromotion } from "./dir-watcher.js";
 import { isUuidLike, resolveBrainDir } from "./session-registry.js";
+import {
+  deriveSwarmChannels,
+  extractChannelMentions,
+  findActiveNarratorConversationId,
+  readSwarmNarratorView,
+  resolveNarratorViewDir,
+} from "./swarm-view.js";
 
 const MENTION_PATTERN = /(^|[^\p{L}\p{N}_-])@([a-z0-9][a-z0-9_-]{0,23})(?![\p{L}\p{N}_-])/giu;
 const LEADING_MENTION_PREFIX = /^(?:\s*@[a-z0-9][a-z0-9_-]{0,23}(?![\p{L}\p{N}_-]))+/iu;
@@ -39,6 +46,8 @@ export function emptySwarmSnapshot(agentId: string, conversationId: string | nul
     active: false,
     title: null,
     plan: null,
+    view: null,
+    channels: [],
     members: [],
     posts: [],
     edges: [],
@@ -93,6 +102,41 @@ export function extractMentions(text: string, options?: ExtractMentionsOptions):
   return scanMentions(text, selfLower, allowed);
 }
 
+function summarizeBoardPosts(allPosts: readonly SwarmPost[]) {
+  let boardHead = 0;
+  let nonControlCount = 0;
+  const latestPostByAgent = new Map<string, SwarmPost>();
+  for (const post of allPosts) {
+    if (post.isControl) continue;
+    nonControlCount += 1;
+    if (post.seq > boardHead) boardHead = post.seq;
+    latestPostByAgent.set(post.agent, post);
+  }
+  return { boardHead, nonControlCount, latestPostByAgent };
+}
+
+function buildSwarmMtimeCandidates(swarmDir: string, viewDir: string | null): string[] {
+  const candidates = [
+    path.join(swarmDir, "board.jsonl"),
+    path.join(swarmDir, "members.json"),
+    path.join(swarmDir, "plan.json"),
+  ];
+  if (viewDir) {
+    candidates.push(path.join(viewDir, "view.json"), path.join(viewDir, "view.html"));
+  }
+  return candidates;
+}
+
+function resolveSwarmTitle(
+  rawRoster: { title: string | null } | null,
+  view: SwarmSnapshot["view"],
+  plan: SwarmPlan | null,
+): string | null {
+  if (rawRoster?.title) return rawRoster.title;
+  if (view?.goal?.title) return view.goal.title;
+  return plan?.goalTitle ?? null;
+}
+
 export async function readSwarmSnapshot(input: {
   agentId: string;
   conversationId: string;
@@ -119,32 +163,34 @@ export async function readSwarmSnapshot(input: {
 
   const plan = planRaw ? parseSwarmPlan(planRaw) : null;
   const rawRoster = membersRaw ? parseRawRoster(membersRaw) : null;
-  const knownNames = new Set(
-    Object.keys(rawRoster?.members ?? {}).map((name) => name.toLowerCase()),
-  );
-  const allPosts = boardRaw ? parseBoardPosts(boardRaw, knownNames) : [];
-  const boardHead = allPosts.reduce((max, post) => (post.seq > max ? post.seq : max), 0);
-  const latestPostByAgent = new Map<string, SwarmPost>();
-  for (const post of allPosts) {
-    latestPostByAgent.set(post.agent, post);
-  }
+  const rosterMembers = rawRoster?.members ?? {};
+  const knownNames = new Set(Object.keys(rosterMembers).map((name) => name.toLowerCase()));
+  const { posts: allPosts, rawRecords: rawBoardLines } = boardRaw
+    ? parseBoardPosts(boardRaw, knownNames)
+    : { posts: [], rawRecords: [] };
+  const channels = deriveSwarmChannels(rawBoardLines, allPosts);
+  const { boardHead, nonControlCount, latestPostByAgent } = summarizeBoardPosts(allPosts);
+
+  const narratorConvId = findActiveNarratorConversationId(rosterMembers);
+  const { view, viewDir } = await readSwarmNarratorView({
+    appDataDir: input.appDataDir,
+    swarmDir,
+    narratorConversationId: narratorConvId,
+  });
 
   const members = rawRoster
-    ? await resolveMembers(rawRoster.members, {
+    ? await resolveMembers(rosterMembers, {
         appDataDir: input.appDataDir,
         plan,
+        narratorNow: view?.now ?? null,
         latestPostByAgent,
         boardHead,
       })
     : [];
-  const title = rawRoster?.title ?? plan?.goalTitle ?? null;
+  const title = resolveSwarmTitle(rawRoster, view, plan);
   const edges = buildMentionEdges(allPosts, members);
   const posts = allPosts.length > MAX_BOARD_POSTS ? allPosts.slice(-MAX_BOARD_POSTS) : allPosts;
-  const updatedAt = await resolveLatestMtimeIso([
-    path.join(swarmDir, "board.jsonl"),
-    path.join(swarmDir, "members.json"),
-    path.join(swarmDir, "plan.json"),
-  ]);
+  const updatedAt = await resolveLatestMtimeIso(buildSwarmMtimeCandidates(swarmDir, viewDir));
 
   return {
     agentId: input.agentId,
@@ -152,10 +198,12 @@ export async function readSwarmSnapshot(input: {
     active: true,
     title,
     plan,
+    view,
+    channels,
     members,
     posts,
     edges,
-    totalPosts: allPosts.length,
+    totalPosts: nonControlCount,
     updatedAt,
   };
 }
@@ -178,12 +226,38 @@ export function watchSwarmDirectory(input: {
 
   let closed = false;
   let lastSerialized = "";
+  let watchedNarratorDir: string | null = null;
+  let narratorWatcher: { promote: () => void; stop: () => void } | null = null;
+
+  const ensureNarratorWatcher = (snapshot: SwarmSnapshot) => {
+    const narrator = snapshot.members.find(
+      (m) =>
+        m.state !== "killed" &&
+        m.conversationId &&
+        (m.role?.toLowerCase() === "narrator" || /^narrator(?:-\d+)?$/i.test(m.name)),
+    );
+    const targetDir = resolveNarratorViewDir(input.appDataDir, narrator?.conversationId ?? null);
+    if (targetDir === watchedNarratorDir) return;
+    narratorWatcher?.stop();
+    narratorWatcher = null;
+    watchedNarratorDir = targetDir;
+    if (!targetDir || closed) return;
+    const narratorBrainDir = path.dirname(targetDir);
+    narratorWatcher = watchDirectoryWithPromotion({
+      candidates: [targetDir, narratorBrainDir, brainRoot],
+      debounceMs: DEBOUNCE_MS,
+      onChange: () => {
+        void emitSnapshot();
+      },
+    });
+  };
 
   const emitSnapshot = async () => {
     if (closed) return;
     try {
       const snapshot = await readSwarmSnapshot(input);
       if (closed) return;
+      ensureNarratorWatcher(snapshot);
       const serialized = JSON.stringify(snapshot);
       if (serialized === lastSerialized) return;
       lastSerialized = serialized;
@@ -205,6 +279,8 @@ export function watchSwarmDirectory(input: {
 
   return () => {
     closed = true;
+    narratorWatcher?.stop();
+    narratorWatcher = null;
     watcher.stop();
   };
 }
@@ -330,36 +406,58 @@ function parseSystemStep(
   };
 }
 
-function parseBoardPosts(raw: string, knownNames: ReadonlySet<string>): SwarmPost[] {
+function resolvePostChannel(
+  item: Record<string, unknown>,
+  controlRec: Record<string, unknown> | null,
+): string {
+  const raw = readStr(item.channel) ?? (controlRec ? readStr(controlRec.channel) : null);
+  return raw ? raw.toLowerCase() : "main";
+}
+
+function parseBoardPosts(
+  raw: string,
+  knownNames: ReadonlySet<string>,
+): { posts: SwarmPost[]; rawRecords: Record<string, unknown>[] } {
   const posts: SwarmPost[] = [];
+  const rawRecords: Record<string, unknown>[] = [];
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
       const item = JSON.parse(trimmed) as Record<string, unknown>;
+      rawRecords.push(item);
       const seq = typeof item.seq === "number" ? item.seq : posts.length + 1;
       const agent =
         typeof item.agent === "string" && item.agent.trim() ? item.agent.trim() : "unknown";
       const text = typeof item.text === "string" ? item.text : "";
       const time = typeof item.time === "string" ? item.time : null;
       const kind = readStr(item.kind);
+      const controlRec = asRecord(item.control);
+      const isControl = controlRec !== null;
+      const channel = resolvePostChannel(item, controlRec);
+      const channelMentions = isControl ? [] : extractChannelMentions(text);
       posts.push({
         seq,
         agent,
-        mentions: extractMentions(text, {
-          knownNames,
-          selfAgent: agent,
-          leadingOnly: kind === "brief",
-        }),
+        mentions: isControl
+          ? []
+          : extractMentions(text, {
+              knownNames,
+              selfAgent: agent,
+              leadingOnly: kind === "brief",
+            }),
         text,
         time,
         kind,
+        channel,
+        ...(channelMentions.length > 0 ? { channelMentions } : {}),
+        ...(isControl ? { isControl: true } : {}),
       });
     } catch {
       // Skip incomplete trailing line mid-write.
     }
   }
-  return posts;
+  return { posts, rawRecords };
 }
 
 function parseRawRoster(
@@ -386,44 +484,14 @@ async function resolveMembers(
   context: {
     appDataDir: string;
     plan: SwarmPlan | null;
+    narratorNow: Readonly<Record<string, string>> | null;
     latestPostByAgent: ReadonlyMap<string, SwarmPost>;
     boardHead: number;
   },
 ): Promise<SwarmMember[]> {
   const entries = Object.entries(rawMembers);
   const resolved = await Promise.all(
-    entries.map(async ([name, entry]) => {
-      const conversationId = readStr(entry.conversation_id) ?? readStr(entry.conversationId);
-      const liveSummary =
-        conversationId && entry.killed !== true
-          ? await readWorkerLiveSummary(context.appDataDir, conversationId)
-          : null;
-      const latestPost = context.latestPostByAgent.get(name);
-      const waitSince = readWaitSince(entry);
-      const state = deriveMemberState(entry, waitSince, liveSummary?.state ?? null);
-      const role = readStr(entry.role);
-      const lastReadSeq = readNonNegInt(entry.last_read_seq ?? entry.lastReadSeq);
-      const unreadCount =
-        lastReadSeq !== null && context.boardHead > lastReadSeq
-          ? context.boardHead - lastReadSeq
-          : 0;
-      const member: SwarmMember = {
-        name,
-        conversationId,
-        model: readStr(entry.model) ?? readStr(entry.applied_model),
-        role,
-        state,
-        waitSince,
-        lastPostSeq: latestPost?.seq ?? null,
-        lastPostPreview: latestPost ? truncateText(latestPost.text, 140) : null,
-        taskSummary: context.plan?.tasks[name] ?? null,
-        stepCount: liveSummary?.stepCount ?? null,
-        activity: state === "working" ? (liveSummary?.activity ?? null) : null,
-        unreadCount,
-        isSupportRole: isSupportRoleMember(name, role),
-      };
-      return member;
-    }),
+    entries.map(([name, entry]) => resolveSingleMember(name, entry, context)),
   );
 
   resolved.sort((left, right) => {
@@ -442,6 +510,60 @@ function isSupportRoleMember(name: string, role: string | null): boolean {
   const lowerRole = role?.toLowerCase();
   if (lowerRole === "monitor" || lowerRole === "narrator") return true;
   return SUPPORT_ROLE_NAME.test(name);
+}
+
+interface ResolveMemberContext {
+  appDataDir: string;
+  plan: SwarmPlan | null;
+  narratorNow: Readonly<Record<string, string>> | null;
+  latestPostByAgent: ReadonlyMap<string, SwarmPost>;
+  boardHead: number;
+}
+
+function computeMemberUnreadCount(entry: Record<string, unknown>, boardHead: number): number {
+  const lastReadSeq = readNonNegInt(entry.last_read_seq ?? entry.lastReadSeq);
+  if (lastReadSeq === null || boardHead <= lastReadSeq) return 0;
+  return boardHead - lastReadSeq;
+}
+
+function resolveMemberLiveActivity(
+  state: SwarmMemberState,
+  liveSummary: WorkerLiveSummary | null,
+): string | null {
+  if (state !== "working" || !liveSummary) return null;
+  return liveSummary.activity;
+}
+
+async function resolveSingleMember(
+  name: string,
+  entry: Record<string, unknown>,
+  context: ResolveMemberContext,
+): Promise<SwarmMember> {
+  const conversationId = readStr(entry.conversation_id) ?? readStr(entry.conversationId);
+  const liveSummary =
+    conversationId && entry.killed !== true
+      ? await readWorkerLiveSummary(context.appDataDir, conversationId)
+      : null;
+  const latestPost = context.latestPostByAgent.get(name) ?? null;
+  const waitSince = readWaitSince(entry);
+  const state = deriveMemberState(entry, waitSince, liveSummary?.state ?? null);
+  const role = readStr(entry.role);
+  return {
+    name,
+    conversationId,
+    model: readStr(entry.model) ?? readStr(entry.applied_model),
+    role,
+    state,
+    waitSince,
+    lastPostSeq: latestPost ? latestPost.seq : null,
+    lastPostPreview: latestPost ? truncateText(latestPost.text, 140) : null,
+    taskSummary: context.plan?.tasks[name] ?? null,
+    stepCount: liveSummary ? liveSummary.stepCount : null,
+    activity: resolveMemberLiveActivity(state, liveSummary),
+    unreadCount: computeMemberUnreadCount(entry, context.boardHead),
+    isSupportRole: isSupportRoleMember(name, role),
+    narratorNow: context.narratorNow ? (context.narratorNow[name] ?? null) : null,
+  };
 }
 
 async function readWorkerLiveSummary(

@@ -1,14 +1,59 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { ArtifactsSnapshot, ArtifactSummary } from "../shared/contracts.js";
+import { fileURLToPath } from "node:url";
+import type {
+  ArtifactContentKind,
+  ArtifactsSnapshot,
+  ArtifactSummary,
+} from "../shared/contracts.js";
 import { watchDirectoryWithPromotion } from "./dir-watcher.js";
 import { resolveBrainDir, type AntigravitySessionRegistry } from "./session-registry.js";
 
 const DEBOUNCE_MS = 120;
 const MAX_ARTIFACT_BYTES = 512 * 1024;
+const MAX_IMAGE_ARTIFACT_BYTES = 8 * 1024 * 1024;
 const METADATA_SUFFIX = ".metadata.json";
+
+const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+};
+
+export function classifyArtifactFile(fileName: string): {
+  kind: ArtifactContentKind;
+  mimeType: string | null;
+} {
+  const ext = path.extname(fileName.trim()).toLowerCase();
+  if (ext === ".md" || ext === ".markdown" || ext === ".mdx") {
+    return { kind: "markdown", mimeType: "text/markdown" };
+  }
+  if (ext === ".html" || ext === ".htm") {
+    return { kind: "html", mimeType: "text/html" };
+  }
+  const imageMime = IMAGE_MIME_BY_EXT[ext];
+  if (imageMime) {
+    return { kind: "image", mimeType: imageMime };
+  }
+  return { kind: "text", mimeType: "text/plain" };
+}
+
+export function normalizeArtifactTargetPath(rawTarget: string): string {
+  const trimmed = rawTarget.trim();
+  if (trimmed.startsWith("file://")) {
+    try {
+      return fileURLToPath(trimmed);
+    } catch {
+      return decodeURIComponent(trimmed.slice("file://".length));
+    }
+  }
+  return trimmed;
+}
 
 export function emptyArtifactsSnapshot(
   agentId: string,
@@ -118,7 +163,7 @@ export async function readArtifactContent(input: {
   conversationId: string;
   appDataDir: string;
   targetPath: string;
-  registry: AntigravitySessionRegistry;
+  registry?: AntigravitySessionRegistry;
 }): Promise<{
   path: string;
   fileName: string;
@@ -127,31 +172,65 @@ export async function readArtifactContent(input: {
   summary: string;
   requestFeedback: boolean;
   updatedAt: string | null;
+  kind: ArtifactContentKind;
+  mimeType: string | null;
+  dataUri: string | null;
 }> {
   const brainDir = path.resolve(resolveBrainDir(input.appDataDir, input.conversationId));
-  const resolved = path.resolve(input.targetPath);
+  const normalizedTarget = normalizeArtifactTargetPath(input.targetPath);
+  const resolved = path.resolve(normalizedTarget);
   if (!isPathInside(resolved, brainDir)) {
     throw new Error("Artifact path is outside this conversation's artifact directory");
   }
-  const info = await stat(resolved);
+  const [realBrain, realTarget] = await Promise.all([
+    realpath(brainDir).catch(() => brainDir),
+    realpath(resolved),
+  ]);
+  if (!isPathInside(realTarget, realBrain)) {
+    throw new Error("Artifact path is outside this conversation's artifact directory");
+  }
+  const info = await stat(realTarget);
   if (!info.isFile()) {
     throw new Error("Artifact target is not a file");
   }
-  const rawBuffer = await readFile(resolved);
+
+  const fileName = path.basename(resolved);
+  const { kind, mimeType } = classifyArtifactFile(fileName);
+  const meta = await parseMetadataFile(`${resolved}${METADATA_SUFFIX}`);
+  const hint = input.registry?.getArtifactHints(input.conversationId).get(resolved);
+  const common = {
+    path: resolved,
+    fileName,
+    summary: hint?.summary || meta.summary,
+    requestFeedback: hint?.requestFeedback ?? false,
+    updatedAt: meta.updatedAt ?? new Date(info.mtimeMs).toISOString(),
+    kind,
+    mimeType,
+  };
+
+  if (kind === "image" && mimeType) {
+    if (info.size > MAX_IMAGE_ARTIFACT_BYTES) {
+      return { ...common, content: "", truncated: true, dataUri: null };
+    }
+    const rawBuffer = await readFile(realTarget);
+    return {
+      ...common,
+      content: "",
+      truncated: false,
+      dataUri: `data:${mimeType};base64,${rawBuffer.toString("base64")}`,
+    };
+  }
+
+  const rawBuffer = await readFile(realTarget);
   const truncated = rawBuffer.byteLength > MAX_ARTIFACT_BYTES;
   const content = (truncated ? rawBuffer.subarray(0, MAX_ARTIFACT_BYTES) : rawBuffer).toString(
     "utf8",
   );
-  const meta = await parseMetadataFile(`${resolved}${METADATA_SUFFIX}`);
-  const hint = input.registry.getArtifactHints(input.conversationId).get(resolved);
   return {
-    path: resolved,
-    fileName: path.basename(resolved),
+    ...common,
     content,
     truncated,
-    summary: hint?.summary || meta.summary,
-    requestFeedback: hint?.requestFeedback ?? false,
-    updatedAt: meta.updatedAt ?? new Date(info.mtimeMs).toISOString(),
+    dataUri: null,
   };
 }
 
@@ -238,6 +317,7 @@ async function detectTeamworkDir(artifacts: readonly ArtifactSummary[]): Promise
   for (const artifact of artifacts.slice(0, 6)) {
     const fromSummary = teamworkPattern.exec(artifact.summary)?.[0];
     if (fromSummary) return expandTilde(fromSummary);
+    if (classifyArtifactFile(artifact.fileName).kind === "image") continue;
     try {
       const head = (await readFile(artifact.path, "utf8")).slice(0, 4096);
       const fromContent = teamworkPattern.exec(head)?.[0];

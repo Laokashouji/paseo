@@ -13,6 +13,7 @@ import {
 import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
 import { AntigravitySessionRegistry } from "./session-registry.js";
 import { AntigravitySubagentBridge } from "./subagent-bridge.js";
+import { readSwarmCustomViewHtml, readSwarmMediaImage } from "./swarm-view.js";
 import { readSwarmSnapshot, readWorkerTranscript, watchSwarmDirectory } from "./swarm-watcher.js";
 import { mapToolCall } from "./tool-calls.js";
 import { appendFileSync } from "node:fs";
@@ -576,7 +577,7 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
         send({ method: "session/update", params: { sessionId: "native", update: {
           sessionUpdate: "available_commands_update",
           availableCommands: ["goal", "compact", "schedule", "browser", "plan", "grill-me",
-            "teamwork", "learn", "boost", "agy-customizations", "antigravity-guide", "diagnose"]
+            "teamwork", "learn", "boost", "usage", "agy-customizations", "antigravity-guide", "diagnose"]
             .map(name => ({ name, description: name })),
         } } });
       }
@@ -617,6 +618,7 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
           "teamwork",
           "learn",
           "boost",
+          "usage",
         ].map((name) => ({ name, description: name, kind: "command" })),
         ...["agy-customizations", "antigravity-guide", "diagnose"].map((name) => ({
           name,
@@ -2578,6 +2580,224 @@ describe("Antigravity Phase 1 & 2 enhancements", () => {
     } finally {
       stop();
     }
+  });
+
+  it("classifies HTML and binary image artifacts and resolves file:// URIs safely", async () => {
+    const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-media-artifacts-"));
+    directories.push(appDataDir);
+    const convId = "77777777-7777-4777-8777-777777777777";
+    const brainDir = path.join(appDataDir, "brain", convId);
+    await mkdir(brainDir, { recursive: true });
+
+    const htmlPath = path.join(brainDir, "widget.html");
+    const pngPath = path.join(brainDir, "preview.png");
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await writeFile(htmlPath, "<!doctype html><html><body><div>chart</div></body></html>");
+    await writeFile(pngPath, pngBytes);
+
+    const registry = new AntigravitySessionRegistry();
+    const htmlResult = await readArtifactContent({
+      conversationId: convId,
+      appDataDir,
+      targetPath: pathToFileURL(htmlPath).href,
+      registry,
+    });
+    expect(htmlResult).toMatchObject({
+      fileName: "widget.html",
+      kind: "html",
+      mimeType: "text/html",
+      dataUri: null,
+    });
+    expect(htmlResult.content).toContain("<div>chart</div>");
+
+    const imageResult = await readArtifactContent({
+      conversationId: convId,
+      appDataDir,
+      targetPath: pngPath,
+      registry,
+    });
+    expect(imageResult).toMatchObject({
+      fileName: "preview.png",
+      kind: "image",
+      mimeType: "image/png",
+      content: "",
+      dataUri: `data:image/png;base64,${pngBytes.toString("base64")}`,
+    });
+
+    await expect(
+      readArtifactContent({
+        conversationId: convId,
+        appDataDir,
+        targetPath: pathToFileURL(path.join(appDataDir, "outside.html")).href,
+        registry,
+      }),
+    ).rejects.toThrow(/outside this conversation/);
+  });
+
+  it("parses Swarm Narrator view.json, view.html, reel media, and multi-channel board posts", async () => {
+    const appDataDir = await mkdtemp(path.join(tmpdir(), "paseo-agy-narrator-"));
+    directories.push(appDataDir);
+    const coordId = "88888888-8888-4888-8888-888888888888";
+    const narratorId = "99999999-9999-4999-8999-999999999999";
+    const workerId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const swarmDir = path.join(appDataDir, "brain", coordId, ".system_generated", "swarm");
+    const narratorViewDir = path.join(appDataDir, "brain", narratorId, "swarm_view");
+    const workerBrainDir = path.join(appDataDir, "brain", workerId);
+    await mkdir(swarmDir, { recursive: true });
+    await mkdir(narratorViewDir, { recursive: true });
+    await mkdir(workerBrainDir, { recursive: true });
+
+    const shotPath = path.join(workerBrainDir, "step1.png");
+    const shotBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02]);
+    await writeFile(shotPath, shotBytes);
+
+    await writeFile(
+      path.join(swarmDir, "members.json"),
+      JSON.stringify({
+        title: "UI Overhaul",
+        members: {
+          coordinator: { conversation_id: coordId, role: "coordinator", wake_mode: "mentions" },
+          builder: { conversation_id: workerId, role: "worker", wake_mode: "working" },
+          narrator: { conversation_id: narratorId, role: "narrator", wake_mode: "mentions" },
+        },
+      }),
+    );
+
+    await writeFile(
+      path.join(swarmDir, "board.jsonl"),
+      [
+        JSON.stringify({
+          seq: 1,
+          agent: "coordinator",
+          text: "Create #design channel",
+          control: { op: "create", channel: "design", topic: "Visual polish" },
+          time: "2026-12-22 10:00:00",
+        }),
+        JSON.stringify({
+          seq: 2,
+          agent: "coordinator",
+          channel: "design",
+          text: "@builder @#design Check contrast",
+          time: "2026-12-22 10:01:00",
+        }),
+        JSON.stringify({
+          seq: 3,
+          agent: "builder",
+          channel: "main",
+          text: "@coordinator [done] Screenshot ready",
+          time: "2026-12-22 10:05:00",
+        }),
+        JSON.stringify({
+          seq: 4,
+          agent: "coordinator",
+          text: "Archive #design",
+          control: { op: "archive", channel: "design" },
+          time: "2026-12-22 10:06:00",
+        }),
+      ].join("\n") + "\n",
+    );
+
+    await writeFile(
+      path.join(narratorViewDir, "view.json"),
+      JSON.stringify({
+        as_of_seq: 4,
+        phase: { label: "Verify", index: 2, total: 3 },
+        headline: "Ready for final visual sign-off",
+        goal: { title: "Ship UI Overhaul", line: "Align cards and tokens" },
+        attention: [
+          {
+            id: "a-fyi",
+            kind: "fyi",
+            severity: "low",
+            title: "Build cached",
+            why: "No action needed",
+            refs: [{ seq: 3 }],
+          },
+          {
+            id: "a-dec",
+            kind: "decision",
+            severity: "high",
+            title: "Choose card density",
+            why: "Pick compact or airy spacing",
+            refs: [{ seq: 2 }],
+            actions: [{ label: "Inspect #2", type: "board_post", target: 2 }],
+          },
+        ],
+        workstreams: [
+          {
+            id: "ws-1",
+            title: "Design tokens",
+            state: "active",
+            owners: ["builder"],
+            note: "Aligning colors",
+            progress: { done: 2, total: 3 },
+            refs: [{ seq: 2 }],
+          },
+        ],
+        now: {
+          builder: "Verifying contrast on dark mode",
+        },
+        reel: {
+          frames: [
+            { path: shotPath, caption: "First pass", seq: 3 },
+            { path: "/etc/passwd", caption: "Unsafe path" },
+          ],
+        },
+      }),
+    );
+    await writeFile(
+      path.join(narratorViewDir, "view.html"),
+      "<!doctype html><html><body><div id='custom'>Narrator</div></body></html>",
+    );
+
+    const snapshot = await readSwarmSnapshot({
+      agentId: "agent-narrator",
+      conversationId: coordId,
+      appDataDir,
+    });
+
+    expect(snapshot.totalPosts).toBe(2);
+    expect(snapshot.posts.map((p) => [p.seq, p.channel, Boolean(p.isControl)])).toEqual([
+      [1, "design", true],
+      [2, "design", false],
+      [3, "main", false],
+      [4, "design", true],
+    ]);
+    expect(snapshot.posts[1]?.channelMentions).toEqual(["design"]);
+    expect(snapshot.channels).toEqual([
+      { name: "main", topic: null, archived: false, postCount: 1 },
+      { name: "design", topic: "Visual polish", archived: true, postCount: 1 },
+    ]);
+
+    expect(snapshot.view).toBeTruthy();
+    expect(snapshot.view?.phase).toEqual({ label: "Verify", index: 2, total: 3 });
+    expect(snapshot.view?.hasCustomViewHtml).toBe(true);
+    // Attention must be sorted with decision ahead of fyi.
+    expect(snapshot.view?.attention.map((item) => item.id)).toEqual(["a-dec", "a-fyi"]);
+    // Unsafe outside-brain path must be stripped from reel frames.
+    expect(snapshot.view?.reel).toHaveLength(1);
+    expect(snapshot.view?.reel[0]).toEqual({
+      path: shotPath,
+      seq: 3,
+      caption: "First pass",
+    });
+    expect(snapshot.members.find((m) => m.name === "builder")?.narratorNow).toBe(
+      "Verifying contrast on dark mode",
+    );
+
+    const customHtml = await readSwarmCustomViewHtml({
+      appDataDir,
+      conversationId: coordId,
+    });
+    expect(customHtml).toContain("Narrator");
+
+    const media = await readSwarmMediaImage({ appDataDir, targetPath: shotPath });
+    expect(media.mimeType).toBe("image/png");
+    expect(media.dataUri).toBe(`data:image/png;base64,${shotBytes.toString("base64")}`);
+
+    await expect(
+      readSwarmMediaImage({ appDataDir, targetPath: path.join(appDataDir, "outside.png") }),
+    ).rejects.toThrow(/outside Antigravity brain/);
   });
 
   it("bridges .system_generated/subagents and child transcript.jsonl into Paseo subagent events", async () => {

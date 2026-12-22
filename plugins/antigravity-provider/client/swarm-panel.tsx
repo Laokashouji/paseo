@@ -1,10 +1,18 @@
 import { useRpc, useSubscription, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
 import { Icon, Markdown, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type ScrollView as NativeScrollView,
+} from "react-native";
 import {
   readWorkerTranscriptRpc,
   watchSwarmStateSubscription,
+  type SwarmChannel,
   type SwarmMember,
   type SwarmMemberState,
   type SwarmPost,
@@ -18,18 +26,24 @@ import {
   memberAvatarColor,
   memberInitial,
 } from "./swarm-format.js";
+import { SwarmOverviewTab } from "./swarm-overview.js";
 
 type SwarmTab = "board" | "members" | "overview";
 type SortOrder = "newest" | "oldest";
 
 const EMPTY_EXPANDED: ReadonlySet<number> = new Set();
+const EMPTY_CHANNELS: readonly SwarmChannel[] = [];
 
 export function SwarmPanel({ params, theme, layout }: PluginAgentPanelProps) {
   const styles = useStyles(theme, layout.compact);
   const toast = useToast();
   const [snapshot, setSnapshot] = useState<SwarmSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<SwarmTab>("board");
+  const tabChosenRef = useRef(false);
   const [memberFilter, setMemberFilter] = useState<string | null>(null);
+  const [channelFilter, setChannelFilter] = useState<string | null>(null);
+  const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
+  const pendingScrollSeqRef = useRef<number | null>(null);
   const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
   const [hideBriefs, setHideBriefs] = useState(false);
   const [expandedSeqs, setExpandedSeqs] = useState<ReadonlySet<number>>(EMPTY_EXPANDED);
@@ -48,6 +62,18 @@ export function SwarmPanel({ params, theme, layout }: PluginAgentPanelProps) {
       setSnapshot(event);
     },
   );
+
+  // Default to the Narrator Overview tab once structured view.json appears, unless user picked a tab.
+  useEffect(() => {
+    if (snapshot?.view && !tabChosenRef.current) {
+      setActiveTab("overview");
+    }
+  }, [snapshot?.view]);
+
+  const handleSelectTab = useCallback((tab: SwarmTab) => {
+    tabChosenRef.current = true;
+    setActiveTab(tab);
+  }, []);
 
   const loadWorkerSteps = useCallback(
     (workerConversationId: string) => {
@@ -99,6 +125,14 @@ export function SwarmPanel({ params, theme, layout }: PluginAgentPanelProps) {
   }, []);
 
   const handleClearFilter = useCallback(() => setMemberFilter(null), []);
+  const handleToggleChannel = useCallback((channel: string) => {
+    setChannelFilter((prev) => (prev === channel ? null : channel));
+  }, []);
+  const handleClearChannel = useCallback(() => setChannelFilter(null), []);
+  const handleClearHighlight = useCallback(() => {
+    pendingScrollSeqRef.current = null;
+    setHighlightedSeq(null);
+  }, []);
   const handleToggleSort = useCallback(() => {
     setSortOrder((prev) => (prev === "newest" ? "oldest" : "newest"));
   }, []);
@@ -112,6 +146,37 @@ export function SwarmPanel({ params, theme, layout }: PluginAgentPanelProps) {
       else next.add(seq);
       return next;
     });
+  }, []);
+
+  const handleJumpToPost = useCallback(
+    (seq: number) => {
+      tabChosenRef.current = true;
+      setActiveTab("board");
+      setMemberFilter(null);
+      setChannelFilter(null);
+      const target = snapshot?.posts.find((post) => post.seq === seq);
+      if (target?.kind === "brief") {
+        setHideBriefs(false);
+      }
+      setExpandedSeqs((prev) => {
+        if (prev.has(seq)) return prev;
+        const next = new Set(prev);
+        next.add(seq);
+        return next;
+      });
+      pendingScrollSeqRef.current = seq;
+      setHighlightedSeq(seq);
+    },
+    [snapshot],
+  );
+
+  const handleSelectMemberFromOverview = useCallback((name: string) => {
+    tabChosenRef.current = true;
+    setActiveTab("board");
+    setChannelFilter(null);
+    pendingScrollSeqRef.current = null;
+    setHighlightedSeq(null);
+    setMemberFilter(name);
   }, []);
 
   const { activeCount, aliveCount } = useMemo(() => {
@@ -135,6 +200,9 @@ export function SwarmPanel({ params, theme, layout }: PluginAgentPanelProps) {
     if (hideBriefs) {
       list = list.filter((post) => post.kind !== "brief");
     }
+    if (channelFilter) {
+      list = list.filter((post) => (post.channel ?? "main") === channelFilter);
+    }
     if (memberFilter) {
       const target = memberFilter.toLowerCase();
       list = list.filter(
@@ -142,7 +210,7 @@ export function SwarmPanel({ params, theme, layout }: PluginAgentPanelProps) {
       );
     }
     return sortOrder === "newest" ? list.toReversed() : list;
-  }, [hideBriefs, memberFilter, snapshot, sortOrder]);
+  }, [channelFilter, hideBriefs, memberFilter, snapshot, sortOrder]);
 
   if (subscription.status === "error") {
     return (
@@ -180,21 +248,28 @@ export function SwarmPanel({ params, theme, layout }: PluginAgentPanelProps) {
         activeCount={activeCount}
         aliveCount={aliveCount}
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         styles={styles}
       />
 
       {activeTab === "board" ? (
         <SwarmBoardTab
           members={snapshot.members}
+          channels={snapshot.channels ?? EMPTY_CHANNELS}
           posts={visiblePosts}
           briefCount={briefCount}
           hideBriefs={hideBriefs}
           sortOrder={sortOrder}
           memberFilter={memberFilter}
+          channelFilter={channelFilter}
+          highlightedSeq={highlightedSeq}
+          pendingScrollSeqRef={pendingScrollSeqRef}
           expandedSeqs={expandedSeqs}
           onClearFilter={handleClearFilter}
           onToggleFilter={handleToggleFilter}
+          onClearChannel={handleClearChannel}
+          onToggleChannel={handleToggleChannel}
+          onClearHighlight={handleClearHighlight}
           onToggleSort={handleToggleSort}
           onToggleHideBriefs={handleToggleHideBriefs}
           onToggleExpand={handleTogglePostExpand}
@@ -215,7 +290,16 @@ export function SwarmPanel({ params, theme, layout }: PluginAgentPanelProps) {
         />
       ) : null}
 
-      {activeTab === "overview" ? <SwarmOverviewTab snapshot={snapshot} styles={styles} /> : null}
+      {activeTab === "overview" ? (
+        <SwarmOverviewTab
+          agentId={params.agentId}
+          snapshot={snapshot}
+          onJumpToPost={handleJumpToPost}
+          onSelectMember={handleSelectMemberFromOverview}
+          theme={theme}
+          compact={layout.compact}
+        />
+      ) : null}
     </View>
   );
 }
@@ -270,6 +354,8 @@ function SwarmHeader({
           />
           <HeaderTab
             label="概览"
+            count={snapshot.view?.attention.length}
+            alert={(snapshot.view?.attention.length ?? 0) > 0}
             active={activeTab === "overview"}
             onPress={selectOverview}
             styles={styles}
@@ -283,12 +369,14 @@ function SwarmHeader({
 function HeaderTab({
   label,
   count,
+  alert,
   active,
   onPress,
   styles,
 }: {
   label: string;
   count?: number;
+  alert?: boolean;
   active: boolean;
   onPress: () => void;
   styles: ReturnType<typeof useStyles>;
@@ -296,43 +384,121 @@ function HeaderTab({
   return (
     <Pressable onPress={onPress} style={active ? styles.tabActive : styles.tab}>
       <Text style={active ? styles.tabTextActive : styles.tabText}>{label}</Text>
-      {count !== undefined && count > 0 ? <Text style={styles.tabCount}>{count}</Text> : null}
+      {count !== undefined && count > 0 ? (
+        <Text style={alert ? styles.tabCountAlert : styles.tabCount}>{count}</Text>
+      ) : null}
     </Pressable>
   );
 }
 
 function SwarmBoardTab({
   members,
+  channels,
   posts,
   briefCount,
   hideBriefs,
   sortOrder,
   memberFilter,
+  channelFilter,
+  highlightedSeq,
+  pendingScrollSeqRef,
   expandedSeqs,
   onClearFilter,
   onToggleFilter,
+  onClearChannel,
+  onToggleChannel,
+  onClearHighlight,
   onToggleSort,
   onToggleHideBriefs,
   onToggleExpand,
   styles,
 }: {
   members: SwarmSnapshot["members"];
+  channels: readonly SwarmChannel[];
   posts: readonly SwarmPost[];
   briefCount: number;
   hideBriefs: boolean;
   sortOrder: SortOrder;
   memberFilter: string | null;
+  channelFilter: string | null;
+  highlightedSeq: number | null;
+  pendingScrollSeqRef: MutableRefObject<number | null>;
   expandedSeqs: ReadonlySet<number>;
   onClearFilter: () => void;
   onToggleFilter: (name: string | null) => void;
+  onClearChannel: () => void;
+  onToggleChannel: (channel: string) => void;
+  onClearHighlight: () => void;
   onToggleSort: () => void;
   onToggleHideBriefs: () => void;
   onToggleExpand: (seq: number) => void;
   styles: ReturnType<typeof useStyles>;
 }) {
+  const scrollRef = useRef<NativeScrollView | null>(null);
+  const postOffsetsRef = useRef<Map<number, number>>(new Map());
+
+  const scrollToSeq = useCallback(
+    (seq: number) => {
+      const y = postOffsetsRef.current.get(seq);
+      if (y === undefined) return;
+      pendingScrollSeqRef.current = null;
+      scrollRef.current?.scrollTo({ y: Math.max(0, y - 16), animated: true });
+    },
+    [pendingScrollSeqRef],
+  );
+
+  useEffect(() => {
+    const targetSeq = pendingScrollSeqRef.current;
+    if (targetSeq !== null) {
+      scrollToSeq(targetSeq);
+    }
+  }, [highlightedSeq, pendingScrollSeqRef, posts, scrollToSeq]);
+
+  const handlePostLayout = useCallback(
+    (seq: number, y: number) => {
+      postOffsetsRef.current.set(seq, y);
+      if (pendingScrollSeqRef.current === seq) {
+        scrollToSeq(seq);
+      }
+    },
+    [pendingScrollSeqRef, scrollToSeq],
+  );
+
   return (
     <View style={styles.body}>
       <View style={styles.toolbarOuter}>
+        {channels.length > 0 ? (
+          <View style={styles.channelBarColumn}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterContent}
+            >
+              <Pressable
+                onPress={onClearChannel}
+                style={channelFilter === null ? styles.filterChipActive : styles.filterChip}
+              >
+                <Text
+                  style={
+                    channelFilter === null ? styles.filterChipTextActive : styles.filterChipText
+                  }
+                >
+                  全部频道
+                </Text>
+              </Pressable>
+              {channels.map((channel) => (
+                <ChannelFilterChip
+                  key={channel.name}
+                  channel={channel}
+                  selected={channelFilter === channel.name}
+                  onToggle={onToggleChannel}
+                  styles={styles}
+                />
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+
         <View style={styles.toolbarColumn}>
           <ScrollView
             horizontal
@@ -380,8 +546,21 @@ function SwarmBoardTab({
         </View>
       </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        ref={scrollRef}
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+      >
         <View style={styles.column}>
+          {highlightedSeq !== null ? (
+            <View style={styles.jumpBanner}>
+              <Text style={styles.jumpBannerText}>已定位到消息 #{highlightedSeq}</Text>
+              <Pressable onPress={onClearHighlight} style={styles.jumpBannerBtn}>
+                <Text style={styles.jumpBannerBtnText}>清除高亮</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
           {posts.length === 0 ? (
             <View style={styles.emptyInline}>
               <Text style={styles.muted}>暂无符合筛选条件的消息。</Text>
@@ -392,8 +571,11 @@ function SwarmBoardTab({
                 key={post.seq}
                 post={post}
                 isFirst={index === 0}
+                highlighted={highlightedSeq === post.seq}
                 expanded={expandedSeqs.has(post.seq)}
                 onToggleExpand={onToggleExpand}
+                onSelectChannel={onToggleChannel}
+                onReportLayout={handlePostLayout}
                 styles={styles}
               />
             ))
@@ -401,6 +583,38 @@ function SwarmBoardTab({
         </View>
       </ScrollView>
     </View>
+  );
+}
+
+function resolveChannelChipTextStyle(
+  selected: boolean,
+  archived: boolean,
+  styles: ReturnType<typeof useStyles>,
+) {
+  if (selected) return styles.filterChipTextActive;
+  if (archived) return styles.channelChipArchived;
+  return styles.filterChipText;
+}
+
+function ChannelFilterChip({
+  channel,
+  selected,
+  onToggle,
+  styles,
+}: {
+  channel: SwarmChannel;
+  selected: boolean;
+  onToggle: (name: string) => void;
+  styles: ReturnType<typeof useStyles>;
+}) {
+  const onPress = useCallback(() => onToggle(channel.name), [channel.name, onToggle]);
+  return (
+    <Pressable onPress={onPress} style={selected ? styles.filterChipActive : styles.filterChip}>
+      <Text style={resolveChannelChipTextStyle(selected, channel.archived, styles)}>
+        #{channel.name}
+      </Text>
+      {channel.postCount > 0 ? <Text style={styles.tabCount}>{channel.postCount}</Text> : null}
+    </Pressable>
   );
 }
 
@@ -425,52 +639,166 @@ function formatExpandLabel(expanded: boolean, isBrief: boolean, totalLines: numb
   return `展开全文（共 ${totalLines} 行）`;
 }
 
+function resolveControlRowStyle(
+  highlighted: boolean,
+  isFirst: boolean,
+  styles: ReturnType<typeof useStyles>,
+) {
+  if (highlighted) return styles.controlRowHighlighted;
+  if (isFirst) return styles.controlRowFirst;
+  return styles.controlRow;
+}
+
+function resolvePostRowStyle(
+  highlighted: boolean,
+  isFirst: boolean,
+  styles: ReturnType<typeof useStyles>,
+) {
+  if (highlighted) return styles.postRowHighlighted;
+  if (isFirst) return styles.postRowFirst;
+  return styles.postRow;
+}
+
+function SwarmPostBadges({
+  isBrief,
+  statusTag,
+  styles,
+}: {
+  isBrief: boolean;
+  statusTag: "done" | "stall" | null;
+  styles: ReturnType<typeof useStyles>;
+}) {
+  return (
+    <>
+      {isBrief ? (
+        <View style={styles.badgeMuted}>
+          <Text style={styles.badgeMutedText}>派工</Text>
+        </View>
+      ) : null}
+      {statusTag === "done" ? (
+        <View style={styles.badgeSuccess}>
+          <Text style={styles.badgeSuccessText}>已完成</Text>
+        </View>
+      ) : null}
+      {statusTag === "stall" ? (
+        <View style={styles.badgeWarning}>
+          <Text style={styles.badgeWarningText}>阻塞</Text>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+function SwarmControlPostRow({
+  post,
+  clock,
+  isFirst,
+  highlighted,
+  onLayout,
+  onChannelPress,
+  styles,
+}: {
+  post: SwarmPost;
+  clock: string;
+  isFirst: boolean;
+  highlighted: boolean;
+  onLayout: (event: LayoutChangeEvent) => void;
+  onChannelPress: () => void;
+  styles: ReturnType<typeof useStyles>;
+}) {
+  return (
+    <View onLayout={onLayout} style={resolveControlRowStyle(highlighted, isFirst, styles)}>
+      {post.channel && post.channel !== "main" ? (
+        <Pressable onPress={onChannelPress} style={styles.channelBadge}>
+          <Text style={styles.channelBadgeText}>#{post.channel}</Text>
+        </Pressable>
+      ) : null}
+      <Text style={styles.controlRowText} numberOfLines={2}>
+        {post.text}
+      </Text>
+      <Text style={styles.postMeta}>{clock ? `#${post.seq} · ${clock}` : `#${post.seq}`}</Text>
+    </View>
+  );
+}
+
 function SwarmPostRow({
   post,
   isFirst,
+  highlighted,
   expanded,
   onToggleExpand,
+  onSelectChannel,
+  onReportLayout,
   styles,
 }: {
   post: SwarmPost;
   isFirst: boolean;
+  highlighted: boolean;
   expanded: boolean;
   onToggleExpand: (seq: number) => void;
+  onSelectChannel: (channel: string) => void;
+  onReportLayout: (seq: number, y: number) => void;
   styles: ReturnType<typeof useStyles>;
 }) {
   const display = useMemo(() => buildPostDisplayModel(post), [post]);
   const clock = useMemo(() => formatPostClock(post.time), [post.time]);
   const handleToggle = useCallback(() => onToggleExpand(post.seq), [onToggleExpand, post.seq]);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => onReportLayout(post.seq, event.nativeEvent.layout.y),
+    [onReportLayout, post.seq],
+  );
+  const handleChannelPress = useCallback(() => {
+    if (post.channel) onSelectChannel(post.channel);
+  }, [onSelectChannel, post.channel]);
+
+  const recipientsLabel = useMemo(() => {
+    const items = [
+      ...post.mentions.map((m) => `@${m}`),
+      ...(post.channelMentions ?? []).map((ch) => `@#${ch}`),
+    ];
+    return items.length > 0 ? `→ ${items.join(" ")}` : null;
+  }, [post.channelMentions, post.mentions]);
+
+  if (post.isControl) {
+    return (
+      <SwarmControlPostRow
+        post={post}
+        clock={clock}
+        isFirst={isFirst}
+        highlighted={highlighted}
+        onLayout={handleLayout}
+        onChannelPress={handleChannelPress}
+        styles={styles}
+      />
+    );
+  }
 
   const showCollapsedBrief = display.isBrief && display.collapsible && !expanded;
   const showCollapsedPost = !display.isBrief && display.collapsible && !expanded;
+  const markdownBody =
+    showCollapsedPost && display.previewMarkdown ? display.previewMarkdown : display.bodyMarkdown;
 
   return (
-    <View style={isFirst ? styles.postRowFirst : styles.postRow}>
+    <View onLayout={handleLayout} style={resolvePostRowStyle(highlighted, isFirst, styles)}>
       <MemberAvatar name={post.agent} styles={styles} />
 
       <View style={styles.postContent}>
         <View style={styles.postHead}>
           <View style={styles.postWho}>
             <Text style={styles.agentName}>@{post.agent}</Text>
-            {display.isBrief ? (
-              <View style={styles.badgeMuted}>
-                <Text style={styles.badgeMutedText}>派工</Text>
-              </View>
+            {post.channel && post.channel !== "main" ? (
+              <Pressable onPress={handleChannelPress} style={styles.channelBadge}>
+                <Text style={styles.channelBadgeText}>#{post.channel}</Text>
+              </Pressable>
             ) : null}
-            {display.statusTag === "done" ? (
-              <View style={styles.badgeSuccess}>
-                <Text style={styles.badgeSuccessText}>已完成</Text>
-              </View>
-            ) : null}
-            {display.statusTag === "stall" ? (
-              <View style={styles.badgeWarning}>
-                <Text style={styles.badgeWarningText}>阻塞</Text>
-              </View>
-            ) : null}
-            {post.mentions.length > 0 ? (
+            <SwarmPostBadges
+              isBrief={display.isBrief}
+              statusTag={display.statusTag}
+              styles={styles}
+            />
+            {recipientsLabel ? (
               <Text style={styles.recipients} numberOfLines={1}>
-                → {post.mentions.map((m) => `@${m}`).join(" ")}
+                {recipientsLabel}
               </Text>
             ) : null}
           </View>
@@ -485,11 +813,7 @@ function SwarmPostRow({
           </View>
         ) : (
           <View style={styles.markdownWrap}>
-            <Markdown>
-              {showCollapsedPost && display.previewMarkdown
-                ? display.previewMarkdown
-                : display.bodyMarkdown}
-            </Markdown>
+            <Markdown>{markdownBody}</Markdown>
           </View>
         )}
 
@@ -617,12 +941,12 @@ function SwarmMemberRow({
             </View>
           </View>
           {metaLine ? <Text style={styles.memberMeta}>{metaLine}</Text> : null}
-          {member.activity ? (
+          {member.activity || member.narratorNow ? (
             <Text style={styles.activityText} numberOfLines={1}>
-              当前：{member.activity}
+              当前：{member.activity ?? member.narratorNow}
             </Text>
           ) : null}
-          {!member.activity && member.taskSummary ? (
+          {!member.activity && !member.narratorNow && member.taskSummary ? (
             <Text style={styles.taskText} numberOfLines={2}>
               {member.taskSummary}
             </Text>
@@ -702,79 +1026,6 @@ function WorkerStepsView({
           ))
         : null}
     </View>
-  );
-}
-
-function SwarmOverviewTab({
-  snapshot,
-  styles,
-}: {
-  snapshot: SwarmSnapshot;
-  styles: ReturnType<typeof useStyles>;
-}) {
-  const memberStateByName = useMemo(
-    () => new Map(snapshot.members.map((m) => [m.name, m.state])),
-    [snapshot.members],
-  );
-
-  return (
-    <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-      <View style={styles.overviewColumn}>
-        {snapshot.plan?.goalTitle || snapshot.plan?.goalLine ? (
-          <View style={styles.overviewCard}>
-            <Text style={styles.sectionLabel}>目标</Text>
-            {snapshot.plan.goalTitle ? (
-              <Text style={styles.goalTitle}>{snapshot.plan.goalTitle}</Text>
-            ) : null}
-            {snapshot.plan.goalLine ? (
-              <Text style={styles.taskText}>{snapshot.plan.goalLine}</Text>
-            ) : null}
-          </View>
-        ) : null}
-
-        {snapshot.plan && snapshot.plan.threads.length > 0 ? (
-          <View style={styles.overviewCard}>
-            <Text style={styles.sectionLabel}>工作分组</Text>
-            {snapshot.plan.threads.map((thread, index) => (
-              <View
-                key={thread.id}
-                style={index === 0 ? styles.threadItemFirst : styles.threadItem}
-              >
-                <Text style={styles.agentName}>{thread.title}</Text>
-                {thread.goal ? <Text style={styles.muted}>{thread.goal}</Text> : null}
-                <View style={styles.ownerRow}>
-                  {thread.tasks.map((name) => {
-                    const state = memberStateByName.get(name);
-                    return (
-                      <View key={name} style={styles.ownerChip}>
-                        {state ? <View style={memberDotStyle(state, styles)} /> : null}
-                        <Text style={styles.ownerText}>@{name}</Text>
-                      </View>
-                    );
-                  })}
-                </View>
-              </View>
-            ))}
-          </View>
-        ) : null}
-
-        <View style={styles.overviewCard}>
-          <Text style={styles.sectionLabel}>协作频次（@mention）</Text>
-          {snapshot.edges.length === 0 ? (
-            <Text style={styles.muted}>尚未出现成员间的 @mention 交互。</Text>
-          ) : (
-            snapshot.edges.map((edge) => (
-              <View key={`${edge.from}->${edge.to}`} style={styles.edgeRow}>
-                <Text style={styles.edgeText}>
-                  @{edge.from} → @{edge.to}
-                </Text>
-                <Text style={styles.edgeCount}>{edge.count} 次</Text>
-              </View>
-            ))
-          )}
-        </View>
-      </View>
-    </ScrollView>
   );
 }
 
@@ -867,11 +1118,28 @@ function useStyles(theme: PluginAgentPanelProps["theme"], compact: boolean) {
       tabText: { color: theme.colors.foregroundMuted, fontSize: 13, fontWeight: "500" },
       tabTextActive: { color: theme.colors.foreground, fontSize: 13, fontWeight: "600" },
       tabCount: { color: theme.colors.foregroundMuted, fontSize: 11 },
+      tabCountAlert: {
+        color: theme.colors.statusWarning,
+        fontSize: 11,
+        fontWeight: "700",
+      },
       toolbarOuter: {
         paddingHorizontal: padX,
         paddingVertical: 8,
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.border,
+        gap: 6,
+      },
+      channelBarColumn: {
+        width: "100%",
+        maxWidth: 780,
+        alignSelf: "center",
+      },
+      channelChipArchived: {
+        color: theme.colors.foregroundMuted,
+        fontSize: 12,
+        fontStyle: "italic",
+        opacity: 0.65,
       },
       toolbarColumn: {
         width: "100%",
@@ -933,6 +1201,76 @@ function useStyles(theme: PluginAgentPanelProps["theme"], compact: boolean) {
         borderTopWidth: 1,
         borderTopColor: theme.colors.border,
       },
+      postRowHighlighted: {
+        flexDirection: "row",
+        alignItems: "flex-start",
+        gap: 10,
+        paddingVertical: 14,
+        paddingHorizontal: 10,
+        marginHorizontal: -10,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: theme.colors.accent,
+        backgroundColor: theme.colors.surface1,
+      },
+      controlRowFirst: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingVertical: 6,
+      },
+      controlRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingVertical: 8,
+        borderTopWidth: 1,
+        borderTopColor: theme.colors.border,
+      },
+      controlRowHighlighted: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingVertical: 8,
+        paddingHorizontal: 10,
+        marginHorizontal: -10,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: theme.colors.accent,
+        backgroundColor: theme.colors.surface1,
+      },
+      controlRowText: {
+        flex: 1,
+        color: theme.colors.foregroundMuted,
+        fontSize: 12,
+        fontStyle: "italic",
+      },
+      channelBadge: {
+        paddingHorizontal: 6,
+        paddingVertical: 1,
+        borderRadius: 4,
+        backgroundColor: theme.colors.surface2,
+      },
+      channelBadgeText: {
+        color: theme.colors.accent,
+        fontSize: 11,
+        fontWeight: "500",
+      },
+      jumpBanner: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        marginBottom: 10,
+        borderRadius: 8,
+        backgroundColor: theme.colors.surface1,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+      },
+      jumpBannerText: { color: theme.colors.foreground, fontSize: 12, fontWeight: "500" },
+      jumpBannerBtn: { paddingHorizontal: 6, paddingVertical: 2 },
+      jumpBannerBtnText: { color: theme.colors.accent, fontSize: 12, fontWeight: "500" },
       avatar: {
         width: 24,
         height: 24,
@@ -1054,42 +1392,6 @@ function useStyles(theme: PluginAgentPanelProps["theme"], compact: boolean) {
       stepRow: { gap: 2, paddingVertical: 3 },
       stepTitle: { color: theme.colors.foreground, fontSize: 12, fontWeight: "500" },
       stepSummary: { color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 },
-      overviewColumn: { width: "100%", maxWidth: 780, alignSelf: "center", gap: 12 },
-      overviewCard: {
-        backgroundColor: theme.colors.surface1,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        borderRadius: 10,
-        padding: 14,
-        gap: 8,
-      },
-      goalTitle: { color: theme.colors.foreground, fontSize: 14, fontWeight: "600" },
-      threadItemFirst: { gap: 4 },
-      threadItem: {
-        paddingTop: 10,
-        borderTopWidth: 1,
-        borderTopColor: theme.colors.border,
-        gap: 4,
-      },
-      ownerRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 2 },
-      ownerChip: {
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 5,
-        paddingHorizontal: 7,
-        paddingVertical: 2,
-        borderRadius: 999,
-        backgroundColor: theme.colors.surface2,
-      },
-      ownerText: { color: theme.colors.foreground, fontSize: 11 },
-      edgeRow: {
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        paddingVertical: 3,
-      },
-      edgeText: { color: theme.colors.foreground, fontSize: 12 },
-      edgeCount: { color: theme.colors.foregroundMuted, fontSize: 12 },
       emptyInline: { paddingVertical: 28, alignItems: "center" },
       emptyWrap: {
         flex: 1,

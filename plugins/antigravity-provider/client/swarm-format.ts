@@ -1,6 +1,6 @@
 import type { SwarmPost } from "../shared/contracts.js";
 
-const LEADING_MENTIONS_RE = /^(?:\s*@[a-z0-9][a-z0-9_-]{0,23}(?![\p{L}\p{N}_-])\s*)+/iu;
+const LEADING_MENTIONS_RE = /^(?:\s*@#?[a-z0-9][a-z0-9_-]{0,23}(?![\p{L}\p{N}_-])\s*)+/iu;
 const LEADING_STATUS_TAG_RE = /^\[(done|stall|blocked)\]\s*/i;
 const DONE_TAG_RE = /(?:^|\s)\[done\](?:\s|$)/i;
 const STALL_TAG_RE = /(?:^|\s)\[(?:stall|blocked)\](?:\s|$)/i;
@@ -108,7 +108,8 @@ function buildMarkdownPreviewSlice(markdown: string): string {
 export function buildPostDisplayModel(post: SwarmPost): PostDisplayModel {
   const isBrief = post.kind === "brief";
   const statusTag = isBrief ? null : detectPostStatusTag(post.text);
-  const bodyMarkdown = stripLeadingHeaderTokens(post.text, post.mentions.length > 0);
+  const hasHeaderMentions = post.mentions.length > 0 || (post.channelMentions?.length ?? 0) > 0;
+  const bodyMarkdown = stripLeadingHeaderTokens(post.text, hasHeaderMentions);
   const lines = bodyMarkdown.split("\n");
   const totalLines = lines.length;
 
