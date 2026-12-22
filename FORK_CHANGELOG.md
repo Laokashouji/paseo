@@ -2,6 +2,13 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.22.505 - 2026-12-22
+
+- **Antigravity HTML 交互组件与图片 Artifact 渲染**：对话中输出的 `<agent-embed>` 与 HTML/图片 Artifact 可直接在消息流与 Artifacts 面板内以沙盒组件或原图预览，自动跟随当前主题配色，并支持切换查看源码。
+- **Antigravity Swarm 旁白概览与多频道**：适配 Narrator 的 `view.json` / `view.html` 结构化概览与界面演进截图轮播，支持多频道筛选、`@#channel` 提及，以及点击 `#seq` 编号直达消息板对应消息并高亮定位。
+- **Antigravity 额度自动刷新**：与 Claude 对齐启用 15 分钟自动缓存刷新，侧边栏与用量弹窗无需每次手动点击即可自动更新，并将 `/usage` 归类为内置命令。
+- **决策卡侧边栏待决策徽标**：在左侧目录的工作区行新增待决策徽标与实时汇总。
+
 ## 0.22.504 - 2026-12-22
 
 - 同步上游 0.22.2，新增内置 Mistral Vibe Provider，可在用量弹窗查看套餐用量与超额用量。
