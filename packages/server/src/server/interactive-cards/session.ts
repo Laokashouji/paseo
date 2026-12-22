@@ -1,5 +1,6 @@
+import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import type { InteractiveCardsService } from "./service.js";
+import type { CardRequestContext, InteractiveCardsService } from "./service.js";
 
 export type InteractiveCardsSessionRequest = Extract<
   SessionInboundMessage,
@@ -15,6 +16,7 @@ export async function handleInteractiveCardsSessionMessage(
   service: InteractiveCardsService | null | undefined,
   msg: InteractiveCardsSessionRequest,
   send: (response: SessionOutboundMessage) => void,
+  context: CardRequestContext = {},
 ): Promise<void> {
   if (msg.type === "agent.cards.list.request") {
     if (!service) {
@@ -53,7 +55,7 @@ export async function handleInteractiveCardsSessionMessage(
           views: [],
           inlineBlockKeys: [],
           actions: [],
-          error: err instanceof Error ? err.message : String(err),
+          error: getErrorMessage(err),
         },
       });
     }
@@ -80,6 +82,7 @@ export async function handleInteractiveCardsSessionMessage(
         source: msg.source,
         chartType: msg.chartType,
         columns: msg.columns,
+        allowsPath: context.allowsPath,
       });
       if (!outcome.ok) {
         send({
@@ -112,7 +115,7 @@ export async function handleInteractiveCardsSessionMessage(
           requestId: msg.requestId,
           agentId: msg.agentId,
           ok: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: getErrorMessage(err),
         },
       });
     }
@@ -135,16 +138,19 @@ export async function handleInteractiveCardsSessionMessage(
   }
 
   try {
-    const result = await service.submitCardAction({
-      agentId: msg.agentId,
-      cardKey: msg.cardKey,
-      actionId: msg.actionId,
-      page: msg.page,
-      values: msg.values,
-      expectedVersion: msg.expectedVersion,
-      clientMessageId: msg.clientMessageId,
-      confirmed: msg.confirmed,
-    });
+    const result = await service.submitCardAction(
+      {
+        agentId: msg.agentId,
+        cardKey: msg.cardKey,
+        actionId: msg.actionId,
+        page: msg.page,
+        values: msg.values,
+        expectedVersion: msg.expectedVersion,
+        clientMessageId: msg.clientMessageId,
+        confirmed: msg.confirmed,
+      },
+      context,
+    );
     send({
       type: "agent.cards.submit.response",
       payload: {
@@ -168,7 +174,7 @@ export async function handleInteractiveCardsSessionMessage(
         cardKey: msg.cardKey,
         ok: false,
         code: "delivery_failed",
-        error: err instanceof Error ? err.message : String(err),
+        error: getErrorMessage(err),
       },
     });
   }

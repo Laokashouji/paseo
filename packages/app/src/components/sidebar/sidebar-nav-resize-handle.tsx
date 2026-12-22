@@ -4,10 +4,7 @@ import { View, type PointerEvent as RNPointerEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
-import {
-  SIDEBAR_RESIZE_ACTIVATION_OFFSET,
-  SIDEBAR_RESIZE_FAIL_OFFSET,
-} from "@/components/sidebar-resize-handle-layout";
+import { RESIZE_ACTIVATION_OFFSET, RESIZE_FAIL_OFFSET } from "@/components/resize-handle/geometry";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 
@@ -198,8 +195,8 @@ export function SidebarNavResizeHandle({
       Gesture.Pan()
         .enabled(resizable && !finePointer)
         .runOnJS(true)
-        .activeOffsetY([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
-        .failOffsetX([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET])
+        .activeOffsetY([-RESIZE_ACTIVATION_OFFSET, RESIZE_ACTIVATION_OFFSET])
+        .failOffsetX([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET])
         .onBegin((event) => {
           touchStartYRef.current = event.absoluteY;
           touchLastDeltaRef.current = 0;

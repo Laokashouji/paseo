@@ -1,3 +1,4 @@
+import type { PromptCallerIdentity } from "../agent/agent-messages/index.js";
 import { randomBytes } from "node:crypto";
 import type { Logger } from "pino";
 import {
@@ -28,7 +29,14 @@ import { InteractiveCardsStore } from "./store.js";
 const UPDATE_BROADCAST_COALESCE_MS = 1_000;
 const MAX_VALIDATION_ERRORS_STORED = 10;
 
+export interface CardRequestContext {
+  identity?: PromptCallerIdentity;
+  beforeDelivery?: (reply: DeliverCardReplyInput) => Promise<void>;
+  allowsPath?: (file: string) => boolean;
+}
+
 export interface DeliverCardReplyInput {
+  identity?: PromptCallerIdentity;
   agentId: string;
   text: string;
   clientMessageId: string;
@@ -419,6 +427,7 @@ export class InteractiveCardsService {
   }
 
   async resolveSource(input: {
+    allowsPath?: (file: string) => boolean;
     agentId: string;
     itemType: CardSourceItemType;
     source: CardItemSource;
@@ -432,6 +441,7 @@ export class InteractiveCardsService {
       source: input.source,
       chartType: input.chartType,
       columns: input.columns,
+      allowsPath: input.allowsPath,
       agentCwd,
     });
   }
@@ -741,7 +751,10 @@ export class InteractiveCardsService {
     };
   }
 
-  async submitCardAction(input: SubmitCardActionInput): Promise<SubmitCardActionResult> {
+  async submitCardAction(
+    input: SubmitCardActionInput,
+    context?: CardRequestContext,
+  ): Promise<SubmitCardActionResult> {
     if (await this.isAgentArchived?.(input.agentId)) {
       return {
         ok: false,
@@ -879,11 +892,14 @@ export class InteractiveCardsService {
 
     // 6. Deliver durable outbox reply to the agent outside the per-agent storage lock.
     try {
-      await this.deliverUserReply({
+      const reply = {
         agentId: input.agentId,
         text: prepared.record.text,
         clientMessageId: prepared.record.clientMessageId,
-      });
+        identity: context?.identity,
+      };
+      await context?.beforeDelivery?.(reply);
+      await this.deliverUserReply(reply);
 
       const sentRecord = await this.store.withAgentLock(input.agentId, async () => {
         const state = await this.store.load(input.agentId);

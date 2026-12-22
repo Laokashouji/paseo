@@ -1,3 +1,4 @@
+import { SYSTEM_PLUGIN_CALLER } from "../authorization/index.js";
 import { describe, expect, test, vi } from "vitest";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import type { AgentPromptInput } from "./agent-sdk-types.js";
@@ -135,6 +136,7 @@ describe("prompt-before-hook", () => {
       agent: makeAgent(),
       prompt: "hi",
       delivery: "steer",
+      caller: SYSTEM_PLUGIN_CALLER,
     });
     expect(failOpenResult).toBe("hi");
     expect(before).toHaveBeenCalledTimes(1);
@@ -148,6 +150,7 @@ describe("prompt-before-hook", () => {
         promptText: "hi",
         injections: [],
       }),
+      SYSTEM_PLUGIN_CALLER,
     );
   });
 });

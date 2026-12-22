@@ -99,7 +99,7 @@ function queryButton(container: HTMLElement, testID: string): HTMLElement {
   return found;
 }
 
-describe("PhoneFloatingControls capsule buttons", () => {
+describe("PhoneFloatingControls", () => {
   it("opens Command Center from the search button", () => {
     const { setCommandCenterOpen } = useKeyboardShortcutsStore.getState();
     setCommandCenterOpen(false);

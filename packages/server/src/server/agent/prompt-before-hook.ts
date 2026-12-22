@@ -1,3 +1,4 @@
+import type { DaemonCaller } from "../authorization/index.js";
 import type {
   PluginAgentPromptBeforeRequest,
   PluginPromptInjection,
@@ -146,6 +147,7 @@ export async function applyAgentPromptBeforeHook(params: {
   agent: PromptBeforeHookAgent;
   prompt: AgentPromptInput;
   delivery: "turn" | "steer";
+  caller?: DaemonCaller;
   logger?: Logger;
 }): Promise<AgentPromptInput> {
   const { lifecycle, agent, prompt, delivery, logger } = params;
@@ -154,22 +156,26 @@ export async function applyAgentPromptBeforeHook(params: {
   }
   const { userText, hasAttachments } = extractPromptSummary(prompt);
   try {
-    const updated = await lifecycle.before("agent.prompt.before", {
-      agentId: agent.id,
-      workspaceId: agent.workspaceId ?? null,
-      parentAgentId: agent.labels[PARENT_AGENT_ID_LABEL] ?? null,
-      provider: agent.provider,
-      cwd: agent.cwd,
-      title: agent.config.title ?? null,
-      background: agent.background === true,
-      labels: { ...agent.labels },
-      metadata: { ...agent.metadata },
-      delivery,
-      userText,
-      hasAttachments,
-      promptText: userText,
-      injections: [],
-    });
+    const updated = await lifecycle.before(
+      "agent.prompt.before",
+      {
+        agentId: agent.id,
+        workspaceId: agent.workspaceId ?? null,
+        parentAgentId: agent.labels[PARENT_AGENT_ID_LABEL] ?? null,
+        provider: agent.provider,
+        cwd: agent.cwd,
+        title: agent.config.title ?? null,
+        background: agent.background === true,
+        labels: { ...agent.labels },
+        metadata: { ...agent.metadata },
+        delivery,
+        userText,
+        hasAttachments,
+        promptText: userText,
+        injections: [],
+      },
+      params.caller,
+    );
     return applyPromptBeforeResult(prompt, updated);
   } catch (error) {
     logger?.warn(

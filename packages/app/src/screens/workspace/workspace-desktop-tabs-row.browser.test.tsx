@@ -13,11 +13,9 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { definePanel, registerPanel } from "@/panels/panel-registry";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import {
-  WorkspaceDesktopTabsRow,
-  WorkspaceTabMeasurementScope,
-  type WorkspaceDesktopTabRowItem,
-} from "@/screens/workspace/workspace-desktop-tabs-row";
+import { WorkspaceTabs, type WorkspaceTabsProps } from "@/screens/workspace/tabs";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 
 void i18n;
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -61,17 +59,12 @@ function createTestAgent(id: string, title: string): Agent {
   };
 }
 
-function buildAgentTabItem(agentId: string): WorkspaceDesktopTabRowItem {
+function buildAgentTabItem(agentId: string): WorkspaceTabsProps["tabs"][number] {
   return {
-    tab: {
-      key: `agent:${agentId}`,
-      tabId: `tab-${agentId}`,
-      kind: "agent",
-      target: { kind: "agent", agentId },
-    },
-    isActive: true,
-    isCloseHovered: false,
-    isClosingTab: false,
+    key: `agent:${agentId}`,
+    tabId: `tab-${agentId}`,
+    kind: "agent",
+    target: { kind: "agent", agentId },
   };
 }
 
@@ -84,6 +77,20 @@ const testLauncher: NewTabLauncher = {
   terminalDisabled: false,
   launch: noop,
 };
+
+function TestProviders({ client, children }: { client: QueryClient; children: React.ReactNode }) {
+  return (
+    <QueryClientProvider client={client}>
+      <PortalProvider>
+        <ToastProvider>
+          <CoreRegistriesProvider>
+            <NewTabLauncherProvider value={testLauncher}>{children}</NewTabLauncherProvider>
+          </CoreRegistriesProvider>
+        </ToastProvider>
+      </PortalProvider>
+    </QueryClientProvider>
+  );
+}
 
 describe("WorkspaceDesktopTabsRow adaptive width and tooltip wrapping", () => {
   let root: Root;
@@ -158,43 +165,24 @@ describe("WorkspaceDesktopTabsRow adaptive width and tooltip wrapping", () => {
     const store = useSessionStore.getState();
     store.initializeSession(SERVER_ID, null);
     store.setAgents(SERVER_ID, new Map(agents.map((agent) => [agent.id, agent])));
+    const workspace = workspaceRef(SERVER_ID, WORKSPACE_ID);
+    const model = createTestWorkspaceScreenModel(workspace);
     const tabs = agents.map((agent) => buildAgentTabItem(agent.id));
+    const row = (
+      <WorkspaceProvider workspace={workspace}>
+        <WorkspaceScreenModelProvider model={model}>
+          <WorkspaceTabs
+            availableWidth={host.clientWidth}
+            isFocused
+            tabs={tabs}
+            activeTabId={tabs[0]?.tabId ?? null}
+            focusModeEnabled={false}
+          />
+        </WorkspaceScreenModelProvider>
+      </WorkspaceProvider>
+    );
     act(() => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <PortalProvider>
-            <ToastProvider>
-              <CoreRegistriesProvider>
-                <NewTabLauncherProvider value={testLauncher}>
-                  <WorkspaceTabMeasurementScope>
-                    <WorkspaceDesktopTabsRow
-                      availableWidth={host.clientWidth}
-                      isFocused
-                      tabs={tabs}
-                      workspace={workspaceRef(SERVER_ID, WORKSPACE_ID)}
-                      setHoveredCloseTabKey={noop}
-                      onNavigateTab={noop}
-                      onCloseTab={noop}
-                      onCopyResumeCommand={noop}
-                      onCopyAgentId={noop}
-                      onCopyTerminalId={noop}
-                      onReloadAgent={noop}
-                      onRenameTab={noop}
-                      onCloseTabsToLeft={noop}
-                      onCloseTabsToRight={noop}
-                      onCloseOtherTabs={noop}
-                      onCreateNewTab={noop}
-                      onReorderTabs={noop}
-                      focusModeEnabled={false}
-                      onExitFocusMode={noop}
-                    />
-                  </WorkspaceTabMeasurementScope>
-                </NewTabLauncherProvider>
-              </CoreRegistriesProvider>
-            </ToastProvider>
-          </PortalProvider>
-        </QueryClientProvider>,
-      );
+      root.render(<TestProviders client={queryClient}>{row}</TestProviders>);
     });
   }
 

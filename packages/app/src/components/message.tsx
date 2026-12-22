@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
+import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -303,6 +304,7 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[4],
     minWidth: 0,
+    maxWidth: "100%",
     flexShrink: 1,
   },
   // Measures the room a bubble's attachment line may take, which the bubble itself cannot say
@@ -365,8 +367,7 @@ interface UserMessageAttachmentsProps {
   hasText: boolean;
   client?: DaemonClient | null;
   serverId?: string;
-  /** The room the line has inside the bubble; null until the message has been laid out. */
-  availableWidth: number | null;
+  room: MeasuredWidthReader;
 }
 
 /** What a user message carries: one line of chips, or a summary when they would not fit. */
@@ -376,7 +377,7 @@ function UserMessageAttachments({
   hasText,
   client,
   serverId,
-  availableWidth,
+  room,
 }: UserMessageAttachmentsProps) {
   const style = useAttachmentPreviewStyle(hasText);
   if (images.length === 0 && attachments.length === 0) {
@@ -389,7 +390,7 @@ function UserMessageAttachments({
         attachments={attachments}
         client={client}
         serverId={serverId}
-        availableWidth={availableWidth}
+        room={room}
       />
     </View>
   );
@@ -445,10 +446,11 @@ export const UserMessage = memo(function UserMessage({
   const hasBodyText = parsedMessage.body.length > 0;
   const hasText = message.trim().length > 0;
   const hasAttachments = images.length > 0 || attachments.length > 0;
-  const [attachmentLineWidth, setAttachmentLineWidth] = useState<number | null>(null);
-  const handleColumnLayout = useCallback((event: LayoutChangeEvent) => {
-    setAttachmentLineWidth(event.nativeEvent.layout.width);
-  }, []);
+  const attachmentRoom = useMeasuredWidth();
+  const handleColumnLayout = useCallback(
+    (event: LayoutChangeEvent) => attachmentRoom.set(event.nativeEvent.layout.width),
+    [attachmentRoom],
+  );
   const hasContent = hasText || hasAttachments;
   const { showTrailingRow, handlePointerEnter, handlePointerLeave } = useMessageActionVisibility(
     isPending,
@@ -530,7 +532,7 @@ export const UserMessage = memo(function UserMessage({
               hasText={hasText}
               client={client}
               serverId={serverId}
-              availableWidth={attachmentLineWidth}
+              room={attachmentRoom}
             />
             {hasParsedQuotes ? (
               <MessageQuoteStack quotes={parsedMessage.quotes} hasBodyBelow={hasBodyText} />

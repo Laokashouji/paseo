@@ -85,6 +85,7 @@ const CODE_LANG_BY_EXT: Readonly<Record<string, string>> = {
 };
 
 export interface ResolveCardSourceOptions {
+  allowsPath?: (file: string) => boolean;
   agentId: string;
   itemType: CardSourceItemType;
   source: CardItemSource;
@@ -178,6 +179,7 @@ async function readConfinedFile(
   agentCwd: string | null,
   maxBytes: number,
   extraAllowedRoots?: readonly string[],
+  allowsPath?: (file: string) => boolean,
 ): Promise<{ ok: true; file: ConfinedReadResult } | { ok: false; error: string }> {
   const trimmed = requestedPath.trim();
   if (!trimmed || trimmed.includes("\0")) {
@@ -203,7 +205,10 @@ async function readConfinedFile(
     };
   }
 
-  if (!allowedRoots.some((root) => isPathInside(root, realTarget))) {
+  if (
+    (allowsPath && !allowsPath(realTarget)) ||
+    !allowedRoots.some((root) => isPathInside(root, realTarget))
+  ) {
     return {
       ok: false,
       error: "Access denied: path must stay inside the agent workspace or temporary directory.",
@@ -840,7 +845,13 @@ export async function resolveCardSource(
   }
 
   const maxBytes = itemType === "image" ? MAX_CARD_SOURCE_IMAGE_BYTES : MAX_CARD_SOURCE_TEXT_BYTES;
-  const read = await readConfinedFile(source.path, agentCwd, maxBytes, extraAllowedRoots);
+  const read = await readConfinedFile(
+    source.path,
+    agentCwd,
+    maxBytes,
+    extraAllowedRoots,
+    options.allowsPath,
+  );
   if (!read.ok) return read;
 
   const { buffer, realPath, sourceLabel } = read.file;
