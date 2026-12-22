@@ -3,17 +3,24 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginLayoutTab } from "@getpaseo/plugin/client";
 import { compilePlugin } from "../../../server/src/server/plugins/compiler";
+import {
+  classifyClientArtifactKind,
+  injectAntigravityThemeVars,
+  parseAgentEmbedSegments,
+} from "../../../../plugins/antigravity-provider/client/artifact-html";
 import { isMarkdownArtifact } from "../../../../plugins/antigravity-provider/client/artifacts-panel";
 import {
   formatArtifactsPillLabel,
   formatSwarmPillLabel,
 } from "../../../../plugins/antigravity-provider/client/composer-pills";
+import { transformAntigravityEmbedMessage } from "../../../../plugins/antigravity-provider/client/embed-timeline-card";
 import {
   buildPostDisplayModel,
   detectPostStatusTag,
   formatPostClock,
   stripLeadingHeaderTokens,
 } from "../../../../plugins/antigravity-provider/client/swarm-format";
+import { buildNarratorCustomHtmlDocument } from "../../../../plugins/antigravity-provider/client/swarm-overview";
 import { transformAntigravitySwarmToolCall } from "../../../../plugins/antigravity-provider/client/swarm-timeline-card";
 import { DEFAULT_TRUSTED_PLUGIN_IDS } from "./execution-approval/defaults";
 import { runPluginClientBundle, type PluginClientRuntime } from "./evaluate";
@@ -193,10 +200,12 @@ describe("antigravity-provider builtin client bundle", () => {
     expect(evaluated.timelineTransformers.map((item) => item.id)).toEqual([
       "antigravity-artifact-card",
       "antigravity-swarm-card",
+      "antigravity-embed-card",
     ]);
     expect(evaluated.timelineRenderers.map((item) => item.kind)).toEqual([
       "antigravity-artifact",
       "antigravity-swarm",
+      "antigravity-embed",
     ]);
 
     await evaluated.cleanup();
@@ -358,5 +367,125 @@ describe("antigravity-provider builtin client bundle", () => {
     expect(isMarkdownArtifact("kmp-ai-infra-tokenplan-migration.md.metadata.json")).toBe(false);
     expect(isMarkdownArtifact("report.txt")).toBe(false);
     expect(isMarkdownArtifact("Makefile")).toBe(false);
+    expect(classifyClientArtifactKind("chart.html")).toBe("html");
+    expect(classifyClientArtifactKind("widget.HTM")).toBe("html");
+    expect(classifyClientArtifactKind("preview.png")).toBe("image");
+    expect(classifyClientArtifactKind("diagram.svg")).toBe("image");
+    expect(classifyClientArtifactKind("notes.md")).toBe("markdown");
+    expect(classifyClientArtifactKind("raw.log")).toBe("text");
+  });
+
+  it("parses <agent-embed> segments outside fenced code blocks and transforms assistant messages", () => {
+    const fencedOnly =
+      'Example syntax:\n```html\n<agent-embed src="file:///brain/c1/demo.html"></agent-embed>\n```';
+    expect(parseAgentEmbedSegments(fencedOnly)).toBeNull();
+    expect(
+      transformAntigravityEmbedMessage({
+        item: { type: "assistant_message", messageId: "m1", text: fencedOnly },
+        phase: "complete",
+      }),
+    ).toBeUndefined();
+
+    const mixed = [
+      "Here is the interactive calculator:",
+      '<agent-embed src="file:///brain/c1/calc.html"></agent-embed>',
+      "And a self-closing screenshot:",
+      '<agent-embed src="file:///brain/c1/screen.png" />',
+    ].join("\n\n");
+    const segments = parseAgentEmbedSegments(mixed);
+    expect(segments).toEqual([
+      { type: "markdown", text: "Here is the interactive calculator:" },
+      {
+        type: "embed",
+        src: "file:///brain/c1/calc.html",
+        fileName: "calc.html",
+        kind: "html",
+      },
+      { type: "markdown", text: "And a self-closing screenshot:" },
+      {
+        type: "embed",
+        src: "file:///brain/c1/screen.png",
+        fileName: "screen.png",
+        kind: "image",
+      },
+    ]);
+
+    const transformed = transformAntigravityEmbedMessage({
+      item: { type: "assistant_message", messageId: "m2", text: mixed },
+      phase: "complete",
+    });
+    expect(transformed?.items).toEqual([
+      {
+        type: "plugin",
+        kind: "antigravity-embed",
+        version: 1,
+        data: { segments },
+      },
+    ]);
+  });
+
+  it("injects Paseo theme tokens into generative_ui HTML and Narrator custom view documents", () => {
+    const fakeTheme = {
+      colors: {
+        surface0: "#111111",
+        surface1: "#1b1b1b",
+        surface2: "#262626",
+        foreground: "#f4f4f4",
+        foregroundMuted: "#9a9a9a",
+        border: "#333333",
+        accent: "#5b8def",
+        accentForeground: "#ffffff",
+        statusSuccess: "#34c759",
+        statusWarning: "#f5a623",
+        statusDanger: "#ff453a",
+      },
+    } as never;
+
+    const styled = injectAntigravityThemeVars(
+      "<!doctype html><html><head><title>T</title></head><body>ok</body></html>",
+      fakeTheme,
+    );
+    expect(styled).toContain("--background:#111111;");
+    expect(styled).toContain("--card:#1b1b1b;");
+    expect(styled).toContain("color-scheme:dark;");
+
+    const narratorDoc = buildNarratorCustomHtmlDocument(
+      "<html><head></head><body><script>window.narrator.onData(()=>{})</script></body></html>",
+      {
+        asOfSeq: 5,
+        updatedAt: null,
+        phase: { label: "Active", index: 1, total: 2 },
+        headline: "Check </script> escaping",
+        runningSummary: null,
+        goal: null,
+        attention: [],
+        workstreams: [],
+        threads: [],
+        milestones: [],
+        risks: [],
+        feedbackAck: null,
+        reel: [],
+        now: {},
+        hasCustomViewHtml: true,
+      },
+      fakeTheme,
+    );
+    expect(narratorDoc).toContain("window.narrator=");
+    expect(narratorDoc).toContain("\\u003c/script>");
+    expect(narratorDoc).not.toContain("Check </script>");
+  });
+
+  it("strips leading @#channel mentions from Swarm post body when channelMentions are present", () => {
+    const channelPost = buildPostDisplayModel({
+      seq: 7,
+      agent: "coordinator",
+      mentions: ["ui-proto"],
+      channel: "design",
+      channelMentions: ["design"],
+      text: "@ui-proto @#design 请复核最新配色方案。",
+      time: "2026-12-22 11:20:00",
+      kind: null,
+    });
+    expect(channelPost.bodyMarkdown).toBe("请复核最新配色方案。");
   });
 });

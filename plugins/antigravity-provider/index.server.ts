@@ -1,6 +1,8 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   readArtifactContentRpc,
+  readSwarmMediaRpc,
+  readSwarmViewHtmlRpc,
   readWorkerTranscriptRpc,
   submitArtifactFeedbackRpc,
   watchArtifactsSubscription,
@@ -21,6 +23,7 @@ import {
   readWorkerTranscript,
   watchSwarmDirectory,
 } from "./server/swarm-watcher.js";
+import { readSwarmCustomViewHtml, readSwarmMediaImage } from "./server/swarm-view.js";
 import { Usage } from "./server/usage.js";
 
 export default function contribute(server: PluginServerContext) {
@@ -85,6 +88,29 @@ export default function contribute(server: PluginServerContext) {
       appDataDir: binding.appDataDir,
       workerConversationId: input.workerConversationId,
       limit: input.limit,
+    });
+  });
+
+  server.handle(readSwarmViewHtmlRpc, async (input) => {
+    const binding = await registry.resolveAgentBinding(input.agentId);
+    if (!binding) {
+      throw new Error("Antigravity session is not bound yet");
+    }
+    const html = await readSwarmCustomViewHtml({
+      appDataDir: binding.appDataDir,
+      conversationId: binding.conversationId,
+    });
+    return { html };
+  });
+
+  server.handle(readSwarmMediaRpc, async (input) => {
+    const binding = await registry.resolveAgentBinding(input.agentId);
+    if (!binding) {
+      throw new Error("Antigravity session is not bound yet");
+    }
+    return readSwarmMediaImage({
+      appDataDir: binding.appDataDir,
+      targetPath: input.path,
     });
   });
 

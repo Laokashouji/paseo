@@ -1,6 +1,7 @@
 import { useRpc, useSubscription, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
 import {
   copyText,
+  HtmlFrame,
   Icon,
   Markdown,
   ScrollView,
@@ -8,15 +9,21 @@ import {
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import {
   readArtifactContentRpc,
   submitArtifactFeedbackRpc,
   watchArtifactsSubscription,
+  type ArtifactContentKind,
   type ArtifactsSnapshot,
   type ArtifactSummary,
 } from "../shared/contracts.js";
 import { recordArtifactFeedbackDecision } from "./artifact-feedback-state.js";
+import {
+  classifyClientArtifactKind,
+  GENERATIVE_UI_CSP,
+  injectAntigravityThemeVars,
+} from "./artifact-html.js";
 
 export interface ArtifactsPanelExtraParams {
   readonly path?: string;
@@ -24,16 +31,24 @@ export interface ArtifactsPanelExtraParams {
 
 interface ArtifactContentState {
   path: string;
+  kind: ArtifactContentKind;
   content: string;
+  dataUri: string | null;
   truncated: boolean;
   loading: boolean;
   error: string | null;
 }
 
-const MARKDOWN_EXT_PATTERN = /\.(?:md|markdown|mdx)$/i;
-
 export function isMarkdownArtifact(fileName: string): boolean {
-  return MARKDOWN_EXT_PATTERN.test(fileName.trim());
+  return classifyClientArtifactKind(fileName) === "markdown";
+}
+
+export function isHtmlArtifact(fileName: string): boolean {
+  return classifyClientArtifactKind(fileName) === "html";
+}
+
+export function isImageArtifact(fileName: string): boolean {
+  return classifyClientArtifactKind(fileName) === "image";
 }
 
 export function ArtifactsPanel({
@@ -77,6 +92,7 @@ export function ArtifactsPanel({
   }, [selectedPath, snapshot]);
 
   const activePath = activeArtifact?.path ?? null;
+  const activeFileName = activeArtifact?.fileName ?? "";
   const activeUpdatedAt = activeArtifact?.updatedAt ?? null;
 
   useEffect(() => {
@@ -85,9 +101,12 @@ export function ArtifactsPanel({
       return;
     }
     let cancelled = false;
+    const fallbackKind = classifyClientArtifactKind(activeFileName);
     setContentState((prev) => ({
       path: activePath,
+      kind: prev?.path === activePath ? prev.kind : fallbackKind,
       content: prev?.path === activePath ? prev.content : "",
+      dataUri: prev?.path === activePath ? prev.dataUri : null,
       truncated: false,
       loading: true,
       error: null,
@@ -97,7 +116,9 @@ export function ArtifactsPanel({
         if (cancelled) return undefined;
         setContentState({
           path: res.path,
+          kind: res.kind ?? classifyClientArtifactKind(res.fileName),
           content: res.content,
+          dataUri: res.dataUri ?? null,
           truncated: res.truncated,
           loading: false,
           error: null,
@@ -108,7 +129,9 @@ export function ArtifactsPanel({
         if (cancelled) return;
         setContentState({
           path: activePath,
+          kind: fallbackKind,
           content: "",
+          dataUri: null,
           truncated: false,
           loading: false,
           error: error instanceof Error ? error.message : "读取 Artifact 失败",
@@ -117,7 +140,7 @@ export function ArtifactsPanel({
     return () => {
       cancelled = true;
     };
-  }, [activePath, activeUpdatedAt, params.agentId, readContent]);
+  }, [activeFileName, activePath, activeUpdatedAt, params.agentId, readContent]);
 
   const handleSelectArtifact = useCallback((targetPath: string) => {
     setSelectedPath(targetPath);
@@ -166,11 +189,11 @@ export function ArtifactsPanel({
         agentId: params.agentId,
         fileName: activeArtifact.fileName,
         decision,
-        comment: reviseComment.trim() || undefined,
+        comment: decision === "revise" ? reviseComment.trim() || undefined : undefined,
       })
         .then(() => {
           recordArtifactFeedbackDecision(params.agentId, activeArtifact.fileName, decision);
-          toast.show(decision === "approve" ? "已发送批准并继续指令" : "已发送修改意见", {
+          toast.show(decision === "approve" ? "已批准并继续执行" : "已发送修改意见", {
             variant: "success",
           });
           setShowReviseInput(false);
@@ -222,8 +245,8 @@ export function ArtifactsPanel({
         <Icon name="FileText" size={24} color={theme.colors.foregroundMuted} />
         <Text style={styles.emptyTitle}>当前对话暂无 Artifact</Text>
         <Text style={styles.muted}>
-          当 Antigravity 在 /teamwork
-          或复杂任务中生成计划书、方案或验收报告时，将自动出现在此面板中供审阅与批准。
+          当 Antigravity 生成计划书、HTML
+          交互小组件、图片或验收报告时，将自动出现在此面板中供审阅与批准。
         </Text>
       </View>
     );
@@ -334,7 +357,21 @@ function ArtifactBody({
   onCancelRevise: () => void;
 }) {
   const primaryStyle = submitting ? styles.primaryBtnDisabled : styles.primaryBtn;
-  const isMarkdown = isMarkdownArtifact(artifact.fileName);
+  const kind = contentState?.kind ?? classifyClientArtifactKind(artifact.fileName);
+  const canToggleRaw = kind === "markdown" || kind === "html";
+  const renderHtmlFrame =
+    kind === "html" &&
+    !showRaw &&
+    !contentState?.error &&
+    Boolean(contentState?.content) &&
+    typeof HtmlFrame === "function";
+  const themedHtml = useMemo(
+    () =>
+      renderHtmlFrame && contentState?.content
+        ? injectAntigravityThemeVars(contentState.content, theme)
+        : "",
+    [contentState?.content, renderHtmlFrame, theme],
+  );
 
   return (
     <>
@@ -349,7 +386,7 @@ function ArtifactBody({
                 <Text style={styles.feedbackBadgeText}>待确认</Text>
               </View>
             ) : null}
-            {isMarkdown ? (
+            {canToggleRaw ? (
               <Pressable onPress={onToggleRaw}>
                 <Text style={styles.linkText}>{showRaw ? "预览" : "原文"}</Text>
               </Pressable>
@@ -362,13 +399,20 @@ function ArtifactBody({
         {artifact.summary ? <Text style={styles.muted}>{artifact.summary}</Text> : null}
       </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-        <ArtifactContentView
-          contentState={contentState}
-          renderMarkdown={isMarkdown && !showRaw}
-          styles={styles}
-        />
-      </ScrollView>
+      {renderHtmlFrame ? (
+        <View style={styles.htmlFrameWrap}>
+          <HtmlFrame html={themedHtml} csp={GENERATIVE_UI_CSP} fill />
+        </View>
+      ) : (
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+          <ArtifactContentView
+            contentState={contentState}
+            kind={kind}
+            showRaw={showRaw}
+            styles={styles}
+          />
+        </ScrollView>
+      )}
 
       <View style={styles.footer}>
         {showReviseInput ? (
@@ -407,23 +451,43 @@ function ArtifactBody({
 
 function ArtifactContentView({
   contentState,
-  renderMarkdown,
+  kind,
+  showRaw,
   styles,
 }: {
   contentState: ArtifactContentState | null;
-  renderMarkdown: boolean;
+  kind: ArtifactContentKind;
+  showRaw: boolean;
   styles: ReturnType<typeof useStyles>;
 }) {
-  if (contentState?.loading && !contentState.content) {
+  const imageSource = useMemo(
+    () => (contentState?.dataUri ? { uri: contentState.dataUri } : null),
+    [contentState?.dataUri],
+  );
+
+  if (contentState?.loading && !contentState.content && !contentState.dataUri) {
     return <Text style={styles.muted}>正在加载正文…</Text>;
   }
   if (contentState?.error) {
     return <Text style={styles.errorText}>{contentState.error}</Text>;
   }
+  if (kind === "image") {
+    if (contentState?.truncated) {
+      return <Text style={styles.muted}>（图片超过 8 MiB，请复制路径在本地查看）</Text>;
+    }
+    if (!imageSource) {
+      return <Text style={styles.muted}>正在读取图片…</Text>;
+    }
+    return (
+      <View style={styles.imageCard}>
+        <Image source={imageSource} resizeMode="contain" style={styles.imagePreview} />
+      </View>
+    );
+  }
   const content = contentState?.content ?? "";
   return (
     <>
-      {renderMarkdown && content ? (
+      {kind === "markdown" && !showRaw && content ? (
         <View style={styles.markdownWrap}>
           <Markdown>{content}</Markdown>
         </View>
@@ -515,9 +579,21 @@ function useStyles(theme: PluginAgentPanelProps["theme"], compact: boolean) {
         },
         feedbackBadgeText: { color: theme.colors.statusWarning, fontSize: 11, fontWeight: "600" },
         linkText: { color: theme.colors.accent, fontSize: 12, fontWeight: "500" },
+        htmlFrameWrap: { flex: 1, minHeight: 240, backgroundColor: theme.colors.surface0 },
         scroll: { flex: 1 },
         scrollContent: { padding: compact ? 12 : 16, gap: 10 },
         markdownWrap: { width: "100%", minWidth: 0 },
+        imageCard: {
+          width: "100%",
+          backgroundColor: theme.colors.surface1,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          borderRadius: 10,
+          padding: 12,
+          alignItems: "center",
+          justifyContent: "center",
+        },
+        imagePreview: { width: "100%", height: 420 },
         bodyText: { color: theme.colors.foreground, fontSize: 13, lineHeight: 20 },
         muted: { color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 },
         errorText: { color: theme.colors.statusDanger, fontSize: 12 },

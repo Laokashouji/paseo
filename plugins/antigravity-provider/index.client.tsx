@@ -4,6 +4,8 @@ import {
   ARTIFACT_TIMELINE_KIND,
   ArtifactCardDataSchema,
   ARTIFACTS_PANEL_ID,
+  EMBED_TIMELINE_KIND,
+  EmbedCardDataSchema,
   SWARM_PANEL_ID,
   SWARM_TIMELINE_KIND,
   SwarmCardDataSchema,
@@ -14,6 +16,10 @@ import {
 } from "./client/artifact-timeline-card.js";
 import { ArtifactsPanel } from "./client/artifacts-panel.js";
 import { ArtifactsComposerPill, SwarmComposerPill } from "./client/composer-pills.js";
+import {
+  AntigravityEmbedCard,
+  transformAntigravityEmbedMessage,
+} from "./client/embed-timeline-card.js";
 import { SwarmPanel } from "./client/swarm-panel.js";
 import {
   AntigravitySwarmCard,
@@ -142,6 +148,17 @@ export default function contribute(client: PluginClientContext) {
       version: 1,
       schema: SwarmCardDataSchema,
       Component: AntigravitySwarmCard,
+    }),
+    client.addTimelineTransformer({
+      id: "antigravity-embed-card",
+      query: { itemType: "assistant_message" },
+      transform: transformAntigravityEmbedMessage,
+    }),
+    client.addTimelineRenderer({
+      kind: EMBED_TIMELINE_KIND,
+      version: 1,
+      schema: EmbedCardDataSchema,
+      Component: AntigravityEmbedCard,
     }),
     ...registerShortcutsAndCommands(client),
   ];

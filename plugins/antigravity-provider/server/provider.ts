@@ -46,6 +46,7 @@ const builtInCommands = new Set([
   "learn",
   "boost",
   "swarm",
+  "usage",
 ]);
 
 // ACP modes carry no permission tier, and constrained agents cannot launch an unclassified mode.

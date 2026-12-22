@@ -5,13 +5,14 @@ import {
   type PluginTimelineItemProps,
   type PluginTimelineTransformerContribution,
 } from "@getpaseo/plugin/client";
-import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { HtmlFrame, Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { z } from "zod";
 import {
   ARTIFACT_TIMELINE_KIND,
   ARTIFACTS_PANEL_ID,
+  readArtifactContentRpc,
   submitArtifactFeedbackRpc,
   type ArtifactCardData,
 } from "../shared/contracts.js";
@@ -19,6 +20,13 @@ import {
   recordArtifactFeedbackDecision,
   useArtifactFeedbackDecision,
 } from "./artifact-feedback-state.js";
+import {
+  classifyClientArtifactKind,
+  GENERATIVE_UI_CSP,
+  injectAntigravityThemeVars,
+} from "./artifact-html.js";
+
+const INLINE_HTML_AUTO_HEIGHT = { min: 140, max: 520 } as const;
 
 const toolArtifactMetaSchema = z.object({
   path: z.string().min(1),
@@ -65,6 +73,13 @@ export function AntigravityArtifactCard({
   const revised = sharedDecision === "revise";
   const resolved = approved || revised;
   const [submitting, setSubmitting] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const artifactKind = useMemo(
+    () => classifyClientArtifactKind(item.data.fileName),
+    [item.data.fileName],
+  );
+  const canInlinePreview = artifactKind === "html" || artifactKind === "image";
+  const handleTogglePreview = useCallback(() => setPreviewOpen((prev) => !prev), []);
 
   const onApprovePress = useCallback(() => {
     if (submitting || resolved) return;
@@ -114,6 +129,11 @@ export function AntigravityArtifactCard({
           ) : null}
         </View>
         <View style={styles.actions}>
+          {canInlinePreview ? (
+            <Pressable onPress={handleTogglePreview} style={styles.secondaryBtn}>
+              <Text style={styles.secondaryBtnText}>{previewOpen ? "收起预览" : "预览"}</Text>
+            </Pressable>
+          ) : null}
           {workspaceId ? (
             <OpenArtifactButton
               workspaceId={workspaceId}
@@ -134,8 +154,98 @@ export function AntigravityArtifactCard({
           {item.data.summary}
         </Text>
       ) : null}
+      {previewOpen && canInlinePreview ? (
+        <ArtifactInlinePreview
+          agentId={agentId}
+          filePath={item.data.path}
+          kind={artifactKind}
+          theme={theme}
+          styles={styles}
+        />
+      ) : null}
     </View>
   );
+}
+
+function ArtifactInlinePreview({
+  agentId,
+  filePath,
+  kind,
+  theme,
+  styles,
+}: {
+  agentId: string;
+  filePath: string;
+  kind: "html" | "image";
+  theme: PluginTimelineItemProps["theme"];
+  styles: ReturnType<typeof useStyles>;
+}) {
+  const readArtifact = useRpc(readArtifactContentRpc);
+  const [state, setState] = useState<{
+    loading: boolean;
+    content: string;
+    dataUri: string | null;
+    error: string | null;
+  }>({ loading: true, content: "", dataUri: null, error: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    void readArtifact({ agentId, path: filePath })
+      .then((res) => {
+        if (cancelled) return undefined;
+        setState({
+          loading: false,
+          content: res.content,
+          dataUri: res.dataUri ?? null,
+          error: null,
+        });
+        return undefined;
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setState({
+          loading: false,
+          content: "",
+          dataUri: null,
+          error: error instanceof Error ? error.message : "加载预览失败",
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, filePath, readArtifact]);
+
+  const themedHtml = useMemo(
+    () =>
+      kind === "html" && state.content ? injectAntigravityThemeVars(state.content, theme) : "",
+    [kind, state.content, theme],
+  );
+  const imageSource = useMemo(
+    () => (state.dataUri ? { uri: state.dataUri } : null),
+    [state.dataUri],
+  );
+
+  if (state.loading) {
+    return <Text style={styles.summary}>正在加载预览…</Text>;
+  }
+  if (state.error) {
+    return <Text style={styles.errorText}>{state.error}</Text>;
+  }
+  if (kind === "html" && themedHtml && typeof HtmlFrame === "function") {
+    return (
+      <View style={styles.previewBox}>
+        <HtmlFrame html={themedHtml} csp={GENERATIVE_UI_CSP} autoHeight={INLINE_HTML_AUTO_HEIGHT} />
+      </View>
+    );
+  }
+  if (kind === "image" && imageSource) {
+    return (
+      <View style={styles.previewBox}>
+        <Image source={imageSource} resizeMode="contain" style={styles.previewImage} />
+      </View>
+    );
+  }
+  return null;
 }
 
 function OpenArtifactButton({
@@ -236,6 +346,16 @@ function useStyles(theme: PluginTimelineItemProps["theme"]) {
           fontWeight: "600",
         },
         summary: { color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 },
+        errorText: { color: theme.colors.statusDanger, fontSize: 12 },
+        previewBox: {
+          marginTop: 4,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          borderRadius: 8,
+          overflow: "hidden",
+          backgroundColor: theme.colors.surface0,
+        },
+        previewImage: { width: "100%", height: 280 },
       }),
     [theme],
   );

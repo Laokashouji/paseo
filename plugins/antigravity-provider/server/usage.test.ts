@@ -169,8 +169,10 @@ it.each([
   await expect(source.fetch(account.input)).rejects.toMatchObject({ message: expected });
 });
 
-it("is fetched only when the user refreshes, because each fetch refreshes quota on Google's backend", () => {
-  expect(new Usage().registration().refresh).toBe("manual");
+it("refreshes automatically with a 15-minute cache TTL aligned with Claude", () => {
+  const reg = new Usage().registration();
+  expect(reg.refresh).toBeUndefined();
+  expect(reg.cacheTtlMs).toBe(15 * 60_000);
 });
 
 it("maps agy's real /usage output and hides the reset time of an untouched window", async () => {
