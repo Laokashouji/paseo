@@ -142,11 +142,11 @@ export function attachDecisionBoardHooks(
     };
   });
 
-  // 仅当该对话存在活跃决策项时注入隐藏提醒，空卡片零 Token 开销
+  // 仅当该对话存在活跃决策项时注入隐藏提醒，同时登记进入本轮的已提交项以便轮次结束后自动收口
   const removePrompt = server.addHook("agent.prompt.before", async ({ request }) => {
     if (request.background) return;
     if (request.userText.trim().startsWith("/")) return;
-    const reminder = await service.buildPromptReminder(request.agentId);
+    const reminder = await service.prepareTurnPromptReminder(request.agentId, request.userText);
     if (!reminder) return;
     return {
       ...request,
@@ -162,9 +162,16 @@ export function attachDecisionBoardHooks(
     };
   });
 
+  // 本轮正常完成后自动收口本轮处理的已提交项（失败或取消则保留，避免误清）
+  const removeTurnAfter = server.addHook("agent.turn.after", async ({ agent, outcome }) => {
+    if (agent.background) return;
+    await service.handleTurnAfter(agent.id, outcome);
+  });
+
   // 对话或工作区归档/关闭时及时刷新左侧目录待决策汇总，避免残留已归档对话计数
   const removeArchive = server.addHook("agent.archive.after", async ({ agent }) => {
     if (agent.background) return;
+    service.clearAgentTracking(agent.id);
     service.notifyWorkspaceSummariesChanged();
   });
   const removeClose = server.addHook("agent.close.after", async ({ agent }) => {
@@ -178,6 +185,7 @@ export function attachDecisionBoardHooks(
   return () => {
     removeOpen();
     removePrompt();
+    removeTurnAfter();
     removeArchive();
     removeClose();
     removeWorkspaceArchive();

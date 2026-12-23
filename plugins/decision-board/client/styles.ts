@@ -364,8 +364,12 @@ export function createDecisionCardStyles(theme: PluginTheme, compact: boolean) {
       borderRadius: 8,
       backgroundColor: theme.colors.surface2,
     },
-    submittedBoxText: {
+    submittedBoxInfo: {
       flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    submittedBoxText: {
       fontSize: 12.5,
       lineHeight: 18,
       color: muted,
@@ -375,7 +379,23 @@ export function createDecisionCardStyles(theme: PluginTheme, compact: boolean) {
     },
     submittedBoxWait: {
       fontSize: 12,
+      lineHeight: 16,
       color: extraMuted,
+    },
+    dismissBtn: {
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: 6,
+      borderWidth: 1,
+      borderColor: borderSoft,
+      flexShrink: 0,
+    },
+    dismissBtnDisabled: {
+      opacity: 0.45,
+    },
+    dismissBtnText: {
+      fontSize: 12,
+      color: muted,
     },
     footer: {
       flexDirection: "row",

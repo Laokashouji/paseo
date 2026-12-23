@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  dismissDecisionsRpc,
   getDecisionBoardRpc,
   getWorkspaceDecisionsRpc,
   submitDecisionsRpc,
@@ -39,6 +40,15 @@ export default function contribute(server: PluginServerContext) {
   );
 
   server.handle(submitDecisionsRpc, (input, { paseo }) => service.submitDecisions(paseo, input));
+
+  server.handle(dismissDecisionsRpc, async ({ agentId, ids }) => {
+    const res = await service.removeDecisions(agentId, ids);
+    return {
+      ok: true,
+      snapshot: res.snapshot,
+      removedIds: res.removedIds,
+    };
+  });
 
   // 纯事件驱动推送，绝不轮询
   server.handle(watchDecisionBoardSubscription, ({ agentId }, { push, signal }) => {

@@ -472,4 +472,159 @@ describe("DecisionBoardService", () => {
       accessibilityLabel: "决策执行中 1 项",
     });
   });
+
+  it("auto-settles submitted items after a completed turn while preserving failed, canceled, queued, and reopened items", async () => {
+    const service = new DecisionBoardService();
+    const changedAgents: string[] = [];
+    const off = service.onChange((agentId) => changedAgents.push(agentId));
+
+    // 1. 正常提交并在 send() 中触发 agent.prompt.before -> 本轮正常完成自动收口，未提交项保留
+    await service.upsertDecision("agent-turn", {
+      id: "d1",
+      title: "方案拍板",
+      summary: "选定实现方向",
+      options: [{ value: "a", label: "方案 A", recommended: true }],
+    });
+    await service.upsertDecision("agent-turn", {
+      id: "d2",
+      title: "延后确认项",
+      summary: "暂未选择",
+      options: [{ value: "b", label: "稍后处理" }],
+    });
+
+    let reminderDuringSubmit: string | null = null;
+    const idleSendMock = createMockPaseo(async (prompt) => {
+      reminderDuringSubmit = await service.prepareTurnPromptReminder("agent-turn", prompt);
+    });
+    const submit1 = await service.submitDecisions(idleSendMock.paseo, {
+      agentId: "agent-turn",
+      selections: [{ itemId: "d1", expectedRevision: 1, optionValue: "a" }],
+    });
+    expect(submit1.ok).toBe(true);
+    expect(submit1.snapshot.submittedCount).toBe(1);
+    expect(submit1.snapshot.pendingCount).toBe(1);
+    // 正在通过本轮提交消息发送的 d1 不重复作为「待拍板」注入，未选中的 d2 仍正常注入
+    expect(reminderDuringSubmit).toContain("[d2]");
+    expect(reminderDuringSubmit).not.toContain("[d1]");
+
+    const settled1 = await service.handleTurnAfter("agent-turn", { kind: "completed" });
+    expect(settled1.settledIds).toEqual(["d1"]);
+    expect(settled1.snapshot?.submittedCount).toBe(0);
+    expect(settled1.snapshot?.pendingCount).toBe(1);
+    expect(settled1.snapshot?.items.map((i) => i.id)).toEqual(["d2"]);
+
+    // 2. 轮次被取消或失败时不误清；后续重新发一轮并正常完成后自动收口
+    const cancelMock = createMockPaseo(async (prompt) => {
+      await service.prepareTurnPromptReminder("agent-turn", prompt);
+    });
+    await service.submitDecisions(cancelMock.paseo, {
+      agentId: "agent-turn",
+      selections: [{ itemId: "d2", expectedRevision: 1, optionValue: "b" }],
+    });
+    const canceled = await service.handleTurnAfter("agent-turn", {
+      kind: "canceled",
+      reason: "user_canceled",
+    });
+    expect(canceled.settledIds).toEqual([]);
+    expect((await service.getSnapshot("agent-turn")).submittedCount).toBe(1);
+
+    const failed = await service.handleTurnAfter("agent-turn", {
+      kind: "failed",
+      error: { message: "network timeout" },
+    });
+    expect(failed.settledIds).toEqual([]);
+    expect((await service.getSnapshot("agent-turn")).submittedCount).toBe(1);
+
+    // 模拟重启后新建 service 实例，下一轮正常完成仍会兜底收口磁盘上遗留的 submitted 项
+    const restartedService = new DecisionBoardService();
+    const followUpReminder = await restartedService.prepareTurnPromptReminder(
+      "agent-turn",
+      "继续完成刚才的决定",
+    );
+    expect(followUpReminder).toContain("[d2]");
+    expect(followUpReminder).toContain("已提交执行中");
+    const settledAfterRestart = await restartedService.handleTurnAfter("agent-turn", {
+      kind: "completed",
+    });
+    expect(settledAfterRestart.settledIds).toEqual(["d2"]);
+    expect((await restartedService.getSnapshot("agent-turn")).items).toEqual([]);
+
+    // 3. 提交时若上一轮仍在运行（send 只是入队，尚未触发 prompt.before），上一轮结束不得误清，下一轮真正处理完才收口
+    await service.upsertDecision("agent-queue", {
+      id: "q1",
+      title: "排队中的决策",
+      summary: "将在下一轮处理",
+      options: [{ value: "go", label: "继续" }],
+    });
+    let queuedPrompt = "";
+    const queueSendMock = createMockPaseo(async (prompt) => {
+      queuedPrompt = prompt;
+      // 注意：此处不触发 prepareTurnPromptReminder，模拟消息被排入下一轮队列
+    });
+    const qSubmit = await service.submitDecisions(queueSendMock.paseo, {
+      agentId: "agent-queue",
+      selections: [{ itemId: "q1", expectedRevision: 1, optionValue: "go" }],
+    });
+    expect(qSubmit.snapshot.submittedCount).toBe(1);
+
+    // 上一轮结束 -> q1 仍未被处理，必须保留
+    const prevTurnEnd = await service.handleTurnAfter("agent-queue", { kind: "completed" });
+    expect(prevTurnEnd.settledIds).toEqual([]);
+    expect((await service.getSnapshot("agent-queue")).submittedCount).toBe(1);
+
+    // 下一轮真正消费该队列消息并正常完成 -> 自动收口
+    await service.prepareTurnPromptReminder("agent-queue", queuedPrompt);
+    const nextTurnEnd = await service.handleTurnAfter("agent-queue", { kind: "completed" });
+    expect(nextTurnEnd.settledIds).toEqual(["q1"]);
+    expect((await service.getSnapshot("agent-queue")).items).toEqual([]);
+
+    // 4. 极快轮次在 send() 返回前就已正常完成 -> 不应把条目重新写回 submitted 导致卡住
+    await service.upsertDecision("agent-fast", {
+      id: "f1",
+      title: "瞬间完成的决策",
+      summary: "测试 send 与 turn.after 竞态",
+      options: [{ value: "ok", label: "确定" }],
+    });
+    const fastMock = createMockPaseo(async (prompt) => {
+      await service.prepareTurnPromptReminder("agent-fast", prompt);
+      await service.handleTurnAfter("agent-fast", { kind: "completed" });
+    });
+    const fastSubmit = await service.submitDecisions(fastMock.paseo, {
+      agentId: "agent-fast",
+      selections: [{ itemId: "f1", expectedRevision: 1, optionValue: "ok" }],
+    });
+    expect(fastSubmit.ok).toBe(true);
+    expect(fastSubmit.submittedIds).toEqual(["f1"]);
+    expect(fastSubmit.snapshot.items).toEqual([]);
+
+    // 5. 若 Agent 在本轮中用同一 id 重新 upsert（发起新一轮待拍板），本轮结束不得误清新的待拍板项
+    await service.upsertDecision("agent-reopen", {
+      id: "r1",
+      title: "第一轮确认",
+      summary: "初始方案",
+      options: [{ value: "v1", label: "先跑一版" }],
+    });
+    const reopenMock = createMockPaseo(async (prompt) => {
+      await service.prepareTurnPromptReminder("agent-reopen", prompt);
+    });
+    await service.submitDecisions(reopenMock.paseo, {
+      agentId: "agent-reopen",
+      selections: [{ itemId: "r1", expectedRevision: 1, optionValue: "v1" }],
+    });
+    await service.upsertDecision("agent-reopen", {
+      id: "r1",
+      title: "第二轮追问",
+      summary: "执行后发现需要再次拍板",
+      options: [{ value: "v2", label: "继续推进" }],
+    });
+    const afterReopen = await service.handleTurnAfter("agent-reopen", { kind: "completed" });
+    expect(afterReopen.settledIds).toEqual([]);
+    const reopenSnap = await service.getSnapshot("agent-reopen");
+    expect(reopenSnap.pendingCount).toBe(1);
+    expect(reopenSnap.items[0]?.status).toBe("pending");
+    expect(reopenSnap.items[0]?.revision).toBe(2);
+
+    expect(changedAgents.length).toBeGreaterThan(0);
+    off();
+  });
 });

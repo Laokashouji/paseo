@@ -101,6 +101,13 @@ export const SubmitDecisionsResultSchema = z.object({
 });
 export type SubmitDecisionsResult = z.infer<typeof SubmitDecisionsResultSchema>;
 
+export const DismissDecisionsResultSchema = z.object({
+  ok: z.boolean(),
+  snapshot: DecisionBoardSnapshotSchema,
+  removedIds: z.array(z.string()),
+});
+export type DismissDecisionsResult = z.infer<typeof DismissDecisionsResultSchema>;
+
 /** 仅允许安全协议的外部链接，防止注入非法 URL。 */
 export function isSafeDecisionUrl(raw: string): boolean {
   const trimmed = raw.trim();
