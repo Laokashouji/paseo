@@ -56,6 +56,10 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
   process.env.PASEO_DECISION_BOARD_DIR = stateDir;
 
   const receivedPrompts: AgentPromptInput[] = [];
+  let releaseSubmittedTurn: (() => void) | null = null;
+  const submittedTurnGate = new Promise<void>((resolve) => {
+    releaseSubmittedTurn = resolve;
+  });
   const daemon = await createTestPaseoDaemon({
     daemonVersion: "0.21.510",
     pluginsEnabled: false,
@@ -64,6 +68,11 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
       onStartTurn(prompt, config) {
         if (config.title === "decision-board-e2e-agent") {
           receivedPrompts.push(prompt);
+        }
+      },
+      async beforeTurnComplete(prompt) {
+        if (promptToStrings(prompt).join("\n").includes("已通过决策卡提交")) {
+          await submittedTurnGate;
         }
       },
     }),
@@ -198,11 +207,23 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
       });
     });
 
+    // 放行本轮回复，agent.turn.after(completed) 应自动清除已提交项并清空侧边栏汇总
+    releaseSubmittedTurn!();
     await client.waitForFinish(agent.id, 10_000);
     expect(receivedPrompts).toHaveLength(3);
     expect(promptToStrings(receivedPrompts[2]!).join("\n")).toContain(
       "[release-foundation] 公共底座预发发版 → 立即发版",
     );
+
+    await vi.waitFor(async () => {
+      const settledBoard = (await client.invokePluginRpc("decision-board", "decision.get_board", {
+        agentId: agent.id,
+      })) as { pendingCount: number; submittedCount: number; items: unknown[] };
+      expect(settledBoard.pendingCount).toBe(0);
+      expect(settledBoard.submittedCount).toBe(0);
+      expect(settledBoard.items).toHaveLength(0);
+      expect(watchedSummaries.at(-1)?.workspaces[wsId]).toBeUndefined();
+    });
 
     const timeline = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 20 });
     const userMessages = timeline.entries
@@ -211,7 +232,28 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
     expect(userMessages.some((text) => text.includes("<system-reminder>"))).toBe(false);
     expect(userMessages.some((text) => text.includes("[release-foundation]"))).toBe(true);
 
-    // 6. 归档该对话后，agent.archive.after 自动触发侧边栏汇总清零
+    // 6. 验证 decision.dismiss 手动移除 RPC 可直接清理卡片与工作区汇总
+    await helperService.upsertDecision(agent.id, {
+      id: "manual-cleanup",
+      title: "手动移除校验",
+      summary: "验证用户手动移除按钮对应 RPC",
+      options: [{ value: "ok", label: "确认" }],
+    });
+    const dismissRes = (await client.invokePluginRpc("decision-board", "decision.dismiss", {
+      agentId: agent.id,
+      ids: ["manual-cleanup"],
+    })) as { ok: boolean; removedIds: string[]; snapshot: { items: unknown[] } };
+    expect(dismissRes.ok).toBe(true);
+    expect(dismissRes.removedIds).toEqual(["manual-cleanup"]);
+    expect(dismissRes.snapshot.items).toHaveLength(0);
+
+    // 7. 归档该对话后，agent.archive.after 自动触发侧边栏汇总清零
+    await helperService.upsertDecision(agent.id, {
+      id: "archive-cleanup",
+      title: "归档清理校验",
+      summary: "验证归档后侧边栏汇总归零",
+      options: [{ value: "ok", label: "确认" }],
+    });
     await client.archiveAgent(agent.id);
     await vi.waitFor(() => {
       expect(watchedSummaries.at(-1)?.workspaces[wsId]).toBeUndefined();

@@ -4,6 +4,7 @@ import {
   DecisionBoardSnapshotSchema,
   DecisionSelectionInputSchema,
   DecisionWorkspaceSummarySnapshotSchema,
+  DismissDecisionsResultSchema,
   SubmitDecisionsResultSchema,
 } from "./schema.js";
 
@@ -22,6 +23,15 @@ export const submitDecisionsRpc = defineRpc({
     selections: z.array(DecisionSelectionInputSchema).min(1).max(50),
   }),
   output: SubmitDecisionsResultSchema,
+});
+
+export const dismissDecisionsRpc = defineRpc({
+  name: "decision.dismiss",
+  input: z.object({
+    agentId: z.string().min(1),
+    ids: z.array(z.string().trim().min(1).max(80)).min(1).max(50),
+  }),
+  output: DismissDecisionsResultSchema,
 });
 
 export const watchDecisionBoardSubscription = defineSubscription({

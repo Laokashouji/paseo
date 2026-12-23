@@ -8,9 +8,9 @@ import {
   TextInput,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useMemo, type ReactElement } from "react";
+import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
 import { Pressable, Text, useWindowDimensions, View } from "react-native";
-import { submitDecisionsRpc } from "../shared/rpc.js";
+import { dismissDecisionsRpc, submitDecisionsRpc } from "../shared/rpc.js";
 import {
   DECISION_CUSTOM_OPTION_VALUE,
   isSafeDecisionUrl,
@@ -26,6 +26,7 @@ import {
   isDecisionDraftReady,
   markDecisionItemsStale,
   prefillRecommendedDrafts,
+  publishDecisionSnapshot,
   resolveChosenLabel,
   selectDecisionOption,
   setDecisionCardExpanded,
@@ -283,6 +284,8 @@ const DecisionItemBody = memo(function DecisionItemBody({
   item,
   draft,
   submitting,
+  dismissing,
+  onDismissItem,
   theme,
   styles,
 }: {
@@ -290,6 +293,8 @@ const DecisionItemBody = memo(function DecisionItemBody({
   item: DecisionItem;
   draft: DecisionDraft | undefined;
   submitting: boolean;
+  dismissing: boolean;
+  onDismissItem: (itemId: string) => void;
   theme: PluginTheme;
   styles: DecisionCardStyles;
 }): ReactElement {
@@ -316,16 +321,40 @@ const DecisionItemBody = memo(function DecisionItemBody({
     (text: string) => setDecisionNote(agentId, item.id, text),
     [agentId, item.id],
   );
+  const handleDismiss = useCallback(() => {
+    if (dismissing) return;
+    onDismissItem(item.id);
+  }, [dismissing, item.id, onDismissItem]);
+  const resolveDismissStyle = useCallback(
+    ({ pressed }: { pressed: boolean }) => [
+      styles.dismissBtn,
+      dismissing ? styles.dismissBtnDisabled : null,
+      pressed && !dismissing ? styles.barPressed : null,
+    ],
+    [dismissing, styles.barPressed, styles.dismissBtn, styles.dismissBtnDisabled],
+  );
 
   if (item.status === "submitted") {
     return (
       <View style={styles.itemBody} testID={`decision-item-body-${item.id}`}>
         <View style={styles.submittedBox}>
-          <Text style={styles.submittedBoxText}>
-            已提交选择：<Text style={styles.submittedBoxStrong}>{item.submittedChoice}</Text>
-            {item.submittedNote ? ` · 备注：${item.submittedNote}` : ""}
-          </Text>
-          <Text style={styles.submittedBoxWait}>等待 Agent 收口…</Text>
+          <View style={styles.submittedBoxInfo}>
+            <Text style={styles.submittedBoxText}>
+              已提交选择：<Text style={styles.submittedBoxStrong}>{item.submittedChoice}</Text>
+              {item.submittedNote ? ` · 备注：${item.submittedNote}` : ""}
+            </Text>
+            <Text style={styles.submittedBoxWait}>本轮回复完成后自动移除</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`移除决策项 ${item.title}`}
+            disabled={dismissing}
+            onPress={handleDismiss}
+            style={resolveDismissStyle}
+            testID={`decision-item-dismiss-${item.id}`}
+          >
+            <Text style={styles.dismissBtnText}>{dismissing ? "移除中…" : "移除"}</Text>
+          </Pressable>
         </View>
       </View>
     );
@@ -406,7 +435,7 @@ const DecisionRowSubline = memo(function DecisionRowSubline({
   if (item.status === "submitted") {
     return (
       <Text numberOfLines={1} style={styles.itemSubline}>
-        已提交：{item.submittedChoice ?? "已确认"} · 等待 Agent 执行
+        已提交：{item.submittedChoice ?? "已确认"} · 本轮完成后自动移除
       </Text>
     );
   }
@@ -457,6 +486,8 @@ const DecisionRowView = memo(function DecisionRowView({
   isUpdated,
   draft,
   submitting,
+  dismissing,
+  onDismissItem,
   compact,
   theme,
   styles,
@@ -469,6 +500,8 @@ const DecisionRowView = memo(function DecisionRowView({
   isUpdated: boolean;
   draft: DecisionDraft | undefined;
   submitting: boolean;
+  dismissing: boolean;
+  onDismissItem: (itemId: string) => void;
   compact: boolean;
   theme: PluginTheme;
   styles: DecisionCardStyles;
@@ -549,6 +582,8 @@ const DecisionRowView = memo(function DecisionRowView({
           item={item}
           draft={draft}
           submitting={submitting}
+          dismissing={dismissing}
+          onDismissItem={onDismissItem}
           theme={theme}
           styles={styles}
         />
@@ -761,6 +796,8 @@ const DecisionCardFooter = memo(function DecisionCardFooter({
 export function DecisionDockedCard({ agentId, theme, layout }: PluginChatDockedItemProps) {
   const ui = useAgentDecisionState(agentId);
   const submitDecisions = useRpc(submitDecisionsRpc);
+  const dismissDecisions = useRpc(dismissDecisionsRpc);
+  const [dismissingIds, setDismissingIds] = useState<Readonly<Record<string, true>>>({});
   const toast = useToast();
   const { height: windowHeight } = useWindowDimensions();
   const styles = useMemo(
@@ -789,6 +826,30 @@ export function DecisionDockedCard({ agentId, theme, layout }: PluginChatDockedI
   const handleCollapse = useCallback(() => setDecisionCardExpanded(agentId, false), [agentId]);
   const handlePrefill = useCallback(() => prefillRecommendedDrafts(agentId), [agentId]);
   const handleClear = useCallback(() => clearDecisionDrafts(agentId), [agentId]);
+
+  const handleDismissItem = useCallback(
+    (itemId: string) => {
+      if (dismissingIds[itemId]) return;
+      const run = async () => {
+        setDismissingIds((prev) => ({ ...prev, [itemId]: true }));
+        try {
+          const res = await dismissDecisions({ agentId, ids: [itemId] });
+          publishDecisionSnapshot(res.snapshot);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          setDismissingIds((prev) => {
+            if (!(itemId in prev)) return prev;
+            const next = { ...prev };
+            delete next[itemId];
+            return next;
+          });
+        }
+      };
+      void run();
+    },
+    [agentId, dismissDecisions, dismissingIds, toast],
+  );
 
   const handleSubmit = useCallback(() => {
     if (ui.submitting || readyItems.length === 0) return;
@@ -887,6 +948,8 @@ export function DecisionDockedCard({ agentId, theme, layout }: PluginChatDockedI
                 isUpdated={ui.updatedIds[item.id] === item.revision}
                 draft={ui.drafts[item.id]}
                 submitting={ui.submitting}
+                dismissing={Boolean(dismissingIds[item.id])}
+                onDismissItem={handleDismissItem}
                 compact={layout.compact}
                 theme={theme}
                 styles={styles}

@@ -1,4 +1,4 @@
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import {
   DECISION_CUSTOM_OPTION_VALUE,
   MAX_DECISIONS_PER_AGENT,
@@ -56,6 +56,23 @@ interface NormalizedSelection {
   optionValue: string;
   chosenLabel: string;
   note: string;
+}
+
+interface InFlightSubmission {
+  promptText: string;
+  revisions: Map<string, number>;
+  delivered: boolean;
+  completedBeforePersist: boolean;
+}
+
+interface QueuedSubmission {
+  promptText: string;
+  revisions: Map<string, number>;
+}
+
+export interface AutoSettleTurnResult {
+  settledIds: string[];
+  snapshot: DecisionBoardSnapshot | null;
 }
 
 function normalizeOptions(options: readonly DecisionOption[]): DecisionOption[] {
@@ -176,6 +193,80 @@ export function formatBoardForTool(snapshot: DecisionBoardSnapshot): string {
 export class DecisionBoardService {
   private readonly listeners = new Set<BoardChangeListener>();
   private readonly workspaceSummaryListeners = new Set<WorkspaceSummaryChangeListener>();
+  /** 正在 send() 过程中的提交，用来在 agent.prompt.before / agent.turn.after 竞态时衔接轮次归属 */
+  private readonly inFlightSubmissions = new Map<string, InFlightSubmission[]>();
+  /** 提交时对话正忙而被排入下一轮的决策，直到真正进入目标轮次前不会因上一轮结束被误清 */
+  private readonly queuedSubmissions = new Map<string, QueuedSubmission[]>();
+  /** 已经进入当前活跃轮次的 submitted 条目（itemId -> revision），本轮正常完成后自动收口 */
+  private readonly armedForTurn = new Map<string, Map<string, number>>();
+
+  private addInFlightSubmission(agentId: string, entry: InFlightSubmission): void {
+    let list = this.inFlightSubmissions.get(agentId);
+    if (!list) {
+      list = [];
+      this.inFlightSubmissions.set(agentId, list);
+    }
+    list.push(entry);
+  }
+
+  private removeInFlightSubmission(agentId: string, entry: InFlightSubmission): void {
+    const list = this.inFlightSubmissions.get(agentId);
+    if (!list) return;
+    const idx = list.indexOf(entry);
+    if (idx !== -1) list.splice(idx, 1);
+    if (list.length === 0) {
+      this.inFlightSubmissions.delete(agentId);
+    }
+  }
+
+  private armItemsForTurn(agentId: string, revisions: ReadonlyMap<string, number>): void {
+    if (revisions.size === 0) return;
+    let map = this.armedForTurn.get(agentId);
+    if (!map) {
+      map = new Map();
+      this.armedForTurn.set(agentId, map);
+    }
+    for (const [itemId, rev] of revisions) {
+      map.set(itemId, rev);
+    }
+  }
+
+  private enqueueSubmittedItems(agentId: string, entry: QueuedSubmission): void {
+    if (entry.revisions.size === 0) return;
+    let list = this.queuedSubmissions.get(agentId);
+    if (!list) {
+      list = [];
+      this.queuedSubmissions.set(agentId, list);
+    }
+    list.push(entry);
+  }
+
+  private untrackItemIds(agentId: string, ids: Iterable<string>): void {
+    const idSet = new Set(ids);
+    if (idSet.size === 0) return;
+
+    const armed = this.armedForTurn.get(agentId);
+    if (armed) {
+      for (const id of idSet) armed.delete(id);
+      if (armed.size === 0) this.armedForTurn.delete(agentId);
+    }
+
+    const queued = this.queuedSubmissions.get(agentId);
+    if (queued) {
+      for (let i = queued.length - 1; i >= 0; i -= 1) {
+        const entry = queued[i]!;
+        for (const id of idSet) entry.revisions.delete(id);
+        if (entry.revisions.size === 0) queued.splice(i, 1);
+      }
+      if (queued.length === 0) this.queuedSubmissions.delete(agentId);
+    }
+  }
+
+  clearAgentTracking(agentId: string): void {
+    this.inFlightSubmissions.delete(agentId);
+    this.queuedSubmissions.delete(agentId);
+    this.armedForTurn.delete(agentId);
+  }
 
   onChange(listener: BoardChangeListener): () => void {
     this.listeners.add(listener);
@@ -385,6 +476,8 @@ export class DecisionBoardService {
         items: nextItems,
         updatedAt: now,
       });
+      // 条目被重新修订/重开为待拍板，取消其旧轮次自动收口标记
+      this.untrackItemIds(agentId, [existing.id]);
       return {
         created: false,
         changed: true,
@@ -431,6 +524,7 @@ export class DecisionBoardService {
         items: kept,
         updatedAt: new Date().toISOString(),
       });
+      this.untrackItemIds(agentId, removedIds);
       return { removedIds, snapshot: buildDecisionSnapshot(saved) };
     });
 
@@ -556,9 +650,17 @@ export class DecisionBoardService {
 
     // 2. 先把结构化决策真正发给 Agent；发送失败时不锁死卡片状态，允许用户安全重试
     const promptText = formatSubmittedDecisionsPrompt(validation.valid);
+    const inFlight: InFlightSubmission = {
+      promptText,
+      revisions: new Map(validation.valid.map((entry) => [entry.item.id, entry.item.revision])),
+      delivered: false,
+      completedBeforePersist: false,
+    };
+    this.addInFlightSubmission(agentId, inFlight);
     try {
       await paseo.agents.ref(agentId).send(promptText);
     } catch (err) {
+      this.removeInFlightSubmission(agentId, inFlight);
       const message = err instanceof Error ? err.message : String(err);
       return {
         ok: false,
@@ -570,22 +672,31 @@ export class DecisionBoardService {
       };
     }
 
-    // 3. 发送成功后再落盘为 submitted，并通知所有订阅端刷新
+    // 3. 发送成功后再落盘为 submitted（若该轮在 send() 返回前已正常收口则直接移除），并通知所有订阅端刷新
     const deliveredById = new Map(validation.valid.map((entry) => [entry.item.id, entry]));
     const updated = await withAgentBoardLock(agentId, async () => {
+      this.removeInFlightSubmission(agentId, inFlight);
       const current = (await readStoredBoard(agentId)) ?? createEmptyStoredBoard(agentId);
       const now = new Date().toISOString();
       const submittedIds: string[] = [];
+      const persistedRevisions = new Map<string, number>();
       let changed = false;
 
-      const nextItems = current.items.map((item) => {
+      const nextItems: DecisionItem[] = [];
+      for (const item of current.items) {
         const entry = deliveredById.get(item.id);
         if (!entry || item.status !== "pending" || item.revision !== entry.item.revision) {
-          return item;
+          nextItems.push(item);
+          continue;
         }
         changed = true;
         submittedIds.push(item.id);
-        return {
+        if (inFlight.completedBeforePersist) {
+          // 极快轮次在落盘前已正常完成，直接收口避免残留为执行中
+          continue;
+        }
+        persistedRevisions.set(item.id, item.revision);
+        nextItems.push({
           ...item,
           status: "submitted" as const,
           submittedChoice: entry.chosenLabel,
@@ -593,8 +704,8 @@ export class DecisionBoardService {
           ...(entry.note ? { submittedNote: entry.note } : {}),
           submittedAt: now,
           updatedAt: now,
-        };
-      });
+        });
+      }
 
       if (!changed) {
         return { submittedIds, snapshot: buildDecisionSnapshot(current) };
@@ -606,6 +717,18 @@ export class DecisionBoardService {
         items: nextItems,
         updatedAt: now,
       });
+
+      if (!inFlight.completedBeforePersist && persistedRevisions.size > 0) {
+        if (inFlight.delivered) {
+          this.armItemsForTurn(agentId, persistedRevisions);
+        } else {
+          this.enqueueSubmittedItems(agentId, {
+            promptText,
+            revisions: persistedRevisions,
+          });
+        }
+      }
+
       return { submittedIds, snapshot: buildDecisionSnapshot(saved) };
     });
 
@@ -623,13 +746,150 @@ export class DecisionBoardService {
   }
 
   /**
+   * 在 agent.prompt.before 时调用：登记哪些已提交决策真正进入了当前轮次，并按需生成隐藏提醒。
+   * 正在由本轮提交消息直接递送的条目不会重复以「待拍板」形式注入隐藏提醒。
+   */
+  async prepareTurnPromptReminder(agentId: string, userText: string): Promise<string | null> {
+    const trimmed = userText.trim();
+    const excludeIds = new Set<string>();
+
+    const inFlights = this.inFlightSubmissions.get(agentId);
+    if (inFlights) {
+      for (const entry of inFlights) {
+        if (!entry.delivered && entry.promptText.trim() === trimmed) {
+          entry.delivered = true;
+          for (const id of entry.revisions.keys()) {
+            excludeIds.add(id);
+          }
+          break;
+        }
+      }
+    }
+
+    const queued = this.queuedSubmissions.get(agentId);
+    if (queued) {
+      for (let i = 0; i < queued.length; i += 1) {
+        const entry = queued[i]!;
+        if (entry.promptText.trim() === trimmed) {
+          this.armItemsForTurn(agentId, entry.revisions);
+          queued.splice(i, 1);
+          if (queued.length === 0) {
+            this.queuedSubmissions.delete(agentId);
+          }
+          break;
+        }
+      }
+    }
+
+    const board = await readStoredBoard(agentId);
+    if (!board || board.items.length === 0) return null;
+
+    // 兜底：若存在上次失败/取消或服务重启前遗留的 submitted 项（且不在后续队列中），随本轮纳入自动收口
+    const stillQueuedIds = new Set<string>();
+    for (const entry of this.queuedSubmissions.get(agentId) ?? []) {
+      for (const id of entry.revisions.keys()) {
+        stillQueuedIds.add(id);
+      }
+    }
+    const persistedSubmitted = new Map<string, number>();
+    for (const item of board.items) {
+      if (item.status === "submitted" && !stillQueuedIds.has(item.id)) {
+        persistedSubmitted.set(item.id, item.revision);
+      }
+    }
+    if (persistedSubmitted.size > 0) {
+      this.armItemsForTurn(agentId, persistedSubmitted);
+    }
+
+    return this.formatPromptReminder(board, excludeIds);
+  }
+
+  /**
+   * 在 agent.turn.after 时调用：仅当轮次正常完成（completed）时，自动移除已进入本轮且仍停留在 submitted 的条目；
+   * 中途失败（failed）或被用户打断（canceled）的轮次保留条目以便重试或手动移除。
+   */
+  async handleTurnAfter(
+    agentId: string,
+    outcome: PluginTurnOutcome,
+  ): Promise<AutoSettleTurnResult> {
+    const result = await withAgentBoardLock(agentId, async () => {
+      const armed = this.armedForTurn.get(agentId);
+      this.armedForTurn.delete(agentId);
+
+      if (outcome.kind !== "completed") {
+        return { settledIds: [] as string[], snapshot: null as DecisionBoardSnapshot | null };
+      }
+
+      const inFlights = this.inFlightSubmissions.get(agentId);
+      if (inFlights) {
+        for (const entry of inFlights) {
+          if (entry.delivered) {
+            entry.completedBeforePersist = true;
+          }
+        }
+      }
+
+      if (!armed || armed.size === 0) {
+        return { settledIds: [] as string[], snapshot: null as DecisionBoardSnapshot | null };
+      }
+
+      const current = await readStoredBoard(agentId);
+      if (!current || current.items.length === 0) {
+        return { settledIds: [] as string[], snapshot: null as DecisionBoardSnapshot | null };
+      }
+
+      const settledIds: string[] = [];
+      const kept: DecisionItem[] = [];
+      for (const item of current.items) {
+        if (item.status === "submitted" && armed.get(item.id) === item.revision) {
+          settledIds.push(item.id);
+        } else {
+          kept.push(item);
+        }
+      }
+
+      if (settledIds.length === 0) {
+        return { settledIds, snapshot: null as DecisionBoardSnapshot | null };
+      }
+
+      const saved = await writeStoredBoard({
+        ...current,
+        revision: current.revision + 1,
+        items: kept,
+        updatedAt: new Date().toISOString(),
+      });
+      return { settledIds, snapshot: buildDecisionSnapshot(saved) };
+    });
+
+    if (result.settledIds.length > 0) {
+      this.notifyChanged(agentId);
+    }
+    return result;
+  }
+
+  /**
    * 仅当当前对话存在活跃决策项时注入隐藏提醒；空决策板零注入、零额外 Token 成本。
    */
   async buildPromptReminder(agentId: string): Promise<string | null> {
     const board = await readStoredBoard(agentId);
     if (!board || board.items.length === 0) return null;
+    return this.formatPromptReminder(board);
+  }
 
-    const snapshot = buildDecisionSnapshot(board);
+  private formatPromptReminder(
+    board: StoredDecisionBoard,
+    excludeIds?: ReadonlySet<string>,
+  ): string | null {
+    const visibleItems =
+      excludeIds && excludeIds.size > 0
+        ? board.items.filter((item) => !excludeIds.has(item.id))
+        : board.items;
+    if (visibleItems.length === 0) return null;
+
+    const snapshot = buildDecisionSnapshot({
+      ...board,
+      items: visibleItems,
+    });
     const lines: string[] = [
       "<system-reminder>",
       `[待决策卡同步 · rev ${snapshot.revision} · 待拍板 ${snapshot.pendingCount} 项 · 执行中 ${snapshot.submittedCount} 项]`,
