@@ -887,9 +887,9 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     expect(linkable[0]?.id).toBe("53104393-f107-40f6-ae34-0618a7bdc2f4");
     expect(linkable[0]?.workspaceTitle).toBe("【团队】发版助手");
 
-    // 用短前缀拉入单个跨区对话（idle 状态会安全 reload 以加载 hub_* 工具），且自动识别为任务、不混入同区其他对话
+    // 用短前缀拉入单个跨区对话（前台对话已默认挂载 hub_* 工具，绝不阻塞触发 agent.reload 重启会话），且自动识别为任务、不混入同区其他对话
     const linkedRes = await service.linkAgent(paseo, "wks_e2e", "53104393");
-    expect(reloaded).toEqual(["53104393-f107-40f6-ae34-0618a7bdc2f4"]);
+    expect(reloaded).toEqual([]);
     expect(
       linkedRes.snapshot.tasks.some((t) => t.agent?.id === "53104393-f107-40f6-ae34-0618a7bdc2f4"),
     ).toBe(true);
@@ -932,9 +932,9 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     expect(extReminder).toContain("【E2E】改进（跨区关联）");
     expect(extReminder).toContain("打通 1.3.5 双端回归与自动化优化");
 
-    // 拉入正在运行中的对话绝不触发 reload，避免打断运行中轮次
+    // 拉入正在运行中的对话同样不触发 reload
     await service.linkAgent(paseo, "wks_e2e", "99990000");
-    expect(reloaded).toEqual(["53104393-f107-40f6-ae34-0618a7bdc2f4"]);
+    expect(reloaded).toEqual([]);
 
     // 移出跨区对话后不再收到同步
     await service.unlinkAgent(paseo, "wks_e2e", "53104393");
@@ -2385,5 +2385,79 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       readOnly: true,
     });
     expect(existingAfter.tasks.some((t) => t.title.includes("AppBridge"))).toBe(false);
+  });
+
+  test("createTask, assignTaskAgent, and joinHub never reload idle agents and skip redundant leading snapshot", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-fast-create-"));
+    tempDirs.push(dir);
+
+    const reloaded: string[] = [];
+    const now = new Date().toISOString();
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_fast",
+          projectId: "proj_fast",
+          projectDisplayName: "Fast",
+          workspaceDirectory: dir,
+          title: "快速创建验证",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "agent_idle_long",
+          workspaceId: "wks_fast",
+          provider: "antigravity",
+          status: "idle",
+          model: "gemini-4-neon",
+          title: "长历史空闲对话",
+          cwd: dir,
+          background: false,
+          updatedAt: now,
+        },
+      ],
+      onReloadAgent: (id) => reloaded.push(id),
+    });
+
+    const service = createService();
+    await service.setHubEnabled(paseo, {
+      workspaceId: "wks_fast",
+      enabled: true,
+      initialAgentId: "agent_idle_long",
+    });
+
+    // 统计 createTask 过程中 workspaces.list() 调用次数（只应在最后构建返回快照时调用 1 次）
+    let wsListCalls = 0;
+    const origList = paseo.workspaces.list;
+    paseo.workspaces.list = async () => {
+      wsListCalls += 1;
+      return origList();
+    };
+
+    const created = await service.createTask(paseo, {
+      workspaceId: "wks_fast",
+      title: "飞书文档想办法实时同步",
+      status: "todo",
+      agentId: "agent_idle_long",
+    });
+
+    expect(created.code).toBe("T2");
+    expect(reloaded).toEqual([]);
+    expect(wsListCalls).toBe(1);
+
+    await service.assignTaskAgent(paseo, {
+      workspaceId: "wks_fast",
+      taskId: created.taskId,
+      agentId: "agent_idle_long",
+    });
+    expect(reloaded).toEqual([]);
+
+    await service.joinHub(paseo, {
+      hubId: "wks_fast",
+      agentId: "agent_idle_long",
+      workspaceId: "wks_fast",
+    });
+    expect(reloaded).toEqual([]);
   });
 });
