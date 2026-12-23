@@ -2,6 +2,12 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.22.508 - 2026-12-23
+
+### 修复
+
+- 修复在任务协同输入框胶囊内点击「添加」创建待办时明显卡顿（实测 8–12 秒）的问题：移除 `createTask` 等路径中已冗余的空闲对话热重载与重复工作区快照，避免阻塞建任务返回。
+
 ## 0.22.507 - 2026-12-23
 
 - 同步上游 0.22.3。Claude Code 2.1.354 及以上版本可选择 Opus 5.6 和 Sonnet 5.6，默认模型更新为 Opus 5.6。
