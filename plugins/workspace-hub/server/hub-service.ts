@@ -1076,23 +1076,6 @@ export class WorkspaceHubService {
     return index.enabledHubs.map((h) => this.toHubListItem(h));
   }
 
-  private async safelyReloadIdleAgent(
-    paseo: PaseoApi,
-    agentId: string,
-    knownStatus?: string,
-  ): Promise<void> {
-    // 仅在对话空闲时刷新会话工具列表，绝不打断正在运行的轮次
-    if (knownStatus && knownStatus !== "idle") return;
-    try {
-      const ref = paseo.agents.ref(agentId) as { reload?: () => Promise<unknown> };
-      if (typeof ref.reload === "function") {
-        await ref.reload();
-      }
-    } catch {
-      // 忽略暂不支持或离线会话的刷新失败
-    }
-  }
-
   private invalidateGitCache(): void {
     this.gitWorkspaceCache.clear();
     this.branchPreviewCache.clear();
@@ -1889,9 +1872,6 @@ export class WorkspaceHubService {
     });
 
     this.invalidateLinkCache();
-    if (agent) {
-      await this.safelyReloadIdleAgent(paseo, agent.id, agent.status);
-    }
     for (const oldId of touchedOld) this.notifyChanged(oldId);
     this.notifyChanged(targetHub.id);
     this.notifyActivation({
@@ -2772,12 +2752,20 @@ export class WorkspaceHubService {
     subscribed: boolean;
     snapshot: HubSnapshot;
   }> {
-    const snap = await this.buildSnapshot(paseo, input.workspaceId);
-    if (!snap.enabled) {
-      throw new Error("请先开启或加入一个工作项。");
+    const { rootId } = await this.resolveRootFast(paseo, input.workspaceId);
+    let hubId = rootId;
+    let anchorWsId: string | null = null;
+    const directStored = await readStoredHub(rootId);
+    if (directStored?.enabled) {
+      anchorWsId = directStored.homeWorkspaceId ?? null;
+    } else {
+      const snap = await this.buildSnapshot(paseo, input.workspaceId);
+      if (!snap.enabled) {
+        throw new Error("请先开启或加入一个工作项。");
+      }
+      hubId = snap.hubId || snap.rootWorkspaceId;
+      anchorWsId = snap.homeWorkspaceId ?? snap.workspaces.find((w) => w.isRoot)?.id ?? null;
     }
-    const hubId = snap.hubId || snap.rootWorkspaceId;
-    const anchorWsId = snap.homeWorkspaceId ?? snap.workspaces.find((w) => w.isRoot)?.id ?? null;
     const title = input.title.trim();
     const now = new Date().toISOString();
 
@@ -2803,9 +2791,6 @@ export class WorkspaceHubService {
       now,
     });
     this.invalidateLinkCache();
-    if (resolvedAgent) {
-      await this.safelyReloadIdleAgent(paseo, resolvedAgent.id, resolvedAgent.status);
-    }
 
     if (input.spawnAgent) {
       const spawned = await this.spawnTaskAgent(
@@ -3128,9 +3113,6 @@ export class WorkspaceHubService {
       };
     });
     this.invalidateLinkCache();
-    if (resolvedAgent) {
-      await this.safelyReloadIdleAgent(paseo, resolvedAgent.id, resolvedAgent.status);
-    }
     this.notifyChanged(rootId);
     void this.emitHubBadgeRefresh(rootId, {
       workspaceIds: [nextWsId],
@@ -3469,7 +3451,6 @@ export class WorkspaceHubService {
     });
 
     this.invalidateLinkCache();
-    await this.safelyReloadIdleAgent(paseo, target.id, target.status);
     for (const oldId of touchedOld) this.notifyChanged(oldId);
     this.notifyChanged(hubId);
     const homeWsId = stored?.homeWorkspaceId ?? hubId;
