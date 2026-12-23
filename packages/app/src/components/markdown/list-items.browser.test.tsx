@@ -86,3 +86,40 @@ it("keeps a one-paragraph item and its marker on one line", async () => {
   expect(Array.from(items, (item) => linesOf(item))).toEqual([["Only line."], ["Another."]]);
   expect(items[0]!.querySelector("p")).toBeNull();
 });
+
+it("cycles nested ordered list marker styles across decimal, lower-alpha, and lower-roman", async () => {
+  render(
+    [
+      "1. Level 1",
+      "   1. Level 2",
+      "      1. Level 3",
+      "         1. Level 4",
+      "      - Bullet inside level 2",
+      "   - Mid bullet",
+      "     1. Ordered under ordered via bullet",
+      "- Top bullet",
+      "  1. First ordered inside bullet",
+    ].join("\n"),
+  );
+
+  const level1 = container.querySelector(".enrm-text > ol") as HTMLElement | null;
+  const level2 = level1?.querySelector(":scope > li > ol") as HTMLElement | null;
+  const level3 = level2?.querySelector(":scope > li > ol") as HTMLElement | null;
+  const level4 = level3?.querySelector(":scope > li > ol") as HTMLElement | null;
+  const bulletInsideLevel2 = level2?.querySelector(":scope > li > ul") as HTMLElement | null;
+  const orderedViaBullet = level1?.querySelector(
+    ":scope > li > ul > li > ol",
+  ) as HTMLElement | null;
+  const orderedInsideTopBullet = container.querySelector(
+    ".enrm-text > ul > li > ol",
+  ) as HTMLElement | null;
+
+  expect(getComputedStyle(level1!).listStyleType).toBe("decimal");
+  expect(getComputedStyle(level2!).listStyleType).toBe("lower-alpha");
+  expect(getComputedStyle(level3!).listStyleType).toBe("lower-roman");
+  expect(getComputedStyle(level4!).listStyleType).toBe("decimal");
+  expect(getComputedStyle(orderedViaBullet!).listStyleType).toBe("lower-alpha");
+  expect(getComputedStyle(orderedInsideTopBullet!).listStyleType).toBe("decimal");
+  expect(getComputedStyle(bulletInsideLevel2!).listStyleType).not.toBe("lower-alpha");
+  expect(getComputedStyle(bulletInsideLevel2!).listStyleType).not.toBe("decimal");
+});
