@@ -19,6 +19,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
+import { InteractiveCardsService } from "../../interactive-cards/service.js";
 import { BrowserToolsBroker, type BrowserHostClient } from "../../browser-tools/broker.js";
 import {
   createPersistedWorkspaceRecord,
@@ -33,6 +34,7 @@ import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import type { TerminalSession } from "../../../terminal/terminal.js";
 import type { ScheduleService } from "../../schedule/service.js";
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
+import { createTestEnsureAgentInitialized } from "../test-utils/agent-loading.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
@@ -391,10 +393,14 @@ function createConformanceDeps(options?: {
     },
     reloadStalePluginSession: async () => undefined,
     getAgentWaitingOn: () => 0,
+    getAgentLocalWaitingOn: () => 0,
     getAgentBackgroundWorkSummary: () => undefined,
-    assertSettingsMutationAllowedDuringSwitch: () => {},
+    ensureAgentInitialized: createTestEnsureAgentInitialized((agentId) => agents.get(agentId)),
+    effectiveOptionsFor: (_provider, own) => own ?? {},
+    resolveCapabilitiesFor: () => null,
+    getAgentProviderAdapter: (id) => agents.get(id)?.provider,
     createAgent: async () => targetAgent,
-    setAgentMode: async () => null,
+    applyAgentConfig: async () => null,
     updateAgentMetadata: async () => {},
     getActiveCaller: () => null,
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
@@ -417,10 +423,14 @@ function createConformanceDeps(options?: {
     | "streamAgent"
     | "reloadStalePluginSession"
     | "getAgentWaitingOn"
+    | "getAgentLocalWaitingOn"
     | "getAgentBackgroundWorkSummary"
-    | "assertSettingsMutationAllowedDuringSwitch"
+    | "ensureAgentInitialized"
+    | "effectiveOptionsFor"
+    | "resolveCapabilitiesFor"
+    | "getAgentProviderAdapter"
     | "createAgent"
-    | "setAgentMode"
+    | "applyAgentConfig"
     | "updateAgentMetadata"
     | "getActiveCaller"
     | "archiveAgentForClient"
@@ -666,6 +676,11 @@ function createConformanceDeps(options?: {
       createWorkspaceRecord({ title: title ?? "Created Workspace" }),
     emitWorkspaceUpdatesForWorkspaceIds: async () => {},
     resolveSpeakHandler: () => async () => {},
+    interactiveCardsService: new InteractiveCardsService({
+      paseoHome: REPO_CWD,
+      logger: createTestLogger(),
+      deliverUserReply: async () => {},
+    }),
     enableVoiceTools: true,
     browserToolsEnabled: true,
     browserToolsBroker,
@@ -674,7 +689,12 @@ function createConformanceDeps(options?: {
   };
 }
 
+const cardView = { fallback: "Ready", sections: [{ items: [{ type: "text", text: "Ready" }] }] };
+
 const TOOL_INPUTS: Record<string, Record<string, unknown>> = {
+  view_show: { view: cardView },
+  view_get: {},
+  view_update: { view: cardView, version: 1 },
   speak: { text: "Hello world" },
   browser_list_hosts: {},
   browser_list_tabs: {},
@@ -814,7 +834,17 @@ describe("Paseo built-in tool output schema conformance", () => {
       expect(tool, `${name} missing from catalog`).toBeDefined();
       expect(tool?.outputSchema, `${name} missing outputSchema`).toBeDefined();
 
-      const result = await catalog.executeTool(name, TOOL_INPUTS[name]);
+      const input = { ...TOOL_INPUTS[name] };
+      if (name === "view_update" || name === "view_get") {
+        const shown = await catalog.executeTool("view_show", TOOL_INPUTS.view_show);
+        expect(shown.structuredContent).toMatchObject({
+          ok: true,
+          id: expect.any(String),
+          version: 1,
+        });
+        input.id = (shown.structuredContent as { id: string }).id;
+      }
+      const result = await catalog.executeTool(name, input);
       expect(
         result.isError,
         `${name} returned unexpected isError=true (${JSON.stringify(result.structuredContent ?? result.content)})`,

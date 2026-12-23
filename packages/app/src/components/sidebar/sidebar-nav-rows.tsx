@@ -32,11 +32,11 @@ import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { MenuRoot, MenuSurface, useMenuContext } from "@/components/ui/menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import { selectHostFeature } from "@/runtime/host-features";
 import { shownSidebarItems, useSidebarArrangement, type PluginSidebarNavItem } from "@/sidebar-nav";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
@@ -469,20 +469,19 @@ export function resolveOpenNewWorkspaceRoute(
  * with no project when the active workspace has none.
  */
 export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
-  const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;
-  const activeWorkspaceId = activeWorkspaceSelection?.workspaceId ?? null;
+  const getRouteLocation = useGetCurrentRouteLocation();
 
   return useCallback(() => {
     onBeforeNavigate?.();
+    const activeWorkspaceSelection = getRouteLocation().activeWorkspace;
     router.navigate(
       resolveOpenNewWorkspaceRoute(
         useSessionStore.getState(),
-        activeWorkspaceServerId,
-        activeWorkspaceId,
+        activeWorkspaceSelection?.serverId ?? null,
+        activeWorkspaceSelection?.workspaceId ?? null,
       ),
     );
-  }, [activeWorkspaceId, activeWorkspaceServerId, onBeforeNavigate]);
+  }, [getRouteLocation, onBeforeNavigate]);
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -2,6 +2,11 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.22.507 - 2026-12-23
+
+- 同步上游 0.22.3。Claude Code 2.1.354 及以上版本可选择 Opus 5.6 和 Sonnet 5.6，默认模型更新为 Opus 5.6。
+- 修复自定义 Claude 模型在一轮对话结束后显示为其他版本的问题。
+
 ## 0.22.506 - 2026-12-23
 
 - **任务协同待办默认路由与一步启用**：在 Paseo 对话中要求创建或列出待办时，默认走内置任务板（除非明确指定了其他方式），不再被外部任务技能误截胡；当前对话尚未开启工作项时，直接调用 `hub_create_task` 或 `hub_propose_tasks` 会自动启用工作项（多工作项共享区会新建独立工作项避免串味）。

@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { AgentManager } from "./agent/agent-manager.js";
-import { buildStoredAgentPayload } from "./agent/agent-projections.js";
+import { projectTestStoredAgent } from "./agent/test-utils/agent-projector.js";
 import type {
   AgentClient,
   AgentSession,
@@ -181,13 +181,6 @@ function createFakeHistoryClient(
   return { client, resumeCalls, closedSessionIds };
 }
 
-async function flushAsyncWork(ticks = 6): Promise<void> {
-  for (let i = 0; i < ticks; i++) {
-    await Promise.resolve();
-  }
-  await new Promise((resolve) => setTimeout(resolve, 10));
-}
-
 describe("createAgentIdleRecap", () => {
   function setupHarness(options?: {
     idleRecapConfig?: Partial<IdleRecapConfig>;
@@ -309,11 +302,7 @@ describe("createAgentIdleRecap", () => {
       basedOnActivityAt: FIVE_HOURS_AGO,
     });
 
-    const projected = buildStoredAgentPayload(
-      updated!,
-      new Set(["claude"]),
-      (_provider, own) => own ?? {},
-    );
+    const projected = projectTestStoredAgent(updated!, { validProviders: ["claude"] });
     expect(projected.idleRecap).toEqual({
       summary: "已排查 metadataGeneration 配置结构，准备切换默认模型并补充闲置总结开关。",
       nextSteps: ["修改配置字段并重启验证"],
@@ -329,11 +318,9 @@ describe("createAgentIdleRecap", () => {
     await h.manager.dismissIdleRecap(record.id);
     const afterDismiss = await h.storage.get(record.id);
     expect(afterDismiss?.updatedAt).toBe(FIVE_HOURS_AGO);
-    const projectedAfterDismiss = buildStoredAgentPayload(
-      afterDismiss!,
-      new Set(["claude"]),
-      (_provider, own) => own ?? {},
-    );
+    const projectedAfterDismiss = projectTestStoredAgent(afterDismiss!, {
+      validProviders: ["claude"],
+    });
     expect("idleRecap" in projectedAfterDismiss).toBe(false);
 
     await h.controller.sweepNow();
@@ -682,12 +669,12 @@ describe("createAgentIdleRecap", () => {
     });
 
     h.controller.notifyProvidersChanged();
-    await flushAsyncWork();
-
+    await vi.waitFor(async () => {
+      expect((await h.storage.get(record.id))?.idleRecap?.summary).toBe(
+        "插件 provider 注册完成后自动恢复了闲置总结。",
+      );
+    });
     expect(h.generateStub).toHaveBeenCalledTimes(1);
-    expect((await h.storage.get(record.id))?.idleRecap?.summary).toBe(
-      "插件 provider 注册完成后自动恢复了闲置总结。",
-    );
     expect(timers.activeTimers()).toHaveLength(0);
     h.controller.close();
   });
@@ -729,12 +716,12 @@ describe("createAgentIdleRecap", () => {
 
     const firedDelay = timers.fireNext();
     expect(firedDelay).toBe(3 * 3_600_000);
-    await flushAsyncWork();
-
+    await vi.waitFor(async () => {
+      expect((await h.storage.get(record.id))?.idleRecap?.summary).toBe(
+        "已完成事件驱动单次定时调度改造。",
+      );
+    });
     expect(h.generateStub).toHaveBeenCalledTimes(1);
-    expect((await h.storage.get(record.id))?.idleRecap?.summary).toBe(
-      "已完成事件驱动单次定时调度改造。",
-    );
     // No pending candidates remain -> zero timers armed.
     expect(timers.activeTimers()).toHaveLength(0);
     h.controller.close();
@@ -786,10 +773,10 @@ describe("createAgentIdleRecap", () => {
     expect(timers.activeTimers()[0]?.delayMs).toBe(15_000);
 
     timers.fireNext();
-    await flushAsyncWork();
-
+    await vi.waitFor(async () => {
+      expect((await h.storage.get("batch-agent-1"))?.idleRecap?.summary).toBe("批量到期总结完成。");
+    });
     expect(h.generateStub).toHaveBeenCalledTimes(4);
-    expect((await h.storage.get("batch-agent-1"))?.idleRecap?.summary).toBe("批量到期总结完成。");
     expect(timers.activeTimers()).toHaveLength(0);
     h.controller.close();
   });
@@ -830,12 +817,12 @@ describe("createAgentIdleRecap", () => {
     });
 
     h.controller.recheckDue();
-    await flushAsyncWork();
-
+    await vi.waitFor(async () => {
+      expect((await h.storage.get(record.id))?.idleRecap?.summary).toBe(
+        "休眠唤醒后立即补发了到期总结。",
+      );
+    });
     expect(h.generateStub).toHaveBeenCalledTimes(1);
-    expect((await h.storage.get(record.id))?.idleRecap?.summary).toBe(
-      "休眠唤醒后立即补发了到期总结。",
-    );
     expect(timers.activeTimers()).toHaveLength(0);
     h.controller.close();
   });
@@ -974,9 +961,10 @@ describe("createAgentIdleRecap", () => {
 
     // Firing that single timer generates the recap once and leaves zero timers armed.
     timers.fireNext();
-    await flushAsyncWork();
+    await vi.waitFor(async () => {
+      expect((await storage.get(record.id))?.idleRecap?.basedOnActivityAt).toBe(nextIdleIso);
+    });
     expect(generateStub).toHaveBeenCalledTimes(1);
-    expect((await storage.get(record.id))?.idleRecap?.basedOnActivityAt).toBe(nextIdleIso);
     expect(timers.activeTimers()).toHaveLength(0);
     controller.close();
   });

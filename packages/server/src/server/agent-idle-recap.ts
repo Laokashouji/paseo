@@ -1001,6 +1001,11 @@ export function createAgentIdleRecap(options: CreateAgentIdleRecapOptions) {
           void syncAgentFromStorage(event.agentId);
           return;
         }
+        if (event.type === "stored_agent_updated") {
+          trackRecord(event.record, now());
+          if (!activeRun) rescheduleTimer();
+          return;
+        }
         if (event.type === "agent_state") {
           handleAgentState(event.agent);
         }

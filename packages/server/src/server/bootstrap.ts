@@ -130,6 +130,7 @@ import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
 import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
 import { AgentManager } from "./agent/agent-manager.js";
+import { AgentProjector } from "./agent/agent-projections.js";
 import {
   createStoredAgentTimeline,
   timelineSchema,
@@ -1318,6 +1319,10 @@ async function assemblePaseoDaemon({
     },
     logger,
   });
+  const agentProjector = new AgentProjector({
+    agentManager,
+    providerSnapshotManager,
+  });
   const runningAgentCwdById = new Map<string, string>();
   const unsubscribeRunningAgentInvalidation = agentManager.subscribe((event) => {
     if (event.type === "agent_removed") {
@@ -1790,6 +1795,7 @@ async function assemblePaseoDaemon({
         daemonId,
         agentManager,
         agentStorage,
+        agentProjector,
         createAgent,
         interruptAgent: (agentId) =>
           cancelAgentRunCommand({ agentManager, agentStorage, logger }, agentId),
@@ -1909,6 +1915,7 @@ async function assemblePaseoDaemon({
     ...createSubscriptionObservation({
       agentManager,
       agentStorage,
+      agentProjector,
       waitForResume: restartRecovery.waitForResume,
       serverId,
       logger,

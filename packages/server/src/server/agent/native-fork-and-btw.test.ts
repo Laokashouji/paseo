@@ -1,3 +1,4 @@
+import { AgentProjector } from "./agent-projections.js";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
@@ -454,22 +455,27 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
     await manager.closeAgent(created.id);
 
     const saved = await registry.get(created.id);
-    expect(saved?.lastCapabilities).toEqual({
-      supportsNativeFork: true,
-      supportsSideQuestion: true,
-    });
+    expect(saved?.lastCapabilities).toEqual(caps);
     expect(manager.resolveStoredProviderCapabilities("claude", undefined)).toMatchObject({
       supportsNativeFork: true,
       supportsSideQuestion: true,
     });
 
+    const projector = new AgentProjector({
+      agentManager: manager,
+      providerSnapshotManager: {
+        listRegisteredProviderIds: () => ["claude"],
+        peek: () => ({ modes: [] }),
+      },
+    });
     const dispatched: Array<{ lifecycle: string; capabilities: AgentCapabilityFlags }> = [];
     const unsubscribe = manager.subscribe(
       (event) => {
-        if (event.type === "agent_state") {
+        if (event.type === "stored_agent_updated") {
+          const payload = projector.projectStored(event.record);
           dispatched.push({
-            lifecycle: event.agent.lifecycle,
-            capabilities: event.agent.capabilities,
+            lifecycle: payload.status,
+            capabilities: payload.capabilities,
           });
         }
       },

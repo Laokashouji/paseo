@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  InteractiveLiveCardRecordSchema,
+  InteractiveCardActionRecordSchema,
   INTERACTIVE_CARD_ERROR_PREFIXES,
   INTERACTIVE_CARD_TOOL_NAMES,
   isActionsOnlyCardView,
@@ -35,6 +37,11 @@ export interface RegisterInteractiveCardToolsOptions {
 }
 
 const ViewObjectInputSchema = z.record(z.string(), z.unknown());
+
+const CardVersionResult = InteractiveLiveCardRecordSchema.pick({ id: true, version: true }).extend({
+  ok: z.literal(true),
+});
+const InvalidViewResult = z.object({ ok: z.literal(false), errors: z.array(z.string()) });
 
 const ViewShowInputShape = {
   view: ViewObjectInputSchema.describe(
@@ -89,6 +96,7 @@ export function registerInteractiveCardTools(options: RegisterInteractiveCardToo
         description:
           'Create a persistent live card that can update in place (`view_update`). For one-shot charts, tables, plans, or code/diff/image views, an inline ```paseo-view fence in your reply is usually simpler. Always include substantive context inside the card (not buttons alone) plus a plain-text `fallback`, and keep key conclusions in normal reply text. Minimal example: `{"version":1,"title":"Plan","fallback":"1. Step A","sections":[{"items":[{"type":"checklist","variant":"steps","items":[{"label":"Step A","status":"pending"}]}]}]}`. Never use cards for blocking permission approvals or secret inputs. Returns { id, version }.',
         inputSchema: ViewShowInputShape,
+        outputSchema: z.discriminatedUnion("ok", [CardVersionResult, InvalidViewResult]),
       },
       async (input: { view: Record<string, unknown> }) => {
         const precheck = validateInteractiveCardView(input.view);
@@ -140,6 +148,13 @@ export function registerInteractiveCardTools(options: RegisterInteractiveCardToo
         description:
           "Replace a live card created by this conversation with a complete validated View. Stays anchored at its original timeline position; updates are coalesced to at most 1/s for connected clients. Supply `version` for optimistic concurrency control. Updating a card never clears an already-submitted user answer. Returns { id, version }.",
         inputSchema: ViewUpdateInputShape,
+        outputSchema: z.discriminatedUnion("ok", [
+          CardVersionResult,
+          InvalidViewResult.extend({
+            code: z.enum(["not_found", "forbidden", "version_conflict", "validation_failed"]),
+            currentVersion: z.number().int().positive().optional(),
+          }),
+        ]),
       },
       async (input: { id: string; view: Record<string, unknown>; version?: number }) => {
         const result = await interactiveCardsService.updateLiveCard({
@@ -188,6 +203,17 @@ export function registerInteractiveCardTools(options: RegisterInteractiveCardToo
         description:
           "Read a live card created by this conversation, including its current `version`, full `view`, timestamps, and the user's committed `action` (selection, submitted field values, and pending/sent/failed delivery status).",
         inputSchema: ViewGetInputShape,
+        outputSchema: z.discriminatedUnion("ok", [
+          InteractiveLiveCardRecordSchema.omit({ agentId: true, callId: true }).extend({
+            ok: z.literal(true),
+            action: InteractiveCardActionRecordSchema.nullable(),
+          }),
+          z.object({
+            ok: z.literal(false),
+            code: z.enum(["not_found", "forbidden"]),
+            error: z.string(),
+          }),
+        ]),
       },
       async (input: { id: string }) => {
         const result = await interactiveCardsService.getLiveCard({

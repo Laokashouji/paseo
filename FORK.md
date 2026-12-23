@@ -133,6 +133,8 @@ gh pr create --base fork --head chore/sync-upstream-vX.Y.Z
 
 > 原 `scripts/fork/sync.sh`（`jj` + `mergiraf` rebase 脚本）保留供本地实验使用；自动化上游版本同步（`bumpPolicy: patch`，覆盖 minor 与 patch 稳定版）、AI 解冲突交接与全自动发版由仓库根目录 `.forksync.yaml` 接入通用框架 [`Laokashouji/forksync`](https://github.com/Laokashouji/forksync) 驱动，手动单步同步仍可使用 `merge-upstream-minor.sh`。
 
+自上游 0.22.3 起，休眠对话的能力、模式和命令由上游保存。Fork 继续兼容仅记录原生分叉和侧问能力的旧存档。恢复前会按当前 Provider 能力和会话句柄判断这两个入口是否可用。已归档对话仍可分叉。
+
 自上游 0.22.1 起，切换主机连接后，在线状态心跳由上游实现持续发往当前连接。Fork 保留了切换期间活动时间不变的回归测试。
 
 自上游 0.19.3 起，Fork 组件按图标文件导入 Lucide 图标。应用测试通过上游 Vitest 配置从已安装的 Lucide 包生成图标替身，新增图标无需维护手写清单。
