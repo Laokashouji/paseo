@@ -157,20 +157,25 @@ function canHostSummary(item: StreamItem): boolean {
   );
 }
 
-function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {
+function findLastReplySpan(
+  tail: StreamItem[],
+  start: number,
+  end: number,
+): { start: number; end: number } | null {
   for (let index = end - 1; index >= start; index -= 1) {
     const item = tail[index]!;
     if (!getAssistantReply(item)) continue;
     const messageId = getStreamItemMessageId(item);
+    const spanEnd = index + 1;
     // A transformer can split one reply into several cards; keep the whole reply visible.
     while (index > start) {
       const previous = tail[index - 1]!;
       if (!getAssistantReply(previous) || getStreamItemMessageId(previous) !== messageId) break;
       index -= 1;
     }
-    return index;
+    return { start: index, end: spanEnd };
   }
-  return -1;
+  return null;
 }
 
 function collectCallIds(
@@ -203,6 +208,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const hostIdByFoldedMessageId = new Map<string, string>();
   const hostIdByHiddenRowId = new Map<string, string>();
   let liveTurn: LiveTurnInfo | null = null;
+  let didReorder = false;
 
   let runStart = 0;
   const flushRun = (runEnd: number) => {
@@ -215,15 +221,30 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
         callIds: collectCallIds(tail.slice(runStart, runEnd), input.getGroupedCalls),
       };
     }
-    const replyIndex = findLastReplyIndex(tail, runStart, runEnd);
-    if (!hasHost || !isClosed || replyIndex <= runStart || input.unfoldedHostIds.has(host.id)) {
+    const replySpan = findLastReplySpan(tail, runStart, runEnd);
+    if (
+      !hasHost ||
+      !isClosed ||
+      !replySpan ||
+      replySpan.start <= runStart ||
+      input.unfoldedHostIds.has(host.id)
+    ) {
       output.push(...tail.slice(runStart, runEnd));
       return;
     }
-    const folded = tail.slice(runStart, replyIndex);
+    const folded = tail.slice(runStart, replySpan.start);
+    const finalReply = tail.slice(replySpan.start, replySpan.end);
+    const afterReply = tail.slice(replySpan.end, runEnd);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
     if (!hasWork(tools) && !folded.some((item) => getAssistantReply(item))) {
-      output.push(...tail.slice(runStart, runEnd));
+      const liveCards = folded.filter(isLiveInteractiveCardItem);
+      if (liveCards.length === 0) {
+        output.push(...tail.slice(runStart, runEnd));
+        return;
+      }
+      didReorder = true;
+      const beforeReply = folded.filter((item) => !isLiveInteractiveCardItem(item));
+      output.push(...beforeReply, ...finalReply, ...liveCards, ...afterReply);
       return;
     }
     const expanded = input.expandedHostIds.has(host.id);
@@ -247,11 +268,15 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       if (expanded) nestedItemIds.add(item.id);
       else hostIdByHiddenRowId.set(item.id, host.id);
     }
-    output.push(
-      summary,
-      ...(expanded ? revealed : folded.filter((item) => staysVisibleWhenCollapsed(item))),
+    if (expanded) {
+      output.push(summary, ...revealed, ...finalReply, ...afterReply);
+      return;
+    }
+    const visibleBeforeReply = folded.filter(
+      (item) => staysVisibleWhenCollapsed(item) && !isLiveInteractiveCardItem(item),
     );
-    output.push(...tail.slice(replyIndex, runEnd));
+    const liveCards = folded.filter(isLiveInteractiveCardItem);
+    output.push(summary, ...visibleBeforeReply, ...finalReply, ...liveCards, ...afterReply);
   };
 
   for (let index = 0; index < tail.length; index += 1) {
@@ -269,7 +294,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   }
   flushRun(tail.length);
 
-  if (summaryRowsByHostId.size === 0) {
+  if (summaryRowsByHostId.size === 0 && !didReorder) {
     return {
       tail,
       nestedItemIds: EMPTY_IDS,

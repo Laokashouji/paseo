@@ -18,7 +18,7 @@ Skip cards for simple Q&A, short explanations, or normal coding turns. Always in
 
 ## Two delivery rails
 
-1. **Inline fence (` ```paseo-view `)** — default and lowest-friction choice for one-shot summaries, charts, tables, plans, code/diff/image views, and decision forms embedded directly in your reply.
+1. **Inline fence (` ```paseo-view `)** — default and lowest-friction choice for one-shot summaries, charts, tables, plans, code/diff/image views, and decision forms embedded directly in your reply. Place summary, comparison, and decision-form inline cards at the **end** of your reply after the prose explanation; only embed a card mid-reply when illustrating a specific section.
 2. **Live MCP card (`view_show` / `view_update` / `view_get`)** — use when the card should update in place across turns (for example, a live build/QA dashboard). Keep the returned `view_...` ID to call `view_update`. Never pass a buttons-only live card without explanatory context.
 
 ## Workspace data references (`source`)

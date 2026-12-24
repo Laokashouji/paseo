@@ -338,7 +338,7 @@ describe("collapseTurns", () => {
     expect([...result.summaryRowsByHostId.keys()]).toEqual(["u1"]);
   });
 
-  it("keeps live view_show cards visible when a completed turn collapses", () => {
+  it("places live view_show cards after the final reply when a completed turn collapses, while preserving chronological order when expanded or open", () => {
     const liveCard: ToolCallItem = {
       kind: "tool_call",
       id: "card-1",
@@ -361,14 +361,31 @@ describe("collapseTurns", () => {
     };
 
     const withOtherWork = collapse([user("u1"), shell("c1"), liveCard, reply("r1")]);
-    expect(ids(withOtherWork.tail)).toEqual(["u1", "turn-summary:u1", "card-1", "r1"]);
+    expect(ids(withOtherWork.tail)).toEqual(["u1", "turn-summary:u1", "r1", "card-1"]);
     expect(withOtherWork.summaryRowsByHostId.get("u1")?.tools).toMatchObject({ commandCount: 1 });
     expect(withOtherWork.hostIdByHiddenRowId.has("card-1")).toBe(false);
 
-    // A turn that only showed a live card and replied should not create an empty summary row.
+    // Expanding the turn reveals the true chronological order.
+    const expanded = collapse([user("u1"), shell("c1"), liveCard, reply("r1")], {
+      expandedHostIds: new Set(["u1"]),
+    });
+    expect(ids(expanded.tail)).toEqual(["u1", "turn-summary:u1", "c1", "card-1", "r1"]);
+
+    // While the turn is still running, keep the live card where it ran.
+    const whileOpen = collapse([user("u1"), shell("c1"), liveCard, reply("r1")], {
+      isLatestTurnOpen: true,
+    });
+    expect(ids(whileOpen.tail)).toEqual(["u1", "c1", "card-1", "r1"]);
+
+    // A turn that only showed a live card and replied still moves the card after the reply
+    // without creating an empty summary row.
     const cardOnly = collapse([user("u2"), liveCard, reply("r2")]);
-    expect(ids(cardOnly.tail)).toEqual(["u2", "card-1", "r2"]);
+    expect(ids(cardOnly.tail)).toEqual(["u2", "r2", "card-1"]);
     expect(cardOnly.summaryRowsByHostId.size).toBe(0);
+
+    // Trailing non-reply rows after the final reply stay after the live card.
+    const withTrailing = collapse([user("u3"), shell("c3"), liveCard, reply("r3"), shell("after")]);
+    expect(ids(withTrailing.tail)).toEqual(["u3", "turn-summary:u3", "r3", "card-1", "after"]);
   });
 
   it("keeps Antigravity user-facing artifact cards visible when a completed turn collapses", () => {
