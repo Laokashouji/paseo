@@ -10348,6 +10348,69 @@ describe("Antigravity MCP tools/list budget compaction", () => {
       await rm(workdir, { recursive: true, force: true });
     }
   });
+
+  it("advertises decision-card MCP instructions when decision_upsert is attached to a foreground agent", async () => {
+    const decisionTools: AttachedAgentTool[] = [
+      {
+        pluginId: "decision-board",
+        pluginInstanceId: "inst-decision",
+        name: "decision_upsert",
+        description: "Upsert a choice/approval item on Paseo's bottom Decision Card.",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ];
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-decision-instructions-"));
+    const cardsService = new InteractiveCardsService({
+      paseoHome: workdir,
+      logger,
+      deliverUserReply: async () => {},
+    });
+
+    const serverDecisionOnly = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake({
+        provider: "antigravity",
+        pluginTools: decisionTools,
+      }) as unknown as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      callerAgentId: "agent-1",
+      logger,
+    });
+    const clientDecisionOnly = await connectInMemoryMcpClient(serverDecisionOnly);
+
+    const serverBoth = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake({
+        provider: "antigravity",
+        pluginTools: decisionTools,
+      }) as unknown as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      interactiveCardsService: cardsService,
+      callerAgentId: "agent-1",
+      logger,
+    });
+    const clientBoth = await connectInMemoryMcpClient(serverBoth);
+
+    try {
+      const decisionOnly = clientDecisionOnly.getInstructions();
+      expect(decisionOnly).toContain("decision_upsert");
+      expect(decisionOnly).toContain("decision_remove");
+      expect(decisionOnly).not.toContain("view_show");
+
+      const combined = clientBoth.getInstructions();
+      expect(combined).toContain("view_show");
+      expect(combined).toContain("decision_upsert");
+    } finally {
+      await clientDecisionOnly.close();
+      await serverDecisionOnly.close();
+      await clientBoth.close();
+      await serverBoth.close();
+      cardsService.dispose();
+      await rm(workdir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("agent tool shortId prefix resolution (#8556)", () => {

@@ -51,6 +51,13 @@ export interface RemoveDecisionsResult {
   snapshot: DecisionBoardSnapshot;
 }
 
+/**
+ * 前台对话通用的极简决策卡路由提示：避免 Antigravity 等懒加载 MCP 环境下，
+ * 模型看不到 decision_* 工具描述而被原生 ask_question 或纯文本选项截胡。
+ */
+export const DECISION_CARD_ROUTING_SYSTEM_INSTRUCTIONS =
+  "在 Paseo 环境中，当需要用户拍板、审批或在多个方案/执行路线中做选择（尤其是长任务、多决策项或需要对比依据的确认）时，优先调用 decision_upsert 写入底部常驻决策卡（传稳定语义 id、精炼 summary、完整依据 detail 与清晰 options，勿手动加“其他”选项），替代一次性 ask_question 或纯文本列选项；执行完成、外部已解决或用户口头拍板后调用 decision_remove 消项。仅需一句话简单澄清的提问可直接回复。";
+
 interface NormalizedSelection {
   item: DecisionItem;
   optionValue: string;

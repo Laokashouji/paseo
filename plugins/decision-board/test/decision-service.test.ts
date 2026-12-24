@@ -1,10 +1,15 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDecisionSidebarBadge } from "../client/sidebar-badge.js";
-import { DecisionBoardService, formatBoardForTool } from "../server/decision-service.js";
+import {
+  DECISION_CARD_ROUTING_SYSTEM_INSTRUCTIONS,
+  DecisionBoardService,
+  formatBoardForTool,
+} from "../server/decision-service.js";
+import { attachDecisionBoardHooks, createDecisionBoardTools } from "../server/tools.js";
 import { DECISION_CUSTOM_OPTION_VALUE } from "../shared/schema.js";
 
 let tempDir: string;
@@ -626,5 +631,100 @@ describe("DecisionBoardService", () => {
 
     expect(changedAgents.length).toBeGreaterThan(0);
     off();
+  });
+
+  it("injects concise decision-card routing system prompt on interactive foreground open and keeps tool descriptions self-describing under compaction", async () => {
+    const service = new DecisionBoardService();
+    const hooks = new Map<string, (payload: unknown) => Promise<unknown>>();
+    const mockServer = {
+      addHook(name: string, handler: (payload: unknown) => Promise<unknown>) {
+        hooks.set(name, handler);
+        return () => hooks.delete(name);
+      },
+    } as unknown as PluginServerContext;
+
+    const stop = attachDecisionBoardHooks(mockServer, service);
+    const openHook = hooks.get("agent.open.before");
+    expect(openHook).toBeDefined();
+
+    // 1. 前台交互对话且支持 appendSystemPrompt：挂载 3 个工具并注入路由提示
+    const interactiveRes = (await openHook!({
+      request: {
+        background: false,
+        purpose: "interactive",
+        reason: "create",
+        capabilities: { appendSystemPrompt: true },
+        tools: [],
+        appendSystemPrompt: [],
+      },
+    })) as { tools: Array<{ name: string }>; appendSystemPrompt?: string[] };
+    expect(interactiveRes.tools.map((t) => t.name)).toEqual([
+      "decision_upsert",
+      "decision_remove",
+      "decision_list",
+    ]);
+    expect(interactiveRes.appendSystemPrompt).toEqual([DECISION_CARD_ROUTING_SYSTEM_INSTRUCTIONS]);
+
+    // 2. 幂等去重：已包含同文案时不重复追加
+    const dedupRes = (await openHook!({
+      request: {
+        background: false,
+        purpose: "interactive",
+        reason: "resume",
+        capabilities: { appendSystemPrompt: true },
+        tools: [],
+        appendSystemPrompt: [DECISION_CARD_ROUTING_SYSTEM_INSTRUCTIONS],
+      },
+    })) as { appendSystemPrompt?: string[] };
+    expect(dedupRes.appendSystemPrompt).toEqual([DECISION_CARD_ROUTING_SYSTEM_INSTRUCTIONS]);
+
+    // 3. 不支持 appendSystemPrompt 或非交互场景：仍挂载工具但不追加系统提示
+    const noCapRes = (await openHook!({
+      request: {
+        background: false,
+        purpose: "interactive",
+        reason: "create",
+        capabilities: { appendSystemPrompt: false },
+        tools: [],
+        appendSystemPrompt: [],
+      },
+    })) as { tools: Array<{ name: string }>; appendSystemPrompt?: string[] };
+    expect(noCapRes.tools).toHaveLength(3);
+    expect(noCapRes.appendSystemPrompt).toEqual([]);
+
+    const historyRes = (await openHook!({
+      request: {
+        background: false,
+        purpose: "history",
+        reason: "resume",
+        capabilities: { appendSystemPrompt: true },
+        tools: [],
+        appendSystemPrompt: [],
+      },
+    })) as { tools: Array<{ name: string }>; appendSystemPrompt?: string[] };
+    expect(historyRes.tools).toHaveLength(3);
+    expect(historyRes.appendSystemPrompt).toEqual([]);
+
+    // 4. 后台子 Agent：完全跳过
+    const bgRes = await openHook!({
+      request: {
+        background: true,
+        purpose: "interactive",
+        reason: "create",
+        capabilities: { appendSystemPrompt: true },
+        tools: [],
+        appendSystemPrompt: [],
+      },
+    });
+    expect(bgRes).toBeUndefined();
+
+    // 5. 工具首句在 72 字符内保持完整 Decision Card 语义，防止 Antigravity 32KB 压缩截断语义
+    for (const tool of createDecisionBoardTools(service)) {
+      const firstSentence = tool.description.split(". ")[0]!;
+      expect(firstSentence.length).toBeLessThanOrEqual(72);
+      expect(firstSentence).toContain("Decision Card");
+    }
+
+    stop();
   });
 });
