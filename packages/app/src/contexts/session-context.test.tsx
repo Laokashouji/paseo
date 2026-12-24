@@ -17,13 +17,16 @@ import { useVoiceRuntimeOptional } from "@/contexts/voice-context";
 import { SessionProvider } from "./session-context";
 
 const serverId = "host";
-const { fetchAgentTimeline } = vi.hoisted(() => ({
-  fetchAgentTimeline: vi.fn(async () => ({ hasNewer: false, endCursor: null })),
+const { fetchAgentTimelinePage } = vi.hoisted(() => ({
+  fetchAgentTimelinePage: vi.fn(async () => ({
+    page: { hasNewer: false, endCursor: null },
+    outcome: "applied",
+  })),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeIsConnected: () => true,
   getHostRuntimeStore: () => ({
-    fetchAgentTimeline,
+    fetchAgentTimelinePage,
     createViewedTimelineOwner: (id: string, ports: ViewedTimelineOwnerPorts) =>
       createViewedTimelineOwner({
         serverId: id,
@@ -118,7 +121,7 @@ it("resubscribes visible and previously viewed open tabs when the online client 
 
   const previousOwner = owner();
   const relaySubscription = relay.observeTimeline.mock.results.at(-1)?.value;
-  fetchAgentTimeline.mockClear();
+  fetchAgentTimelinePage.mockClear();
   view.rerender(session(direct.client, "visible"));
   expect(owner()).not.toBe(previousOwner);
   expect(relaySubscription?.release).toHaveBeenCalledOnce();
@@ -127,7 +130,12 @@ it("resubscribes visible and previously viewed open tabs when the online client 
     cursors: { hidden: { epoch: "e", seq: 1 }, visible: { epoch: "e", seq: 1 } },
   });
   await waitFor(() => expect(owner()?.getAgentTimelineStatus("hidden")).toBe("ready"));
-  expect(fetchAgentTimeline).toHaveBeenCalledWith(serverId, "visible", expect.anything());
+  expect(fetchAgentTimelinePage).toHaveBeenCalledWith(
+    serverId,
+    "visible",
+    expect.objectContaining({ direction: "after", cursor: { epoch: "e", seq: 1 } }),
+    { discardOnOverflow: true },
+  );
 
   view.unmount();
   const fresh = createClient();

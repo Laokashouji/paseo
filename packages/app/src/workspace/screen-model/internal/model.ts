@@ -1,3 +1,4 @@
+import { createTabMeasurements, type TabMeasurements } from "./tab-measurements";
 import {
   createDiffDocumentWorkspaceCache,
   type DiffDocumentWorkspaceCache,
@@ -9,7 +10,6 @@ import type { WorkspaceHostPort, WorkspaceScreenLive } from "./host";
 import { createMainPaneHistory } from "./main-pane-history";
 import { createMountedTabs, type MountedTabs } from "./mounted-tabs";
 import { createScriptOperations, type ScriptOperations } from "./script-operations";
-import { createTabMeasurements, type TabMeasurements } from "./tab-measurements";
 import type { TerminalCreateView } from "./terminal-create-queue";
 
 export interface WorkspaceScreenModel {
@@ -23,10 +23,9 @@ export interface WorkspaceScreenModel {
   readonly scripts: ScriptOperations;
   /** Which panels each pane host keeps mounted. Tab ids repeat across workspaces; these do not. */
   readonly mountedTabs: MountedTabs;
+  readonly tabMeasurements: TabMeasurements;
   /** Parsed diff documents and typography resources. File paths repeat across workspaces. */
   readonly diffDocuments: DiffDocumentWorkspaceCache;
-  /** Measured tab chip label widths, shared by every tab row of this workspace. */
-  readonly tabMeasurements: TabMeasurements;
   /**
    * Publishes what the mounted screen's hooks know. Commands read it when they run. Returns the
    * unbind function, which only unbinds the same `live` object.
@@ -51,8 +50,8 @@ export function createWorkspaceScreenModel(
   const dialogs = createWorkspaceDialogs(workspace, host, () => screenLive?.directory ?? null);
   const scripts = createScriptOperations(workspace, host, commands.tabs);
   const mountedTabs = createMountedTabs();
-  const diffDocuments = createDiffDocumentWorkspaceCache();
   const tabMeasurements = createTabMeasurements();
+  const diffDocuments = createDiffDocumentWorkspaceCache();
   return {
     workspace,
     commands,
@@ -82,11 +81,11 @@ export function createWorkspaceScreenModel(
       viewTerminal: scripts.viewTerminal,
     },
     mountedTabs: { open: mountedTabs.open },
+    tabMeasurements: { read: tabMeasurements.read, record: tabMeasurements.record },
     diffDocuments: {
       buildModel: diffDocuments.buildModel,
       typography: diffDocuments.typography,
     },
-    tabMeasurements: { read: tabMeasurements.read, record: tabMeasurements.record },
     bindScreen(next) {
       screenLive = next;
       const unfollowPanes = mainPanes.follow();
@@ -102,8 +101,8 @@ export function createWorkspaceScreenModel(
       dialogs.dispose();
       scripts.dispose();
       mountedTabs.dispose();
-      diffDocuments.clear();
       tabMeasurements.dispose();
+      diffDocuments.clear();
       dispose();
     },
   };

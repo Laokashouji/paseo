@@ -1,9 +1,9 @@
 import { Parser } from "htmlparser2";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import { fromMarkdown, type Options } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { decodeString } from "micromark-util-decode-string";
-import type { Nodes } from "mdast";
+import type { Nodes, Root } from "mdast";
 import { isOffsetInRanges, scanMarkdownMath, type MathRange } from "./math";
 
 /** Line break marker emitted inside GFM table cells so md4c keeps the row intact. */
@@ -34,6 +34,11 @@ const HTML = new RegExp(
   String.raw`(?<!\\)(?:<!--[\s\S]*?-->|<code\b[^>]*>[\s\S]*?<\/code\s*>|<summary\b[^>]*>[\s\S]*?<\/summary\s*>|${TAG})`,
   "gi",
 );
+// Every rewrite below is a match of `HTML`, so a source without one of these openers is unchanged.
+const MAY_CONTAIN_HTML = /<(?:!--|\/?[A-Za-z])/;
+/** A named, decimal or hexadecimal character reference, as regex source. */
+export const CHARACTER_REFERENCE = String.raw`&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);`;
+const CHARACTER_REFERENCES = new RegExp(CHARACTER_REFERENCE, "g");
 const BLOCK_TAGS = new Set([
   "div",
   "p",
@@ -55,18 +60,21 @@ const BLOCK_TAGS = new Set([
 ]);
 const EMPHASIS: Readonly<Record<string, string>> = { b: "**", strong: "**", i: "*", em: "*" };
 
+export type ParseMarkdown = (source: string, options?: Options) => Root;
+
 /** Convert comment HTML to Markdown while preserving the original spelling of code. */
-export function normalizeMarkdownHtml(source: string): string {
-  if (!source.includes("<")) return source;
+export function normalizeMarkdownHtml(source: string, parse: ParseMarkdown = fromMarkdown): string {
+  if (!MAY_CONTAIN_HTML.test(source)) return source;
   const htmlRanges: TextRange[] = [];
   function findHtml(node: Nodes) {
     if (node.type === "html" && node.position) {
       htmlRanges.push({ start: node.position.start.offset!, end: node.position.end.offset! });
     } else if ("children" in node) node.children.forEach(findHtml);
   }
-  findHtml(fromMarkdown(source, GFM_TABLE_OPTIONS));
+  findHtml(parse(source, GFM_TABLE_OPTIONS));
+  if (htmlRanges.length === 0) return source;
   const codeRanges: TextRange[] = [];
-  const tree = fromMarkdown(source, GFM_TABLE_NO_HTML_OPTIONS);
+  const tree = parse(source, GFM_TABLE_NO_HTML_OPTIONS);
   function protectCode(node: Nodes) {
     if (node.type === "code" || node.type === "inlineCode") {
       const range = nodeRange(node);
@@ -81,9 +89,7 @@ export function normalizeMarkdownHtml(source: string): string {
   // Keep offsets stable so conversion still reads the original cell and code spelling.
   const masked = source.includes("|") ? maskTableWrappers(source, protectedRanges, cells) : source;
   const tableCellRanges =
-    masked === source
-      ? cells
-      : collectTableCells(fromMarkdown(masked, GFM_TABLE_NO_HTML_OPTIONS), source);
+    masked === source ? cells : collectTableCells(parse(masked, GFM_TABLE_NO_HTML_OPTIONS), source);
   const links: (string | undefined)[] = [];
   let previousTag: { name: string; end: number } | null = null;
   const convert = (raw: string, offset: number): string => {
@@ -91,7 +97,7 @@ export function normalizeMarkdownHtml(source: string): string {
     if (raw.startsWith("<!--")) return "";
     const cell = findRange(tableCellRanges, offset);
     const summary = /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>$/i.exec(raw);
-    if (summary) return markdownSummary(summary[1], source, raw, offset, cell);
+    if (summary) return markdownSummary(summary[1], source, raw, offset, cell, parse);
     const code = /^<code\b[^>]*>([\s\S]*?)<\/code\s*>$/i.exec(raw);
     if (code) return markdownCode(code[1], cell !== null);
     const closing = raw.startsWith("</");
@@ -208,11 +214,12 @@ function markdownSummary(
   raw: string,
   offset: number,
   cell: TableCellRange | null,
+  parse: ParseMarkdown,
 ): string {
-  const title = normalizeMarkdownHtml(inner).trim();
+  const title = normalizeMarkdownHtml(inner, parse).trim();
   // A summary is one bold paragraph, even when its HTML title uses headings
   // or several block wrappers. Slice AST blocks so inline code stays literal.
-  const inline = fromMarkdown(title)
+  const inline = parse(title)
     .children.map(({ position }) => title.slice(position!.start.offset!, position!.end.offset!))
     .join(" ");
   if (!cell) return `**${inline}**\n\n`;
@@ -231,9 +238,7 @@ function markdownSummary(
 }
 
 function markdownCode(inner: string, inTableCell: boolean): string {
-  const decoded = inner.replace(/&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);/g, (entity) =>
-    decodeString(entity),
-  );
+  const decoded = inner.replace(CHARACTER_REFERENCES, (entity) => decodeString(entity));
   return inlineCode(inTableCell ? decoded.replace(/\r\n?|\n/g, " ") : decoded);
 }
 

@@ -123,3 +123,15 @@ it("cycles nested ordered list marker styles across decimal, lower-alpha, and lo
   expect(getComputedStyle(bulletInsideLevel2!).listStyleType).not.toBe("lower-alpha");
   expect(getComputedStyle(bulletInsideLevel2!).listStyleType).not.toBe("decimal");
 });
+
+it.each([
+  ["ltr", "normal"],
+  ["rtl", "embed"],
+])("keeps inline code left-to-right in a %s list", (direction, embedding) => {
+  container.dir = direction;
+  render("- `config.json`");
+  const code = container.querySelector("li code")!;
+  const style = getComputedStyle(code);
+  expect(style.direction).toBe("ltr");
+  expect(style.unicodeBidi).toBe(embedding);
+});

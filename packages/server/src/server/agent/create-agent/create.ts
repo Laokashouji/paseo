@@ -241,8 +241,7 @@ export async function createAgentCommand(
       subscriberAgentId: subscribeTarget.subscriberAgentId,
       targetAgentId: snapshot.id,
       boundToParent: subscribeTarget.boundToParent,
-      initiallyActive: resolved.prompt !== undefined,
-      awaitingInitialRun: resolved.prompt !== undefined,
+      initialState: { kind: resolved.prompt === undefined ? "created" : "starting" },
     });
   }
 

@@ -10,6 +10,7 @@ import {
 } from "../src/server/pid-lock.js";
 import { resolvePaseoHome } from "../src/server/paseo-home.js";
 import { daemonLogPath } from "../src/server/daemon-instance.js";
+import { withDefaultThreadpoolSize } from "../src/server/daemon-threadpool.js";
 import { PRIVATE_FILE_MODE } from "../src/server/private-files.js";
 import { loadPersistedConfig } from "../src/server/persisted-config.js";
 import { reapTerminalWorkers } from "../src/terminal/terminal-worker-reaper.js";
@@ -118,10 +119,12 @@ async function main(): Promise<void> {
   const initialWorkerEntry = resolveActiveWorkerEntry();
   const workerExecArgv = resolveWorkerExecArgv(initialWorkerEntry, config.devMode);
   const supervisorReleaseDir = resolveForkReleaseDir(fileURLToPath(import.meta.url));
-  const workerEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...(supervisorReleaseDir ? { [FORK_SUPERVISOR_RELEASE_DIR_ENV]: supervisorReleaseDir } : {}),
-  };
+  const workerEnv = withDefaultThreadpoolSize({
+    env: {
+      ...process.env,
+      ...(supervisorReleaseDir ? { [FORK_SUPERVISOR_RELEASE_DIR_ENV]: supervisorReleaseDir } : {}),
+    },
+  });
   const packagedNodeEntrypointRunner =
     process.env.ELECTRON_RUN_AS_NODE === "1"
       ? resolvePackagedNodeEntrypointRunnerPath(fileURLToPath(import.meta.url))

@@ -11,7 +11,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createStoredAgentTimeline } from "./timeline/index.js";
 import { openTestTimelineDatabase } from "./timeline/testing.js";
 import { AgentManager } from "./agent-manager.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import type {
   AgentCapabilityFlags,
   AgentClient,

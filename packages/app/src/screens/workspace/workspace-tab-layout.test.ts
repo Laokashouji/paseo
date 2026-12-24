@@ -6,11 +6,84 @@ import {
   workspaceTabSwitcherPopoverLayout,
   selectWorkspaceChrome,
   computeWorkspaceTabLayout,
-  retainWorkspaceTabMeasuredWidth,
+  shouldUseCompactWorkspaceHeader,
+  computeMeasuredWorkspaceTabLayout,
   scaleWorkspaceTabWidthCap,
+  retainWorkspaceTabMeasuredWidth,
 } from "@/screens/workspace/workspace-tab-layout";
 
 const metrics = {
+  rowHorizontalInset: 0,
+  actionsReservedWidth: 120,
+  rowPaddingHorizontal: 8,
+  tabGap: 4,
+  minTabWidth: 64,
+};
+
+describe("computeWorkspaceTabLayout", () => {
+  it("fits pointer tabs without horizontal scrolling when space is available", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 1200,
+      tabCount: 3,
+      metrics,
+      compact: false,
+    });
+
+    expect(result.closeButtonPolicy).toBe("all");
+    expect(result.requiresHorizontalScrollFallback).toBe(false);
+  });
+
+  it("fits tabs at the exact clickable minimum boundary", () => {
+    // 120 (actions) + 16 (row padding) + 4*4 (tab gaps) + 4*64 (min widths) = 408
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 408,
+      tabCount: 4,
+      metrics,
+      compact: false,
+    });
+
+    expect(result.closeButtonPolicy).toBe("all");
+    expect(result.requiresHorizontalScrollFallback).toBe(false);
+  });
+
+  it("switches to horizontal scrolling once minimums no longer fit", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 407,
+      tabCount: 4,
+      metrics,
+      compact: false,
+    });
+
+    expect(result.closeButtonPolicy).toBe("all");
+    expect(result.requiresHorizontalScrollFallback).toBe(true);
+  });
+
+  it("uses horizontal scrolling and no inline close on compact layouts", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 600,
+      tabCount: 3,
+      metrics,
+      compact: true,
+    });
+
+    expect(result.closeButtonPolicy).toBe("none");
+    expect(result.requiresHorizontalScrollFallback).toBe(true);
+  });
+
+  it("does not scroll when there are no tabs", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 1200,
+      tabCount: 0,
+      metrics,
+      compact: false,
+    });
+
+    expect(result.closeButtonPolicy).toBe("all");
+    expect(result.requiresHorizontalScrollFallback).toBe(false);
+  });
+});
+
+const measuredMetrics = {
   rowHorizontalInset: 0,
   actionsReservedWidth: 120,
   rowPaddingHorizontal: 8,
@@ -23,12 +96,12 @@ const metrics = {
   closeButtonWidth: 0,
 };
 
-describe("computeWorkspaceTabLayout", () => {
+describe("computeMeasuredWorkspaceTabLayout", () => {
   it("keeps each tab at its natural content width when space is available", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 1200,
       tabLabelWidths: [56, 70, 49],
-      metrics,
+      metrics: measuredMetrics,
       compact: false,
     });
 
@@ -40,10 +113,10 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("lets short labels use their content width below the old 96px floor", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 300,
       tabLabelWidths: [29, 52],
-      metrics: { ...metrics, actionsReservedWidth: 36 },
+      metrics: { ...measuredMetrics, actionsReservedWidth: 36 },
       compact: false,
     });
     expect(result.items).toEqual([
@@ -54,10 +127,10 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("sizes a single tab between the minimum and maximum from its content", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 1200,
       tabLabelWidths: [105],
-      metrics,
+      metrics: measuredMetrics,
       compact: false,
     });
 
@@ -66,10 +139,10 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("shrinks natural widths proportionally without crossing the clickable minimum", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 460,
       tabLabelWidths: [168, 84, 56],
-      metrics,
+      metrics: measuredMetrics,
       compact: false,
     });
 
@@ -80,11 +153,11 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("caps long tabs at the maximum width", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 1004,
       tabLabelWidths: [280, 280, 280, 280],
       metrics: {
-        ...metrics,
+        ...measuredMetrics,
         actionsReservedWidth: 44,
         rowPaddingHorizontal: 0,
         tabGap: 0,
@@ -98,10 +171,10 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("keeps every tab at the clickable minimum at the exact fit boundary", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 404,
       tabLabelWidths: [98, 98, 98, 98],
-      metrics,
+      metrics: measuredMetrics,
       compact: false,
     });
 
@@ -112,10 +185,10 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("scrolls at natural widths rather than shrinking below the clickable minimum", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 403,
       tabLabelWidths: [98, 98, 98, 98],
-      metrics,
+      metrics: measuredMetrics,
       compact: false,
     });
 
@@ -126,10 +199,10 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("keeps natural widths and no inline close on compact layouts while the tabs fit", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 600,
       tabLabelWidths: [56, 70, 49],
-      metrics,
+      metrics: measuredMetrics,
       compact: true,
     });
 
@@ -139,10 +212,10 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("scrolls compact layouts as soon as natural widths overflow instead of squeezing labels", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 460,
       tabLabelWidths: [168, 84, 56],
-      metrics,
+      metrics: measuredMetrics,
       compact: true,
     });
 
@@ -152,10 +225,10 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("returns empty layout details when there are no tabs", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 1200,
       tabLabelWidths: [],
-      metrics,
+      metrics: measuredMetrics,
       compact: false,
     });
 
@@ -165,10 +238,10 @@ describe("computeWorkspaceTabLayout", () => {
   });
 
   it("uses rendered label width rather than character count", () => {
-    const result = computeWorkspaceTabLayout({
+    const result = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 1200,
       tabLabelWidths: [68, 104],
-      metrics,
+      metrics: measuredMetrics,
       compact: false,
     });
 
@@ -177,13 +250,13 @@ describe("computeWorkspaceTabLayout", () => {
 
   it("expands a single long tab into unused space up to the expanded ceiling", () => {
     const adaptiveMetrics = {
-      ...metrics,
+      ...measuredMetrics,
       maxTabWidth: 240,
       expandedMaxTabWidth: 400,
       expandedMaxWidthRatio: 0.7,
     };
 
-    const fitsCompletely = computeWorkspaceTabLayout({
+    const fitsCompletely = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 1000,
       tabLabelWidths: [312],
       metrics: adaptiveMetrics,
@@ -192,7 +265,7 @@ describe("computeWorkspaceTabLayout", () => {
     expect(fitsCompletely.requiresHorizontalScrollFallback).toBe(false);
     expect(fitsCompletely.items.map((item) => item.width)).toEqual([346]);
 
-    const clampedAtExpandedMax = computeWorkspaceTabLayout({
+    const clampedAtExpandedMax = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 1000,
       tabLabelWidths: [520],
       metrics: adaptiveMetrics,
@@ -203,7 +276,7 @@ describe("computeWorkspaceTabLayout", () => {
 
   it("caps single-tab expansion by available-width ratio without dropping below base max", () => {
     const adaptiveMetrics = {
-      ...metrics,
+      ...measuredMetrics,
       actionsReservedWidth: 80,
       rowPaddingHorizontal: 6,
       maxTabWidth: 240,
@@ -212,7 +285,7 @@ describe("computeWorkspaceTabLayout", () => {
     };
 
     // availableTabsWidth = 592 - 80 - 12 = 500 -> floor(500 * 0.7) = 350
-    const mediumPane = computeWorkspaceTabLayout({
+    const mediumPane = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 592,
       tabLabelWidths: [480],
       metrics: adaptiveMetrics,
@@ -221,7 +294,7 @@ describe("computeWorkspaceTabLayout", () => {
     expect(mediumPane.items.map((item) => item.width)).toEqual([350]);
 
     // availableTabsWidth = 392 - 80 - 12 = 300 -> floor(300 * 0.7) = 210, floored at base max 240
-    const narrowPane = computeWorkspaceTabLayout({
+    const narrowPane = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 392,
       tabLabelWidths: [480],
       metrics: adaptiveMetrics,
@@ -232,7 +305,7 @@ describe("computeWorkspaceTabLayout", () => {
 
   it("water-fills leftover space across multiple long tabs without overflowing available width", () => {
     const adaptiveMetrics = {
-      ...metrics,
+      ...measuredMetrics,
       actionsReservedWidth: 80,
       rowPaddingHorizontal: 6,
       tabGap: 4,
@@ -244,7 +317,7 @@ describe("computeWorkspaceTabLayout", () => {
     // availableTabsWidth = 912 - 80 - 12 - 8 = 812
     // unclamped = [318, 262, 234], base = [240, 240, 234] (sum 714, remaining 98)
     // tab 1 finishes at 262 (+22), tab 0 receives the rest (+76 -> 316); sum = 812
-    const waterFilled = computeWorkspaceTabLayout({
+    const waterFilled = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 912,
       tabLabelWidths: [284, 228, 200],
       metrics: adaptiveMetrics,
@@ -256,7 +329,7 @@ describe("computeWorkspaceTabLayout", () => {
 
     // Remainder tie-breaking when remaining < needy count: availableTabsWidth = 800
     // base = [240, 240, 240] (sum 720, remaining 80 -> 26*3 + 2 extra pixels)
-    const remainderSplit = computeWorkspaceTabLayout({
+    const remainderSplit = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 900,
       tabLabelWidths: [340, 300, 280],
       metrics: adaptiveMetrics,
@@ -268,7 +341,7 @@ describe("computeWorkspaceTabLayout", () => {
 
   it("expands compact tabs only when they fit without scrolling and caps scrolling tabs at base max", () => {
     const adaptiveMetrics = {
-      ...metrics,
+      ...measuredMetrics,
       actionsReservedWidth: 40,
       rowPaddingHorizontal: 6,
       maxTabWidth: 240,
@@ -277,7 +350,7 @@ describe("computeWorkspaceTabLayout", () => {
     };
 
     // availableTabsWidth = 552 - 40 - 12 = 500 -> single tab fits and expands to 320
-    const compactFits = computeWorkspaceTabLayout({
+    const compactFits = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 552,
       tabLabelWidths: [286],
       metrics: adaptiveMetrics,
@@ -287,7 +360,7 @@ describe("computeWorkspaceTabLayout", () => {
     expect(compactFits.items.map((item) => item.width)).toEqual([320]);
 
     // availableTabsWidth = 400 - 40 - 12 - 4 = 344 < base total (240 + 240 = 480) -> scrolls at base max
-    const compactScrolls = computeWorkspaceTabLayout({
+    const compactScrolls = computeMeasuredWorkspaceTabLayout({
       viewportWidth: 400,
       tabLabelWidths: [320, 320],
       metrics: adaptiveMetrics,
@@ -357,7 +430,6 @@ describe("resolveWorkspaceTabChipBackdrop", () => {
   });
 });
 
-import { shouldUseCompactWorkspaceHeader } from "./workspace-tab-layout";
 it.each([
   [349, true],
   [499, true],

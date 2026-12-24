@@ -9,7 +9,8 @@ import type {
   AgentStreamEvent,
   AgentTimelineItem,
 } from "./agent/agent-sdk-types.js";
-import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "./test-utils/agent-storage.js";
+import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import { AgentTimeline } from "./agent/timeline/index.js";
 import { createAgentIdleRecap, type IdleRecapTimers } from "./agent-idle-recap.js";
 import type { AutoAgentTitleConfig, IdleRecapConfig } from "./config.js";

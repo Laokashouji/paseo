@@ -1270,9 +1270,16 @@ test("a plugin screen embeds an agent chat with none, full, and disabled compose
           await expect(exampleEmbed(page).getByTestId("context-window-meter")).toBeVisible();
           await expect(exampleEmbed(page).getByTestId("composer-statusline-context")).toBeVisible();
           const selector = exampleEmbed(page).getByTestId("combined-model-selector");
-          await expect(selector).toContainText("Loading...");
+          await expect(selector).toContainText("e2e-fast-stream");
+          await expect(selector).not.toContainText("Loading...");
+          await selector.click();
+          const picker = page.getByTestId("combobox-desktop-container");
+          await expect(picker).toContainText("Loading");
           allowSnapshots();
           await client.refreshProvidersSnapshot({ cwd: agent.cwd, providers: ["mock"] });
+          await expect(picker.getByTestId("model-row-mock-ten-second-stream")).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(picker).toHaveCount(0);
           await expect(selector).toContainText("e2e-fast-stream");
           await exampleEmbed(page).getByTestId("user-message").first().hover();
           await expect(
