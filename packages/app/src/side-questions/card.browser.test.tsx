@@ -184,4 +184,60 @@ describe("SideQuestionCard selection quote flow", () => {
     await expect.element(draftQuoteBar.getByText("缓存未命中时会回退到全量重算")).toBeVisible();
     await expect.element(page.getByTestId("side-question-followup-input")).toHaveFocus();
   });
+
+  it("stretches the sm FormTextInput frame across the footer while keeping its focus ring", async () => {
+    const queryClient = new QueryClient();
+    act(() => {
+      useSideQuestionStore.getState().openWithQuote("srv-1", "agent-1", {
+        text: "DevBox 无飞书登录态",
+        role: "assistant",
+      });
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <PortalProvider>
+            <SideQuestionCard serverId="srv-1" agentId="agent-1" />
+          </PortalProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await expect.element(page.getByTestId("side-question-followup-input")).toHaveFocus();
+
+    const frame = host.querySelector<HTMLElement>(
+      '[data-testid="side-question-followup-input-container"]',
+    );
+    const input = host.querySelector<HTMLInputElement>(
+      '[data-testid="side-question-followup-input"]',
+    );
+    const sendButton = host.querySelector<HTMLElement>(
+      '[data-testid="side-question-followup-send"]',
+    );
+    const draftQuote = host.querySelector<HTMLElement>('[data-testid="side-question-draft-quote"]');
+    if (!frame || !input || !sendButton || !draftQuote) {
+      throw new Error("Expected BTW footer elements");
+    }
+
+    const frameRect = frame.getBoundingClientRect();
+    const sendRect = sendButton.getBoundingClientRect();
+    const quoteRect = draftQuote.getBoundingClientRect();
+
+    // The frame fills the remaining footer width beside the 28px send button.
+    expect(frameRect.width).toBeGreaterThan(quoteRect.width * 0.75);
+    expect(Math.abs(quoteRect.right - 12 - sendRect.right)).toBeLessThanOrEqual(4);
+    expect(Math.abs(frameRect.height - sendRect.height)).toBeLessThanOrEqual(4);
+
+    // Focused FormTextInput keeps the design-system focus ring on the frame, not the raw input,
+    // and uses the compact `sm` typography matching the quote excerpt above it.
+    const frameStyle = getComputedStyle(frame);
+    expect(frameStyle.outlineStyle).toBe("solid");
+    expect(Number.parseFloat(frameStyle.outlineWidth)).toBeGreaterThan(0);
+    expect(getComputedStyle(input).outlineWidth).toBe("0px");
+    const quoteExcerpt = Array.from(draftQuote.querySelectorAll<HTMLElement>("div")).find(
+      (el) => el.textContent === "DevBox 无飞书登录态",
+    );
+    if (!quoteExcerpt) {
+      throw new Error("Expected quote excerpt text element");
+    }
+    expect(getComputedStyle(input).fontSize).toBe(getComputedStyle(quoteExcerpt).fontSize);
+  });
 });
