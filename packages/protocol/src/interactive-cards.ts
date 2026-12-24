@@ -1223,6 +1223,32 @@ const SINGLE_ITEM_TYPES = new Set([
   "carousel",
 ]);
 
+function normalizeFieldOptions(rawOptions: unknown[]): unknown[] {
+  return rawOptions.map((opt) => (typeof opt === "string" ? { value: opt, label: opt } : opt));
+}
+
+function normalizeFormControlItem(obj: Record<string, unknown>): void {
+  // Normalize common LLM alias `id` -> `name` on form controls (`field` / `segmented`)
+  if (obj.name === undefined && typeof obj.id === "string") {
+    obj.name = obj.id;
+    delete obj.id;
+  }
+
+  // Normalize string choice options ["a", "b"] -> [{ value: "a", label: "a" }]
+  if (Array.isArray(obj.options)) {
+    obj.options = normalizeFieldOptions(obj.options);
+  } else if (obj.options === undefined && Array.isArray(obj.choices)) {
+    obj.options = normalizeFieldOptions(obj.choices);
+    delete obj.choices;
+  }
+
+  if (obj.type === "field" && typeof obj.value === "boolean") {
+    obj.value = obj.value ? "true" : "false";
+  } else if (typeof obj.value === "number") {
+    obj.value = String(obj.value);
+  }
+}
+
 function normalizeItemObject(rawItem: unknown): unknown {
   if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
     return rawItem;
@@ -1241,23 +1267,8 @@ function normalizeItemObject(rawItem: unknown): unknown {
     }
   }
 
-  // Normalize string choice options ["a", "b"] -> [{ value: "a", label: "a" }]
-  if ((obj.type === "field" || obj.type === "segmented") && Array.isArray(obj.options)) {
-    obj.options = obj.options.map((opt) =>
-      typeof opt === "string" ? { value: opt, label: opt } : opt,
-    );
-  }
-  if (obj.type === "field" && obj.options === undefined && Array.isArray(obj.choices)) {
-    obj.options = (obj.choices as unknown[]).map((opt) =>
-      typeof opt === "string" ? { value: opt, label: opt } : opt,
-    );
-    delete obj.choices;
-  }
-  if (obj.type === "field" && typeof obj.value === "boolean") {
-    obj.value = obj.value ? "true" : "false";
-  }
-  if (obj.type === "field" && typeof obj.value === "number") {
-    obj.value = String(obj.value);
+  if (obj.type === "field" || obj.type === "segmented") {
+    normalizeFormControlItem(obj);
   }
 
   return obj;

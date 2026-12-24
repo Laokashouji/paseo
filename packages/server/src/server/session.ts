@@ -239,7 +239,10 @@ import {
   type ResolvedAgentPrompt,
   type WorkspaceNamingContext,
 } from "./agent/prompt-attachments.js";
-import { handleInteractiveCardsSessionMessage } from "./interactive-cards/session.js";
+import {
+  attachInteractiveCardValidationFeedback,
+  handleInteractiveCardsSessionMessage,
+} from "./interactive-cards/session.js";
 import type { AgentSubscriptions } from "./agent/agent-subscriptions/index.js";
 import type { InteractiveCardsService } from "./interactive-cards/service.js";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
@@ -12034,18 +12037,17 @@ export class Session {
   private async prepareForegroundUserPrompt(
     agentId: string,
     prompt: ReturnType<typeof buildAgentPrompt>,
-  ): Promise<ReturnType<typeof buildAgentPrompt>> {
-    if (
-      this.interactiveCardsService &&
-      typeof prompt === "string" &&
-      !prompt.trimStart().startsWith("/")
-    ) {
-      const feedback = await this.interactiveCardsService.consumePendingValidationFeedback(agentId);
-      if (feedback) {
-        return `${feedback}\n\n${prompt}`;
-      }
-    }
-    return prompt;
+    attachments: readonly AgentAttachment[],
+  ): Promise<{
+    prompt: ReturnType<typeof buildAgentPrompt>;
+    attachments: AgentAttachment[];
+  }> {
+    return attachInteractiveCardValidationFeedback({
+      service: this.interactiveCardsService,
+      agentId,
+      prompt,
+      attachments,
+    });
   }
 
   /** An agent sender's message steers by default (or queues if its provider cannot steer). */
@@ -12415,20 +12417,17 @@ export class Session {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const alreadyQueued =
           msg.messageId && this.agentMessages.dispatchOf(agentId, msg.messageId);
-        const effectivePrompt = alreadyQueued
-          ? prompt
-          : await this.prepareForegroundUserPrompt(agentId, prompt);
+        const prepared = alreadyQueued
+          ? { prompt, attachments }
+          : await this.prepareForegroundUserPrompt(agentId, prompt, attachments);
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           agentId,
-          prompt: effectivePrompt,
-          text:
-            effectivePrompt !== prompt && typeof effectivePrompt === "string"
-              ? effectivePrompt
-              : msg.text,
-          attachments,
+          prompt: prepared.prompt,
+          text: msg.text,
+          attachments: prepared.attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           identity,
           messageId,

@@ -469,4 +469,73 @@ describe("interactive-cards protocol", () => {
       expect(isActionsOnlyCardView(withContext.view)).toBe(false);
     }
   });
+
+  it("normalizes id alias to name on field and segmented controls without overriding explicit name", () => {
+    const withIdAlias = validateInteractiveCardView({
+      version: 1,
+      title: "Favicon options",
+      fallback: "Pick option A or B",
+      sections: [
+        {
+          items: [
+            {
+              type: "image",
+              source: { kind: "file", path: "/tmp/favicon-options-preview.png" },
+            },
+            {
+              type: "field",
+              id: "favicon_style",
+              kind: "choice",
+              label: "Choose style",
+              value: "A",
+              options: [
+                { value: "A", label: "Option A" },
+                { value: "B", label: "Option B" },
+              ],
+            },
+            {
+              type: "segmented",
+              id: "preview_size",
+              choices: ["16", "48"],
+              value: 16,
+            },
+            {
+              type: "field",
+              name: "canonical_name",
+              id: "ignored_id",
+              kind: "text",
+              label: "Notes",
+            },
+            {
+              type: "button",
+              label: "Confirm",
+              action: {
+                kind: "reply",
+                id: "confirm_style",
+                reply: "Apply selected style",
+                submit: true,
+                requireFields: ["favicon_style", "preview_size", "canonical_name"],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(withIdAlias.ok).toBe(true);
+    if (!withIdAlias.ok) return;
+    const items = withIdAlias.view.sections[0]?.items ?? [];
+    expect(items[1]).toMatchObject({ type: "field", name: "favicon_style" });
+    expect("id" in (items[1] ?? {})).toBe(false);
+    expect(items[2]).toMatchObject({
+      type: "segmented",
+      name: "preview_size",
+      value: "16",
+      options: [
+        { value: "16", label: "16" },
+        { value: "48", label: "48" },
+      ],
+    });
+    expect("id" in (items[2] ?? {})).toBe(false);
+    expect(items[3]).toMatchObject({ type: "field", name: "canonical_name" });
+  });
 });

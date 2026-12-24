@@ -45,7 +45,7 @@ const InvalidViewResult = z.object({ ok: z.literal(false), errors: z.array(z.str
 
 const ViewShowInputShape = {
   view: ViewObjectInputSchema.describe(
-    'Declarative View JSON: { "version": 1, "title": "...", "fallback": "plain text summary", "sections": [{ "items": [...] }] }. Items: chart, table, checklist (steps), stat_grid, metric, progress, code, diff, image, file_tree, row, field (choice/multichoice/toggle/text/number/date), segmented, button, text, markdown, divider. For workspace files/diffs/CSV/JSON/screenshots, pass `source: { kind: "file", path, fromLine?, toLine? }` or `source: { kind: "git_diff", ref?, path? }` instead of copying file contents. Checklist/table/row items support inline user annotations (`annotatable`). Never collect secrets or embed raw HTML.',
+    'Declarative View JSON: { "version": 1, "title": "...", "fallback": "plain text summary", "sections": [{ "items": [...] }] }. Items: chart, table, checklist (steps), stat_grid, metric, progress, code, diff, image, file_tree, row, field (requires name, label, kind: choice/multichoice/toggle/text/number/date), segmented (requires name, options), button, text, markdown, divider. For workspace files/diffs/CSV/JSON/screenshots, pass `source: { kind: "file", path, fromLine?, toLine? }` or `source: { kind: "git_diff", ref?, path? }` instead of copying file contents. Checklist/table/row items support inline user annotations (`annotatable`). Never collect secrets or embed raw HTML.',
   ),
 };
 
