@@ -10,12 +10,19 @@ import {
 } from "@getpaseo/protocol/interactive-cards";
 import {
   SessionOutboundMessageSchema,
+  type AgentAttachment,
   type SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
+import type { AgentPromptInput } from "../agent/agent-sdk-types.js";
+import { extractPromptSummary } from "../agent/prompt-before-hook.js";
+import { renderProviderPromptText } from "../agent/provider-switch/handoff-context.js";
 import type { PaseoToolDefinition } from "../agent/tools/types.js";
 import { registerInteractiveCardTools } from "./mcp-tools.js";
 import { InteractiveCardsService } from "./service.js";
-import { handleInteractiveCardsSessionMessage } from "./session.js";
+import {
+  attachInteractiveCardValidationFeedback,
+  handleInteractiveCardsSessionMessage,
+} from "./session.js";
 
 const logger = pino({ level: "silent" });
 
@@ -609,6 +616,120 @@ describe("InteractiveCardsService & MCP tools", () => {
     );
     expect(blocked.isError).toBe(true);
     expect(blocked.content[0]?.text).toContain("cannot contain only buttons");
+
+    service.dispose();
+  });
+
+  it("attaches pending inline validation feedback to both string and multimodal prompts while skipping slash commands", async () => {
+    const home = await createTempDir("paseo-cards-test-");
+    const service = new InteractiveCardsService({
+      paseoHome: home,
+      logger,
+      deliverUserReply: async () => undefined,
+    });
+
+    const brokenReply = (tag: string) =>
+      [
+        "```paseo-view",
+        JSON.stringify({
+          fallback: `Broken ${tag}`,
+          sections: [{ items: [{ type: "field", label: "Missing name", kind: "text" }] }],
+        }),
+        "```",
+      ].join("\n");
+
+    // 1. Slash commands (string or multimodal with chat_history) must not consume pending feedback.
+    await service.scanAssistantMessages("agent-mm", [brokenReply("1")]);
+
+    const slashString = await attachInteractiveCardValidationFeedback({
+      service,
+      agentId: "agent-mm",
+      prompt: "/compact",
+      attachments: [],
+    });
+    expect(slashString.prompt).toBe("/compact");
+
+    const slashMultimodalPrompt: AgentPromptInput = [
+      {
+        type: "text",
+        mimeType: "text/plain",
+        contextKind: "chat_history",
+        text: "prior turn",
+      },
+      { type: "text", text: "  /compact" },
+      { type: "image", data: "aW1n", mimeType: "image/png" },
+    ];
+    const slashMultimodal = await attachInteractiveCardValidationFeedback({
+      service,
+      agentId: "agent-mm",
+      prompt: slashMultimodalPrompt,
+      attachments: [],
+    });
+    expect(slashMultimodal.prompt).toBe(slashMultimodalPrompt);
+
+    // 2. Multimodal prompt (user text + screenshot) receives feedback immediately as hidden text/plain.
+    const uploadedImageAttachment: AgentAttachment = {
+      type: "uploaded_file",
+      role: "image",
+      id: "img-1",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      size: 12,
+      path: "/tmp/shot.png",
+    };
+    const multimodalPrompt: AgentPromptInput = [
+      { type: "text", text: "我没看到呀" },
+      { type: "image", data: "aW1n", mimeType: "image/png" },
+    ];
+    const withScreenshot = await attachInteractiveCardValidationFeedback({
+      service,
+      agentId: "agent-mm",
+      prompt: multimodalPrompt,
+      attachments: [uploadedImageAttachment],
+    });
+    expect(Array.isArray(withScreenshot.prompt)).toBe(true);
+    expect(extractPromptSummary(withScreenshot.prompt).userText).toBe("我没看到呀");
+    expect(renderProviderPromptText(withScreenshot.prompt)).toContain("<paseo-view-errors>");
+    expect(renderProviderPromptText(withScreenshot.prompt)).toContain("sections.0.items.0.name");
+    expect(withScreenshot.attachments).toHaveLength(2);
+    expect(withScreenshot.attachments[0]).toMatchObject({
+      type: "text",
+      mimeType: "text/plain",
+    });
+
+    // Consumed once: subsequent turn stays untouched.
+    const afterConsumed = await attachInteractiveCardValidationFeedback({
+      service,
+      agentId: "agent-mm",
+      prompt: "方案 A",
+      attachments: [],
+    });
+    expect(afterConsumed.prompt).toBe("方案 A");
+
+    // 3. Image-only prompt (no typed text) also receives pending feedback.
+    await service.scanAssistantMessages("agent-mm", [brokenReply("2")]);
+    const imageOnly = await attachInteractiveCardValidationFeedback({
+      service,
+      agentId: "agent-mm",
+      prompt: [{ type: "image", data: "aW1n", mimeType: "image/png" }],
+      attachments: [uploadedImageAttachment],
+    });
+    expect(Array.isArray(imageOnly.prompt)).toBe(true);
+    expect(extractPromptSummary(imageOnly.prompt).userText).toBe("");
+    expect(renderProviderPromptText(imageOnly.prompt)).toContain("<paseo-view-errors>");
+
+    // 4. Plain string prompt injects hidden block so display text stays clean.
+    await service.scanAssistantMessages("agent-mm", [brokenReply("3")]);
+    const plainText = await attachInteractiveCardValidationFeedback({
+      service,
+      agentId: "agent-mm",
+      prompt: "方案 A",
+      attachments: [],
+    });
+    expect(Array.isArray(plainText.prompt)).toBe(true);
+    expect(extractPromptSummary(plainText.prompt).userText).toBe("方案 A");
+    expect(renderProviderPromptText(plainText.prompt)).toContain("<paseo-view-errors>");
+    expect(renderProviderPromptText(plainText.prompt)).toContain("方案 A");
 
     service.dispose();
   });

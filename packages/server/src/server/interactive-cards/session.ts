@@ -1,5 +1,11 @@
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
-import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  SessionInboundMessage,
+  SessionOutboundMessage,
+} from "@getpaseo/protocol/messages";
+import type { AgentPromptContentBlock, AgentPromptInput } from "../agent/agent-sdk-types.js";
+import { extractPromptSummary } from "../agent/prompt-before-hook.js";
 import type { CardRequestContext, InteractiveCardsService } from "./service.js";
 
 export type InteractiveCardsSessionRequest = Extract<
@@ -11,6 +17,47 @@ export type InteractiveCardsSessionRequest = Extract<
       | "agent.cards.submit.request";
   }
 >;
+
+/**
+ * Attaches pending inline `paseo-view` validation errors to a foreground user prompt (both plain
+ * text and multimodal content-block arrays) as a hidden `text/plain` block so providers see the
+ * exact error immediately while the human timeline stays clean. Skips slash commands.
+ */
+export async function attachInteractiveCardValidationFeedback(input: {
+  service: InteractiveCardsService | null | undefined;
+  agentId: string;
+  prompt: AgentPromptInput;
+  attachments: readonly AgentAttachment[];
+}): Promise<{
+  prompt: AgentPromptInput;
+  attachments: AgentAttachment[];
+}> {
+  const { service, agentId, prompt, attachments } = input;
+  if (!service) {
+    return { prompt, attachments: [...attachments] };
+  }
+  const { userText } = extractPromptSummary(prompt);
+  if (userText.trimStart().startsWith("/")) {
+    return { prompt, attachments: [...attachments] };
+  }
+  const feedback = await service.consumePendingValidationFeedback(agentId);
+  if (!feedback) {
+    return { prompt, attachments: [...attachments] };
+  }
+  const feedbackBlock: AgentAttachment = {
+    type: "text",
+    mimeType: "text/plain",
+    text: feedback,
+  };
+  const nextPrompt: AgentPromptContentBlock[] =
+    typeof prompt === "string"
+      ? [feedbackBlock, ...(prompt.length > 0 ? [{ type: "text" as const, text: prompt }] : [])]
+      : [feedbackBlock, ...prompt];
+  return {
+    prompt: nextPrompt,
+    attachments: [feedbackBlock, ...attachments],
+  };
+}
 
 export async function handleInteractiveCardsSessionMessage(
   service: InteractiveCardsService | null | undefined,

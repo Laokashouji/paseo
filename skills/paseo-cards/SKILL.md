@@ -51,6 +51,8 @@ Supported item `type`s: `stat_grid`, `metric`, `chart`, `table`, `progress`, `ch
 
 Supported `field` `kind`s: `choice`, `multichoice`, `toggle`, `text`, `multiline`, `number`, `date`, `time`, `datetime`.
 
+Form control keys: `field` requires `name`, `label`, and `kind` (use `name`, not `id`, and reference the same `name` in `action.requireFields`); `segmented` requires `name` and `options`.
+
 Supported `action` `kind`s: `reply` (`{ kind: "reply", id, reply, submit?: true, requireFields?: [...], confirm?: "..." }`), `push_page` (`{ kind: "push_page", id, page }`), `pop_page` (`{ kind: "pop_page", id }`), `open` (`{ kind: "open", id, url }`).
 
 ```paseo-view
@@ -74,6 +76,29 @@ Supported `action` `kind`s: `reply` (`{ kind: "reply", id, reply, submit?: true,
           "type": "diff",
           "title": "Current changes",
           "source": { "kind": "git_diff" }
+        },
+        {
+          "type": "field",
+          "name": "rollout_mode",
+          "label": "Release target",
+          "kind": "choice",
+          "value": "canary",
+          "options": [
+            { "value": "canary", "label": "Canary first (Recommended)" },
+            { "value": "full", "label": "Full rollout" }
+          ]
+        },
+        {
+          "type": "button",
+          "label": "Proceed",
+          "variant": "primary",
+          "action": {
+            "kind": "reply",
+            "id": "confirm_rollout",
+            "reply": "Proceed with the selected rollout target",
+            "submit": true,
+            "requireFields": ["rollout_mode"]
+          }
         }
       ]
     }
