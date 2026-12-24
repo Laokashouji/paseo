@@ -1195,6 +1195,129 @@ interface TaskDetailProps {
   onAdvanceInCurrent?: (task: HubTaskItem) => void;
 }
 
+function TaskTitleSection({
+  title,
+  editing,
+  draft,
+  muted,
+  themed,
+  onChangeDraft,
+  onSave,
+  onCancel,
+  onStartEdit,
+}: {
+  title: string;
+  editing: boolean;
+  draft: string;
+  muted: string;
+  themed: DetailThemed;
+  onChangeDraft: (text: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  onStartEdit: () => void;
+}): ReactElement {
+  if (editing) {
+    return (
+      <View style={styles.colGap8}>
+        <TextInput
+          value={draft}
+          onChangeText={onChangeDraft}
+          onSubmitEditing={onSave}
+          autoFocus
+          style={themed.styles.titleInput}
+        />
+        <View style={styles.rowGap6}>
+          <Pressable accessibilityRole="button" onPress={onSave} style={themed.styles.miniPrimary}>
+            <Text style={themed.styles.miniBtnTextOnAccent}>保存</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={onCancel} style={themed.styles.miniBtn}>
+            <Text style={themed.styles.miniBtnTextMuted}>取消</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.titleRow}>
+      <Text style={themed.styles.titleText}>{title}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="编辑标题"
+        onPress={onStartEdit}
+        style={styles.iconBtn}
+      >
+        <Icon name="Pencil" size={14} color={muted} />
+      </Pressable>
+    </View>
+  );
+}
+
+function TaskSubtasksSection({
+  subtasks,
+  theme,
+  themed,
+  onAddSubtask,
+  onSelectTask,
+}: {
+  subtasks: readonly HubTaskItem[];
+  theme: PluginTheme;
+  themed: DetailThemed;
+  onAddSubtask: () => void;
+  onSelectTask: (taskId: string) => void;
+}): ReactElement {
+  return (
+    <View style={styles.section}>
+      <View style={styles.sectionHeader}>
+        <Text style={themed.styles.sectionLabel}>
+          子任务 {subtasks.length > 0 ? `(${subtasks.length})` : ""}
+        </Text>
+        <Pressable accessibilityRole="button" onPress={onAddSubtask}>
+          <Text style={themed.styles.linkText}>+ 添加子任务</Text>
+        </Pressable>
+      </View>
+      {subtasks.length > 0 ? (
+        <View style={themed.styles.listCard}>
+          {subtasks.map((sub, idx) => (
+            <SubtaskListItem
+              key={sub.id}
+              sub={sub}
+              first={idx === 0}
+              theme={theme}
+              themed={themed}
+              onSelectTask={onSelectTask}
+            />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function resolveForkSourceAgentId(
+  isPersonalTodo: boolean,
+  ownerAgentId: string | null,
+  currentAgentId: string | null | undefined,
+): string | null {
+  if (isPersonalTodo) return null;
+  return ownerAgentId ?? currentAgentId ?? null;
+}
+
+function buildTransferCandidates(
+  isPersonalTodo: boolean,
+  activeAgents: readonly LinkedAgentInfo[],
+  ownerAgentId: string | null,
+  currentAgentId: string | null | undefined,
+): LinkedAgentInfo[] {
+  if (isPersonalTodo) return [];
+  const others = activeAgents.filter((a) => a.id !== ownerAgentId);
+  return [...others].sort((a, b) => {
+    if (a.id === currentAgentId) return -1;
+    if (b.id === currentAgentId) return 1;
+    if (a.isCoordinator !== b.isCoordinator) return a.isCoordinator ? -1 : 1;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}
+
 export function TaskDetailPane({
   task,
   snapshot,
@@ -1275,24 +1398,21 @@ export function TaskDetailPane({
     () => snapshot.workspaces.some((ws) => ws.readiness !== "non_git"),
     [snapshot.workspaces],
   );
+  const isPersonalTodo = snapshot.mode === "todo";
   const sortedUpdates = useMemo(() => task.updates.toReversed(), [task.updates]);
   const ownerAgentId = task.agent?.id ?? null;
-  const forkSourceAgentId = ownerAgentId ?? currentAgentId;
+  const forkSourceAgentId = resolveForkSourceAgentId(isPersonalTodo, ownerAgentId, currentAgentId);
   const canAdvanceInCurrent = Boolean(
     (task.status === "todo" || task.status === "watching") &&
     onAdvanceInCurrent &&
     currentAgentId &&
     (!ownerAgentId || ownerAgentId === currentAgentId),
   );
-  const transferCandidates = useMemo(() => {
-    const others = snapshot.activeAgents.filter((a) => a.id !== ownerAgentId);
-    return [...others].sort((a, b) => {
-      if (a.id === currentAgentId) return -1;
-      if (b.id === currentAgentId) return 1;
-      if (a.isCoordinator !== b.isCoordinator) return a.isCoordinator ? -1 : 1;
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
-  }, [currentAgentId, ownerAgentId, snapshot.activeAgents]);
+  const transferCandidates = useMemo(
+    () =>
+      buildTransferCandidates(isPersonalTodo, snapshot.activeAgents, ownerAgentId, currentAgentId),
+    [currentAgentId, isPersonalTodo, ownerAgentId, snapshot.activeAgents],
+  );
 
   const runMutation = useCallback(
     async (fn: () => Promise<HubSnapshot>, successMsg?: string) => {
@@ -1605,45 +1725,17 @@ export function TaskDetailPane({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {editingTitle ? (
-          <View style={styles.colGap8}>
-            <TextInput
-              value={titleDraft}
-              onChangeText={setTitleDraft}
-              onSubmitEditing={handleSaveTitle}
-              autoFocus
-              style={themed.styles.titleInput}
-            />
-            <View style={styles.rowGap6}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={handleSaveTitle}
-                style={themed.styles.miniPrimary}
-              >
-                <Text style={themed.styles.miniBtnTextOnAccent}>保存</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={handleCancelEditTitle}
-                style={themed.styles.miniBtn}
-              >
-                <Text style={themed.styles.miniBtnTextMuted}>取消</Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : (
-          <View style={styles.titleRow}>
-            <Text style={themed.styles.titleText}>{task.title}</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="编辑标题"
-              onPress={handleStartEditTitle}
-              style={styles.iconBtn}
-            >
-              <Icon name="Pencil" size={14} color={muted} />
-            </Pressable>
-          </View>
-        )}
+        <TaskTitleSection
+          title={task.title}
+          editing={editingTitle}
+          draft={titleDraft}
+          muted={muted}
+          themed={themed}
+          onChangeDraft={setTitleDraft}
+          onSave={handleSaveTitle}
+          onCancel={handleCancelEditTitle}
+          onStartEdit={handleStartEditTitle}
+        />
 
         <TaskDispatchSection
           task={task}
@@ -1694,55 +1786,42 @@ export function TaskDetailPane({
           onSaveBlockerNote={handleSaveBlockerNote}
         />
 
-        <BranchSection
-          task={task}
-          linkedWorkspace={linkedWorkspace}
-          integrationBranch={snapshot.integrationBranch}
-          busy={busy}
-          theme={theme}
-          themed={themed}
-          onCommit={handleCommit}
-          onIntegrate={handleIntegrate}
-        />
-
-        {!task.parentTaskId ? (
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={themed.styles.sectionLabel}>
-                子任务 {subtasks.length > 0 ? `(${subtasks.length})` : ""}
-              </Text>
-              <Pressable accessibilityRole="button" onPress={handleAddSubtask}>
-                <Text style={themed.styles.linkText}>+ 添加子任务</Text>
-              </Pressable>
-            </View>
-            {subtasks.length > 0 ? (
-              <View style={themed.styles.listCard}>
-                {subtasks.map((sub, idx) => (
-                  <SubtaskListItem
-                    key={sub.id}
-                    sub={sub}
-                    first={idx === 0}
-                    theme={theme}
-                    themed={themed}
-                    onSelectTask={onSelectTask}
-                  />
-                ))}
-              </View>
-            ) : null}
-          </View>
+        {!isPersonalTodo ? (
+          <BranchSection
+            task={task}
+            linkedWorkspace={linkedWorkspace}
+            integrationBranch={snapshot.integrationBranch}
+            busy={busy}
+            theme={theme}
+            themed={themed}
+            onCommit={handleCommit}
+            onIntegrate={handleIntegrate}
+          />
         ) : null}
 
-        <TaskOwnerSection
-          task={task}
-          isGitRepo={isGitRepo}
-          busy={busy}
-          theme={theme}
-          themed={themed}
-          onOpenAgent={onOpenAgent}
-          onUnassign={handleUnassignAgent}
-          onSpawnLocal={handleSpawnLocal}
-          onSpawnWorktree={handleSpawnWorktree}
-        />
+        {!task.parentTaskId ? (
+          <TaskSubtasksSection
+            subtasks={subtasks}
+            theme={theme}
+            themed={themed}
+            onAddSubtask={handleAddSubtask}
+            onSelectTask={onSelectTask}
+          />
+        ) : null}
+
+        {!isPersonalTodo ? (
+          <TaskOwnerSection
+            task={task}
+            isGitRepo={isGitRepo}
+            busy={busy}
+            theme={theme}
+            themed={themed}
+            onOpenAgent={onOpenAgent}
+            onUnassign={handleUnassignAgent}
+            onSpawnLocal={handleSpawnLocal}
+            onSpawnWorktree={handleSpawnWorktree}
+          />
+        ) : null}
 
         <TaskDescriptionSection
           description={task.description}

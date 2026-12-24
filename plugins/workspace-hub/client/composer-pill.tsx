@@ -17,6 +17,7 @@ import {
   joinHubRpc,
   leaveHubRpc,
   openOrCreateCoordinatorRpc,
+  setHubEnabledRpc,
   updateTaskRpc,
 } from "../shared/rpc.js";
 import {
@@ -47,6 +48,7 @@ type FilterTab = TaskStatus;
 type PopoverRoute =
   | { kind: "list" }
   | { kind: "switcher" }
+  | { kind: "upgrade_hub" }
   | { kind: "detail"; taskId: string }
   | { kind: "settings" }
   | { kind: "create_subtask"; parentTaskId: string };
@@ -914,6 +916,347 @@ function InlineHubSwitcherView({
   );
 }
 
+function InlineUpgradeToHubView({
+  snapshot,
+  workspaceId,
+  agentId,
+  theme,
+  themed,
+  onBack,
+  onUpgraded,
+}: {
+  snapshot: HubSnapshot;
+  workspaceId: string;
+  agentId: string;
+  theme: PluginTheme;
+  themed: PopoverThemed;
+  onBack: () => void;
+  onUpgraded: () => void;
+}): ReactElement {
+  const toast = useToast();
+  const setHubEnabled = useRpc(setHubEnabledRpc);
+  const createHub = useRpc(createHubRpc);
+  const joinHub = useRpc(joinHubRpc);
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const hasWorkspaceHub = snapshot.availableHubs.some((h) => h.homeWorkspaceId === workspaceId);
+
+  const handleUpgradeNew = useCallback(() => {
+    if (busy) return;
+    const run = async () => {
+      setBusy(true);
+      try {
+        const trimmed = title.trim();
+        const next = hasWorkspaceHub
+          ? await createHub({
+              title: trimmed || "多对话工作项",
+              homeWorkspaceId: workspaceId,
+              initialAgentId: agentId,
+            })
+          : await setHubEnabled({
+              workspaceId,
+              enabled: true,
+              ...(trimmed ? { title: trimmed } : {}),
+              initialAgentId: agentId,
+            });
+        publishHubSnapshot(next, { workspaceId, agentId, hubId: next.hubId || undefined });
+        toast.show(`已升级为工作项「${next.title}」`, { variant: "success" });
+        onUpgraded();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+    void run();
+  }, [
+    agentId,
+    busy,
+    createHub,
+    hasWorkspaceHub,
+    onUpgraded,
+    setHubEnabled,
+    title,
+    toast,
+    workspaceId,
+  ]);
+
+  const handleJoin = useCallback(
+    (hub: HubListItem) => {
+      if (busy) return;
+      const run = async () => {
+        setBusy(true);
+        try {
+          const next = await joinHub({ hubId: hub.hubId, agentId, workspaceId });
+          publishHubSnapshot(next, { workspaceId, agentId, hubId: hub.hubId });
+          toast.show(`已加入工作项「${hub.title}」`, { variant: "success" });
+          onUpgraded();
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(false);
+        }
+      };
+      void run();
+    },
+    [agentId, busy, joinHub, onUpgraded, toast, workspaceId],
+  );
+
+  return (
+    <View style={themed.popoverBox}>
+      <SubPageHeader title="升级为多对话协同" theme={theme} themed={themed} onBack={onBack} />
+      <Text style={themed.overviewText}>
+        开启后支持主对话拆派、跨区拉入对话、共享约束与工作项概览；当前对话已有待办会自动带入。
+      </Text>
+
+      <View style={styles.quickAddRow}>
+        <TextInput
+          value={title}
+          onChangeText={setTitle}
+          onSubmitEditing={handleUpgradeNew}
+          placeholder={
+            hasWorkspaceHub ? "输入新工作项名称…" : "工作项名称（可选，留空沿用工作区名）"
+          }
+          placeholderTextColor={theme.colors.foregroundMuted}
+          style={themed.inlineInput}
+        />
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={handleUpgradeNew}
+          style={busy ? themed.primaryMiniBtnDisabled : themed.primaryMiniBtn}
+        >
+          <Text style={themed.primaryMiniBtnText}>{busy ? "开启中…" : "开启"}</Text>
+        </Pressable>
+      </View>
+
+      {snapshot.availableHubs.length > 0 ? (
+        <>
+          <Text style={themed.fieldLabel}>或加入已有工作项</Text>
+          <ScrollView
+            style={styles.switcherList}
+            contentContainerStyle={styles.switcherListContent}
+          >
+            {snapshot.availableHubs.map((hub) => (
+              <SwitcherHubRow
+                key={hub.hubId}
+                item={hub}
+                active={false}
+                busy={busy}
+                theme={theme}
+                themed={themed}
+                onSelect={handleJoin}
+              />
+            ))}
+          </ScrollView>
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+function PopoverListHeader({
+  snapshot,
+  isTodoMode,
+  theme,
+  themed,
+  onOpenSwitcher,
+  onOpenExplorer,
+  onOpenSettings,
+}: {
+  snapshot: HubSnapshot;
+  isTodoMode: boolean;
+  theme: PluginTheme;
+  themed: PopoverThemed;
+  onOpenSwitcher: () => void;
+  onOpenExplorer: () => void;
+  onOpenSettings: () => void;
+}): ReactElement {
+  const todoSubtitle =
+    snapshot.tasks.length > 0 && snapshot.summary.compactLabel !== "已开启"
+      ? snapshot.summary.compactLabel
+      : "暂无待办";
+
+  return (
+    <View style={themed.header}>
+      {isTodoMode ? (
+        <View style={styles.titlePickerCol}>
+          <Text numberOfLines={1} style={themed.title}>
+            当前对话待办
+          </Text>
+          <Text numberOfLines={1} style={themed.mutedText}>
+            {todoSubtitle}
+          </Text>
+        </View>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="切换工作项"
+          onPress={onOpenSwitcher}
+          style={styles.titlePickerCol}
+        >
+          <View style={styles.titlePickerRow}>
+            <Text numberOfLines={1} style={themed.title}>
+              {snapshot.title}
+            </Text>
+            <Icon name="ChevronDown" size={13} color={theme.colors.foregroundMuted} />
+          </View>
+          <Text numberOfLines={1} style={themed.mutedText}>
+            {snapshot.summary.compactLabel || "暂无任务"}
+          </Text>
+        </Pressable>
+      )}
+      <View style={styles.headerActions}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="打开右侧任务栏"
+          onPress={onOpenExplorer}
+          hitSlop={4}
+          style={themed.headerIconBtn}
+        >
+          <Icon name="PanelRight" size={14} color={theme.colors.foregroundMuted} />
+        </Pressable>
+        {!isTodoMode ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="工作项配置"
+            onPress={onOpenSettings}
+            hitSlop={4}
+            style={themed.headerIconBtn}
+          >
+            <Icon name="Settings" size={14} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function PopoverListFooter({
+  snapshot,
+  isTodoMode,
+  isCoordinator,
+  addingTodo,
+  busy,
+  theme,
+  themed,
+  onToggleAddTodo,
+  onOpenUpgradeHub,
+  onOpenCoordinator,
+}: {
+  snapshot: HubSnapshot;
+  isTodoMode: boolean;
+  isCoordinator: boolean;
+  addingTodo: boolean;
+  busy: boolean;
+  theme: PluginTheme;
+  themed: PopoverThemed;
+  onToggleAddTodo: () => void;
+  onOpenUpgradeHub: () => void;
+  onOpenCoordinator: () => void;
+}): ReactElement {
+  let addBtnLabel = isTodoMode ? "新建待办" : "新建任务";
+  if (addingTodo) addBtnLabel = "收起输入";
+
+  let rightSlot: ReactElement | null = null;
+  if (isTodoMode) {
+    rightSlot = (
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={onOpenUpgradeHub}
+        style={themed.footerGhost}
+      >
+        <Text style={themed.footerGhostText}>多对话协同…</Text>
+      </Pressable>
+    );
+  } else if (!isCoordinator) {
+    rightSlot = (
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={onOpenCoordinator}
+        style={themed.coordBtn}
+      >
+        <Text style={themed.coordBtnText}>
+          {snapshot.coordinatorAgentId ? "主对话 →" : "开启主对话 →"}
+        </Text>
+      </Pressable>
+    );
+  }
+
+  return (
+    <View style={themed.footer}>
+      {isTodoMode && snapshot.tasks.length === 0 ? (
+        <Text style={themed.mutedText}>仅记录在当前对话，不开启多对话协同</Text>
+      ) : (
+        <Pressable accessibilityRole="button" onPress={onToggleAddTodo} style={themed.footerGhost}>
+          <Icon name="Plus" size={13} color={theme.colors.foregroundMuted} />
+          <Text style={themed.footerGhostText}>{addBtnLabel}</Text>
+        </Pressable>
+      )}
+      {rightSlot}
+    </View>
+  );
+}
+
+function PopoverFilterTabs({
+  summary,
+  filterTab,
+  themed,
+  onSelectFilter,
+}: {
+  summary: HubSummaryBadge;
+  filterTab: FilterTab;
+  themed: PopoverThemed;
+  onSelectFilter: (tab: FilterTab) => void;
+}): ReactElement {
+  const { inProgressCount, todoCount, blockedCount, watchingCount, doneCount } = summary;
+  const showWatchingTab = watchingCount > 0 || filterTab === "watching";
+  return (
+    <View style={styles.filterRow}>
+      <FilterChip
+        value="in_progress"
+        label={inProgressCount > 0 ? `进行中 ${inProgressCount}` : "进行中"}
+        active={filterTab === "in_progress"}
+        themed={themed}
+        onSelect={onSelectFilter}
+      />
+      <FilterChip
+        value="todo"
+        label={todoCount > 0 ? `待推进 ${todoCount}` : "待推进"}
+        active={filterTab === "todo"}
+        themed={themed}
+        onSelect={onSelectFilter}
+      />
+      <FilterChip
+        value="blocked"
+        label={blockedCount > 0 ? `阻塞中 ${blockedCount}` : "阻塞中"}
+        active={filterTab === "blocked"}
+        themed={themed}
+        onSelect={onSelectFilter}
+      />
+      {showWatchingTab ? (
+        <FilterChip
+          value="watching"
+          label={watchingCount > 0 ? `观察中 ${watchingCount}` : "观察中"}
+          active={filterTab === "watching"}
+          themed={themed}
+          onSelect={onSelectFilter}
+        />
+      ) : null}
+      <FilterChip
+        value="done"
+        label={doneCount > 0 ? `已完成 ${doneCount}` : "已完成"}
+        active={filterTab === "done"}
+        themed={themed}
+        onSelect={onSelectFilter}
+      />
+    </View>
+  );
+}
+
 function PopoverListView({
   snapshot,
   agentId,
@@ -928,6 +1271,7 @@ function PopoverListView({
   themed,
   onSelectFilter,
   onOpenSwitcher,
+  onOpenUpgradeHub,
   onOpenExplorer,
   onOpenSettings,
   onOpenCurrentDetail,
@@ -953,6 +1297,7 @@ function PopoverListView({
   themed: PopoverThemed;
   onSelectFilter: (tab: FilterTab) => void;
   onOpenSwitcher: () => void;
+  onOpenUpgradeHub: () => void;
   onOpenExplorer: () => void;
   onOpenSettings: () => void;
   onOpenCurrentDetail: () => void;
@@ -965,140 +1310,86 @@ function PopoverListView({
   onToggleAddTodo: () => void;
   onOpenCoordinator: () => void;
 }): ReactElement {
-  const { inProgressCount, todoCount, blockedCount, watchingCount, doneCount } = snapshot.summary;
-  const showWatchingTab = watchingCount > 0 || filterTab === "watching";
+  const isTodoMode = snapshot.mode === "todo";
+  const showQuickAddInput = addingTodo || (isTodoMode && snapshot.tasks.length === 0);
   const quickAddDisabled = busy || !todoDraft.trim();
 
   return (
     <View style={themed.popoverBox}>
-      <View style={themed.header}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="切换工作项"
-          onPress={onOpenSwitcher}
-          style={styles.titlePickerCol}
-        >
-          <View style={styles.titlePickerRow}>
-            <Text numberOfLines={1} style={themed.title}>
-              {snapshot.title}
-            </Text>
-            <Icon name="ChevronDown" size={13} color={theme.colors.foregroundMuted} />
-          </View>
-          <Text numberOfLines={1} style={themed.mutedText}>
-            {snapshot.summary.compactLabel || "暂无任务"}
-          </Text>
-        </Pressable>
-        <View style={styles.headerActions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="打开右侧任务栏"
-            onPress={onOpenExplorer}
-            hitSlop={4}
-            style={themed.headerIconBtn}
-          >
-            <Icon name="PanelRight" size={14} color={theme.colors.foregroundMuted} />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="工作项配置"
-            onPress={onOpenSettings}
-            hitSlop={4}
-            style={themed.headerIconBtn}
-          >
-            <Icon name="Settings" size={14} color={theme.colors.foregroundMuted} />
-          </Pressable>
-        </View>
-      </View>
+      <PopoverListHeader
+        snapshot={snapshot}
+        isTodoMode={isTodoMode}
+        theme={theme}
+        themed={themed}
+        onOpenSwitcher={onOpenSwitcher}
+        onOpenExplorer={onOpenExplorer}
+        onOpenSettings={onOpenSettings}
+      />
 
-      {snapshot.goal ? (
+      {!isTodoMode && snapshot.goal ? (
         <Pressable accessibilityRole="button" onPress={onOpenSettings}>
           <Text numberOfLines={4} style={themed.overviewText}>
             {snapshot.goal}
           </Text>
         </Pressable>
       ) : null}
-      {!snapshot.goal && snapshot.summaryGenerating ? (
+      {!isTodoMode && !snapshot.goal && snapshot.summaryGenerating ? (
         <Text style={themed.overviewText}>正在自动生成工作项概览…</Text>
       ) : null}
 
-      <CurrentAgentStrip
-        currentWorkingTask={currentWorkingTask}
-        isCoordinator={isCoordinator}
-        busy={busy}
-        theme={theme}
-        themed={themed}
-        onOpenCurrentDetail={onOpenCurrentDetail}
-        onCompleteCurrentTask={onCompleteCurrentTask}
-      />
+      {!isTodoMode ? (
+        <CurrentAgentStrip
+          currentWorkingTask={currentWorkingTask}
+          isCoordinator={isCoordinator}
+          busy={busy}
+          theme={theme}
+          themed={themed}
+          onOpenCurrentDetail={onOpenCurrentDetail}
+          onCompleteCurrentTask={onCompleteCurrentTask}
+        />
+      ) : null}
 
-      <View style={styles.filterRow}>
-        <FilterChip
-          value="in_progress"
-          label={inProgressCount > 0 ? `进行中 ${inProgressCount}` : "进行中"}
-          active={filterTab === "in_progress"}
-          themed={themed}
-          onSelect={onSelectFilter}
-        />
-        <FilterChip
-          value="todo"
-          label={todoCount > 0 ? `待推进 ${todoCount}` : "待推进"}
-          active={filterTab === "todo"}
-          themed={themed}
-          onSelect={onSelectFilter}
-        />
-        <FilterChip
-          value="blocked"
-          label={blockedCount > 0 ? `阻塞中 ${blockedCount}` : "阻塞中"}
-          active={filterTab === "blocked"}
-          themed={themed}
-          onSelect={onSelectFilter}
-        />
-        {showWatchingTab ? (
-          <FilterChip
-            value="watching"
-            label={watchingCount > 0 ? `观察中 ${watchingCount}` : "观察中"}
-            active={filterTab === "watching"}
+      {!isTodoMode || snapshot.tasks.length > 0 ? (
+        <>
+          <PopoverFilterTabs
+            summary={snapshot.summary}
+            filterTab={filterTab}
             themed={themed}
-            onSelect={onSelectFilter}
+            onSelectFilter={onSelectFilter}
           />
-        ) : null}
-        <FilterChip
-          value="done"
-          label={doneCount > 0 ? `已完成 ${doneCount}` : "已完成"}
-          active={filterTab === "done"}
-          themed={themed}
-          onSelect={onSelectFilter}
-        />
-      </View>
 
-      {filteredTasks.length === 0 ? (
-        <Text style={themed.emptyListText}>当前筛选下暂无任务</Text>
-      ) : (
-        <ScrollView style={styles.taskList} contentContainerStyle={styles.taskListContent}>
-          {filteredTasks.map((task) => (
-            <PopoverTaskRow
-              key={task.id}
-              task={task}
-              agentId={agentId}
-              isCurrentWorking={task.id === currentWorkingTask?.id}
-              busy={busy}
-              theme={theme}
-              themed={themed}
-              onSelectTask={onSelectTask}
-              onAdvanceTask={onAdvanceTask}
-              onOpenDetail={onOpenDetail}
-            />
-          ))}
-        </ScrollView>
-      )}
+          {filteredTasks.length === 0 ? (
+            <Text style={themed.emptyListText}>
+              {isTodoMode ? "当前筛选下暂无待办" : "当前筛选下暂无任务"}
+            </Text>
+          ) : (
+            <ScrollView style={styles.taskList} contentContainerStyle={styles.taskListContent}>
+              {filteredTasks.map((task) => (
+                <PopoverTaskRow
+                  key={task.id}
+                  task={task}
+                  agentId={agentId}
+                  isCurrentWorking={!isTodoMode && task.id === currentWorkingTask?.id}
+                  busy={busy}
+                  theme={theme}
+                  themed={themed}
+                  onSelectTask={onSelectTask}
+                  onAdvanceTask={onAdvanceTask}
+                  onOpenDetail={onOpenDetail}
+                />
+              ))}
+            </ScrollView>
+          )}
+        </>
+      ) : null}
 
-      {addingTodo ? (
+      {showQuickAddInput ? (
         <View style={styles.quickAddRow}>
           <TextInput
             value={todoDraft}
             onChangeText={onChangeTodoDraft}
             onSubmitEditing={onSubmitQuickTodo}
-            placeholder="输入任务标题，回车添加…"
+            placeholder={isTodoMode ? "记一条待办，回车添加…" : "输入任务标题，回车添加…"}
             placeholderTextColor={theme.colors.foregroundMuted}
             autoFocus
             style={themed.inlineInput}
@@ -1114,24 +1405,18 @@ function PopoverListView({
         </View>
       ) : null}
 
-      <View style={themed.footer}>
-        <Pressable accessibilityRole="button" onPress={onToggleAddTodo} style={themed.footerGhost}>
-          <Icon name="Plus" size={13} color={theme.colors.foregroundMuted} />
-          <Text style={themed.footerGhostText}>{addingTodo ? "收起输入" : "新建任务"}</Text>
-        </Pressable>
-        {!isCoordinator ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={busy}
-            onPress={onOpenCoordinator}
-            style={themed.coordBtn}
-          >
-            <Text style={themed.coordBtnText}>
-              {snapshot.coordinatorAgentId ? "主对话 →" : "开启主对话 →"}
-            </Text>
-          </Pressable>
-        ) : null}
-      </View>
+      <PopoverListFooter
+        snapshot={snapshot}
+        isTodoMode={isTodoMode}
+        isCoordinator={isCoordinator}
+        addingTodo={addingTodo}
+        busy={busy}
+        theme={theme}
+        themed={themed}
+        onToggleAddTodo={onToggleAddTodo}
+        onOpenUpgradeHub={onOpenUpgradeHub}
+        onOpenCoordinator={onOpenCoordinator}
+      />
     </View>
   );
 }
@@ -1181,6 +1466,7 @@ function HubComposerPopover({
 
   const handleBackToList = useCallback(() => setRoute({ kind: "list" }), []);
   const handleOpenSwitcher = useCallback(() => setRoute({ kind: "switcher" }), []);
+  const handleOpenUpgradeHub = useCallback(() => setRoute({ kind: "upgrade_hub" }), []);
   const handleOpenSettings = useCallback(() => setRoute({ kind: "settings" }), []);
   const handleOpenDetail = useCallback((taskId: string) => {
     setRoute({ kind: "detail", taskId });
@@ -1226,11 +1512,11 @@ function HubComposerPopover({
       setBusy(true);
       try {
         const next = await updateTask({
-          workspaceId: snapshot.rootWorkspaceId,
+          workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
           taskId: currentWorkingTask.id,
           status: "done",
         });
-        publishHubSnapshot(next);
+        publishHubSnapshot(next, { workspaceId, agentId });
         toast.show(`${currentWorkingTask.code} 已标记完成`, { variant: "success" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -1239,7 +1525,7 @@ function HubComposerPopover({
       }
     };
     void run();
-  }, [busy, currentWorkingTask, snapshot, toast, updateTask]);
+  }, [agentId, busy, currentWorkingTask, snapshot, toast, updateTask, workspaceId]);
 
   const handleAdvanceTask = useCallback(
     (task: HubTaskItem) => {
@@ -1248,11 +1534,11 @@ function HubComposerPopover({
         setBusy(true);
         try {
           const res = await advanceTask({
-            workspaceId: snapshot.rootWorkspaceId,
+            workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
             taskId: task.id,
             agentId,
           });
-          publishHubSnapshot(res.snapshot);
+          publishHubSnapshot(res.snapshot, { workspaceId, agentId });
           close();
           const targetComposer = composers[0];
           if (targetComposer) {
@@ -1268,7 +1554,7 @@ function HubComposerPopover({
       };
       void run();
     },
-    [advanceTask, agentId, busy, close, composers, snapshot, toast],
+    [advanceTask, agentId, busy, close, composers, snapshot, toast, workspaceId],
   );
 
   const handleSubmitQuickTodo = useCallback(() => {
@@ -1282,16 +1568,18 @@ function HubComposerPopover({
       setBusy(true);
       try {
         const res = await createTask({
-          workspaceId: snapshot.rootWorkspaceId,
+          workspaceId: snapshot.hubId || workspaceId,
           title: trimmed,
           status: "todo",
           agentId,
         });
-        publishHubSnapshot(res.snapshot);
+        publishHubSnapshot(res.snapshot, { workspaceId, agentId });
         setTodoDraft("");
         setAddingTodo(false);
         setSelectedFilterTab("todo");
-        toast.show(`已添加任务 ${res.code}`, { variant: "success" });
+        toast.show(snapshot.mode === "todo" ? `已添加待办 ${res.code}` : `已添加任务 ${res.code}`, {
+          variant: "success",
+        });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -1299,7 +1587,7 @@ function HubComposerPopover({
       }
     };
     void run();
-  }, [agentId, busy, createTask, snapshot, toast, todoDraft]);
+  }, [agentId, busy, createTask, snapshot, toast, todoDraft, workspaceId]);
 
   const handleOpenCoordinator = useCallback(() => {
     if (!snapshot || busy) return;
@@ -1411,6 +1699,20 @@ function HubComposerPopover({
     );
   }
 
+  if (route.kind === "upgrade_hub") {
+    return (
+      <InlineUpgradeToHubView
+        snapshot={snapshot}
+        workspaceId={workspaceId}
+        agentId={agentId}
+        theme={theme}
+        themed={themed}
+        onBack={handleBackToList}
+        onUpgraded={handleBackToList}
+      />
+    );
+  }
+
   if (route.kind === "switcher") {
     return (
       <InlineHubSwitcherView
@@ -1477,6 +1779,7 @@ function HubComposerPopover({
       themed={themed}
       onSelectFilter={setSelectedFilterTab}
       onOpenSwitcher={handleOpenSwitcher}
+      onOpenUpgradeHub={handleOpenUpgradeHub}
       onOpenExplorer={handleOpenExplorer}
       onOpenSettings={handleOpenSettings}
       onOpenCurrentDetail={handleOpenCurrentDetail}
@@ -1492,14 +1795,80 @@ function HubComposerPopover({
   );
 }
 
+function resolveTodoPillPresentation(
+  summary: HubSummaryBadge | null,
+  enabled: boolean,
+): { icon: string; label: string } {
+  if (!summary || !enabled) {
+    return { icon: "ListTodo", label: "待办" };
+  }
+  if (summary.blockedCount > 0) {
+    return { icon: "Ban", label: `待办 · ${summary.blockedCount} 阻塞中` };
+  }
+  if (summary.inProgressCount > 0) {
+    return { icon: "ListTodo", label: `待办 · ${summary.inProgressCount} 进行中` };
+  }
+  if (summary.todoCount > 0) {
+    return { icon: "ListTodo", label: `待办 · ${summary.todoCount} 待推进` };
+  }
+  if (summary.watchingCount > 0) {
+    return { icon: "Eye", label: `待办 · ${summary.watchingCount} 观察中` };
+  }
+  return { icon: "ListTodo", label: "待办" };
+}
+
+function resolveCoordinatorPillPresentation(summary: HubSummaryBadge): {
+  icon: string;
+  label: string;
+} {
+  if (summary.blockedCount > 0) {
+    return { icon: "Ban", label: `主对话 · ${summary.blockedCount} 阻塞中` };
+  }
+  if (summary.inProgressCount > 0) {
+    return { icon: "Compass", label: `主对话 · ${summary.inProgressCount} 进行中` };
+  }
+  if (summary.todoCount > 0) {
+    return { icon: "Compass", label: `主对话 · ${summary.todoCount} 待推进` };
+  }
+  if (summary.watchingCount > 0) {
+    return { icon: "Compass", label: `主对话 · ${summary.watchingCount} 观察中` };
+  }
+  return { icon: "Compass", label: "主对话" };
+}
+
+function resolveHubSummaryPillPresentation(summary: HubSummaryBadge): {
+  icon: string;
+  label: string;
+} {
+  if (summary.blockedCount > 0) {
+    return { icon: "Ban", label: `任务 · ${summary.blockedCount} 阻塞中` };
+  }
+  if (summary.inProgressCount > 0) {
+    return { icon: "ListTodo", label: `任务 · ${summary.inProgressCount} 进行中` };
+  }
+  if (summary.todoCount > 0) {
+    return { icon: "ListTodo", label: `任务 · ${summary.todoCount} 待推进` };
+  }
+  if (summary.watchingCount > 0) {
+    return { icon: "Eye", label: `任务 · ${summary.watchingCount} 观察中` };
+  }
+  return { icon: "ListTodo", label: "任务协同" };
+}
+
 function resolvePillPresentation(
   snapshot: HubSnapshot | null,
-  badge: HubSummaryBadge,
+  badge: HubSummaryBadge | null,
   agentId: string,
 ): { icon: string; label: string } {
+  const effectiveEnabled = Boolean(badge?.enabled || snapshot?.enabled);
+  const mode = snapshot?.mode ?? badge?.mode ?? "todo";
+  if (!effectiveEnabled || mode === "todo") {
+    return resolveTodoPillPresentation(snapshot?.summary ?? badge, effectiveEnabled);
+  }
+
   const currentTask = findCurrentWorkingTask(snapshot, agentId);
   const isCoordinator = snapshot?.coordinatorAgentId === agentId;
-  const summary = snapshot?.summary ?? badge;
+  const summary = snapshot?.summary ?? badge!;
 
   if (currentTask) {
     if (currentTask.status === "blocked") {
@@ -1521,34 +1890,10 @@ function resolvePillPresentation(
   }
 
   if (isCoordinator) {
-    if (summary.blockedCount > 0) {
-      return { icon: "Ban", label: `主对话 · ${summary.blockedCount} 阻塞中` };
-    }
-    if (summary.inProgressCount > 0) {
-      return { icon: "Compass", label: `主对话 · ${summary.inProgressCount} 进行中` };
-    }
-    if (summary.todoCount > 0) {
-      return { icon: "Compass", label: `主对话 · ${summary.todoCount} 待推进` };
-    }
-    if (summary.watchingCount > 0) {
-      return { icon: "Compass", label: `主对话 · ${summary.watchingCount} 观察中` };
-    }
-    return { icon: "Compass", label: "主对话" };
+    return resolveCoordinatorPillPresentation(summary);
   }
 
-  if (summary.blockedCount > 0) {
-    return { icon: "Ban", label: `任务 · ${summary.blockedCount} 阻塞中` };
-  }
-  if (summary.inProgressCount > 0) {
-    return { icon: "ListTodo", label: `任务 · ${summary.inProgressCount} 进行中` };
-  }
-  if (summary.todoCount > 0) {
-    return { icon: "ListTodo", label: `任务 · ${summary.todoCount} 待推进` };
-  }
-  if (summary.watchingCount > 0) {
-    return { icon: "Eye", label: `任务 · ${summary.watchingCount} 观察中` };
-  }
-  return { icon: "ListTodo", label: "任务协同" };
+  return resolveHubSummaryPillPresentation(summary);
 }
 
 function BlockedPillIcon({ size, color }: PluginIconProps): ReactElement {
@@ -1567,19 +1912,13 @@ export function HubComposerPill({
     openPopover(HubComposerPopover);
   }, [openPopover]);
 
-  if (!badge || !badge.enabled) {
-    return null;
-  }
-  if (snapshot && !snapshot.enabled) {
-    return null;
-  }
-
   const { icon, label } = resolvePillPresentation(snapshot, badge, agentId);
+  const isTodoMode = !badge?.enabled || (snapshot?.mode ?? badge.mode) === "todo";
   return (
     <ComposerPill
       icon={icon === "Ban" ? BlockedPillIcon : icon}
       label={label}
-      title="查看、筛选与推进工作空间任务"
+      title={isTodoMode ? "查看、新建与推进当前对话待办" : "查看、筛选与推进工作空间任务"}
       onPress={handlePress}
     />
   );

@@ -477,6 +477,170 @@ function JoinableHubRow({
   );
 }
 
+function UpgradeToHubCard({
+  snapshot,
+  workspaceId,
+  focusedAgentId,
+  theme,
+  themed,
+  onSelectHub,
+}: {
+  snapshot: HubSnapshot;
+  workspaceId: string;
+  focusedAgentId: string | null;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onSelectHub: (hubId: string | null) => void;
+}): ReactElement {
+  const toast = useToast();
+  const setHubEnabled = useRpc(setHubEnabledRpc);
+  const createHub = useRpc(createHubRpc);
+  const joinHub = useRpc(joinHubRpc);
+  const [expanded, setExpanded] = useState(false);
+  const [hubTitle, setHubTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const hasWorkspaceHub = snapshot.availableHubs.some((h) => h.homeWorkspaceId === workspaceId);
+
+  const handleToggle = useCallback(() => setExpanded((v) => !v), []);
+
+  const handleUpgrade = useCallback(() => {
+    if (busy) return;
+    const run = async () => {
+      setBusy(true);
+      try {
+        const trimmed = hubTitle.trim();
+        const next = hasWorkspaceHub
+          ? await createHub({
+              title: trimmed || "多对话工作项",
+              homeWorkspaceId: workspaceId,
+              initialAgentId: focusedAgentId ?? undefined,
+            })
+          : await setHubEnabled({
+              workspaceId,
+              enabled: true,
+              ...(trimmed ? { title: trimmed } : {}),
+              initialAgentId: focusedAgentId ?? undefined,
+            });
+        publishHubSnapshot(next, {
+          workspaceId,
+          agentId: focusedAgentId ?? undefined,
+          hubId: next.hubId || undefined,
+        });
+        setHubTitle("");
+        setExpanded(false);
+        onSelectHub(next.hubId || null);
+        toast.show(`已升级为工作项「${next.title}」`, { variant: "success" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    };
+    void run();
+  }, [
+    busy,
+    createHub,
+    focusedAgentId,
+    hasWorkspaceHub,
+    hubTitle,
+    onSelectHub,
+    setHubEnabled,
+    toast,
+    workspaceId,
+  ]);
+
+  const handleJoin = useCallback(
+    (hub: HubListItem) => {
+      if (!focusedAgentId || busy) return;
+      const run = async () => {
+        setBusy(true);
+        try {
+          const next = await joinHub({
+            hubId: hub.hubId,
+            agentId: focusedAgentId,
+            workspaceId,
+          });
+          publishHubSnapshot(next, {
+            workspaceId,
+            agentId: focusedAgentId,
+            hubId: hub.hubId,
+          });
+          setExpanded(false);
+          onSelectHub(hub.hubId);
+          toast.show(`已加入工作项「${hub.title}」`, { variant: "success" });
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(false);
+        }
+      };
+      void run();
+    },
+    [busy, focusedAgentId, joinHub, onSelectHub, toast, workspaceId],
+  );
+
+  return (
+    <View style={themed.card}>
+      <Pressable accessibilityRole="button" onPress={handleToggle} style={themed.cardHeader}>
+        <View style={styles.cardHeaderLeft}>
+          <Icon name="Compass" size={14} color={theme.colors.foregroundMuted} />
+          <Text style={themed.cardHeaderTitleMuted}>多对话协同（可选）</Text>
+        </View>
+        <Icon
+          name={expanded ? "ChevronUp" : "ChevronDown"}
+          size={14}
+          color={theme.colors.foregroundMuted}
+        />
+      </Pressable>
+
+      {expanded ? (
+        <View style={styles.upgradeBody}>
+          <Text style={themed.disabledDesc}>
+            需要多对话拆派、主对话统筹或跨区共享约束时可升级为工作项，当前待办会自动带入。
+          </Text>
+          <View style={themed.switcherCreateRow}>
+            <TextInput
+              value={hubTitle}
+              onChangeText={setHubTitle}
+              onSubmitEditing={handleUpgrade}
+              placeholder={
+                hasWorkspaceHub ? "新工作项名称…" : "工作项名称（可选，留空沿用工作区名）"
+              }
+              placeholderTextColor={theme.colors.foregroundMuted}
+              style={themed.constraintInput}
+            />
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={handleUpgrade}
+              style={themed.miniPrimary}
+            >
+              <Text style={themed.miniPrimaryText}>{busy ? "开启中…" : "升级"}</Text>
+            </Pressable>
+          </View>
+          {snapshot.availableHubs.length > 0 ? (
+            <View style={styles.upgradeJoinList}>
+              <Text style={themed.fieldLabel}>或加入已有工作项</Text>
+              {snapshot.availableHubs.map((hub) => (
+                <JoinableHubRow
+                  key={hub.hubId}
+                  item={hub}
+                  canJoin={Boolean(focusedAgentId)}
+                  busy={busy}
+                  themed={themed}
+                  onJoin={handleJoin}
+                  onView={onSelectHub}
+                />
+              ))}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function DisabledHubView({
   snapshot,
   workspaceId,
@@ -1610,6 +1774,180 @@ function TasksListCard({
   );
 }
 
+function AgentTodoPanelView({
+  snapshot,
+  workspaceId,
+  focusedAgentId,
+  filterTab,
+  filteredTasks,
+  quickTodoDraft,
+  busyAction,
+  selectedTask,
+  detailModalIcon,
+  createModalOpen,
+  createParentId,
+  theme,
+  themed,
+  onChangeQuickTodoDraft,
+  onQuickAddTodo,
+  onSelectFilter,
+  onOpenNewTask,
+  onActivateTask,
+  onAdvanceTask,
+  onSelectTask,
+  onSelectHub,
+  onDetailModalOpenChange,
+  onDetailUpdated,
+  onCloseDetail,
+  onOpenAgentFromDetail,
+  onOpenCreateSubtask,
+  onAdvanceFromDetail,
+  onCreateModalOpenChange,
+  onTaskCreated,
+}: {
+  snapshot: HubSnapshot;
+  workspaceId: string;
+  focusedAgentId: string | null;
+  filterTab: PanelFilterTab;
+  filteredTasks: ReadonlyArray<{ task: HubTaskItem; isIndentedSubtask: boolean }>;
+  quickTodoDraft: string;
+  busyAction: boolean;
+  selectedTask: HubTaskItem | null;
+  detailModalIcon: ReactElement | null;
+  createModalOpen: boolean;
+  createParentId: string | null;
+  theme: PluginTheme;
+  themed: PanelThemed;
+  onChangeQuickTodoDraft: (text: string) => void;
+  onQuickAddTodo: () => void;
+  onSelectFilter: (tab: PanelFilterTab) => void;
+  onOpenNewTask: () => void;
+  onActivateTask: (task: HubTaskItem, isFocused: boolean) => void;
+  onAdvanceTask: (task: HubTaskItem) => void;
+  onSelectTask: (taskId: string | null) => void;
+  onSelectHub: (hubId: string | null) => void;
+  onDetailModalOpenChange: (open: boolean) => void;
+  onDetailUpdated: (next: HubSnapshot) => void;
+  onCloseDetail: () => void;
+  onOpenAgentFromDetail: (agentId: string, targetWorkspaceId: string) => void;
+  onOpenCreateSubtask: (parentTaskId: string) => void;
+  onAdvanceFromDetail: (task: HubTaskItem) => void;
+  onCreateModalOpenChange: (open: boolean) => void;
+  onTaskCreated: (result: {
+    snapshot: HubSnapshot;
+    taskId: string;
+    agentId: string | null;
+    workspaceId: string | null;
+  }) => void;
+}): ReactElement {
+  const summaryLabel =
+    snapshot.tasks.length > 0 && snapshot.summary.compactLabel !== "已开启"
+      ? snapshot.summary.compactLabel
+      : "暂无待办";
+
+  return (
+    <View style={themed.root}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        <View style={styles.columnWrap}>
+          <View style={styles.headerBlock}>
+            <View style={styles.headerTopRow}>
+              <Text numberOfLines={1} style={themed.headerTitle}>
+                当前对话待办
+              </Text>
+            </View>
+            <Text style={themed.summaryText}>{summaryLabel}</Text>
+          </View>
+
+          <View style={themed.card}>
+            <View style={styles.quickTodoBar}>
+              <TextInput
+                value={quickTodoDraft}
+                onChangeText={onChangeQuickTodoDraft}
+                onSubmitEditing={onQuickAddTodo}
+                placeholder="记一条待办，回车添加…"
+                placeholderTextColor={theme.colors.foregroundMuted}
+                style={themed.constraintInput}
+              />
+              <Pressable
+                accessibilityRole="button"
+                disabled={busyAction || !quickTodoDraft.trim()}
+                onPress={onQuickAddTodo}
+                style={
+                  busyAction || !quickTodoDraft.trim()
+                    ? themed.primaryBtnDisabled
+                    : themed.miniPrimary
+                }
+              >
+                <Text style={themed.miniPrimaryText}>添加</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {snapshot.tasks.length > 0 ? (
+            <TasksListCard
+              snapshot={snapshot}
+              filterTab={filterTab}
+              filteredTasks={filteredTasks}
+              focusedAgentId={focusedAgentId}
+              busyAction={busyAction}
+              theme={theme}
+              themed={themed}
+              onSelectFilter={onSelectFilter}
+              onOpenNewTask={onOpenNewTask}
+              onActivateTask={onActivateTask}
+              onAdvanceTask={onAdvanceTask}
+              onOpenDetail={onSelectTask}
+            />
+          ) : null}
+
+          <UpgradeToHubCard
+            snapshot={snapshot}
+            workspaceId={workspaceId}
+            focusedAgentId={focusedAgentId}
+            theme={theme}
+            themed={themed}
+            onSelectHub={onSelectHub}
+          />
+        </View>
+      </ScrollView>
+
+      <Modal
+        open={Boolean(selectedTask)}
+        onOpenChange={onDetailModalOpenChange}
+        title={selectedTask ? `${selectedTask.code} · ${selectedTask.title}` : "待办详情"}
+        icon={detailModalIcon}
+      >
+        <Modal.Content scrollable={false} style={styles.modalBody}>
+          {selectedTask ? (
+            <TaskDetailPane
+              snapshot={snapshot}
+              task={selectedTask}
+              theme={theme}
+              currentAgentId={focusedAgentId}
+              hideHeader
+              onUpdated={onDetailUpdated}
+              onSelectTask={onSelectTask}
+              onClose={onCloseDetail}
+              onOpenAgent={onOpenAgentFromDetail}
+              onCreateSubtask={onOpenCreateSubtask}
+              onAdvanceInCurrent={onAdvanceFromDetail}
+            />
+          ) : null}
+        </Modal.Content>
+      </Modal>
+
+      <CreateTaskModal
+        open={createModalOpen}
+        onOpenChange={onCreateModalOpenChange}
+        snapshot={snapshot}
+        defaultParentTaskId={createParentId}
+        theme={theme}
+        onCreated={onTaskCreated}
+      />
+    </View>
+  );
+}
+
 const FOCUSED_COMPOSER_SELECTOR = { focused: true } as const;
 
 export function TaskPanel({
@@ -1652,6 +1990,7 @@ export function TaskPanel({
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [addingConstraint, setAddingConstraint] = useState(false);
   const [constraintDraft, setConstraintDraft] = useState("");
+  const [quickTodoDraft, setQuickTodoDraft] = useState("");
   const [busyAction, setBusyAction] = useState(false);
   const [refreshingSummary, setRefreshingSummary] = useState(false);
 
@@ -1714,11 +2053,11 @@ export function TaskPanel({
         setBusyAction(true);
         try {
           const res = await advanceTask({
-            workspaceId: snapshot.rootWorkspaceId,
+            workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
             taskId: task.id,
             agentId: focusedAgentId,
           });
-          publishHubSnapshot(res.snapshot);
+          publishHubSnapshot(res.snapshot, { workspaceId, agentId: focusedAgentId });
           const composer = focusedComposers[0];
           if (composer) {
             composer.setPrompt(res.promptText);
@@ -1733,7 +2072,7 @@ export function TaskPanel({
       };
       void run();
     },
-    [advanceTask, busyAction, focusedAgentId, focusedComposers, snapshot, toast],
+    [advanceTask, busyAction, focusedAgentId, focusedComposers, snapshot, toast, workspaceId],
   );
 
   const handleOpenAgentFromDetail = useCallback(
@@ -1867,6 +2206,13 @@ export function TaskPanel({
     setCreateParentId(null);
     setCreateModalOpen(true);
   }, []);
+  const handleDetailUpdated = useCallback(
+    (next: HubSnapshot) => {
+      publishHubSnapshot(next, { workspaceId, agentId: focusedAgentId ?? undefined });
+    },
+    [focusedAgentId, workspaceId],
+  );
+
   const handleCloseDetail = useCallback(() => setSelectedTaskId(null), []);
   const handleDetailModalOpenChange = useCallback((open: boolean) => {
     if (!open) setSelectedTaskId(null);
@@ -1876,6 +2222,32 @@ export function TaskPanel({
     setCreateParentId(parentTaskId);
     setCreateModalOpen(true);
   }, []);
+  const handleQuickAddTodo = useCallback(() => {
+    if (!snapshot || !focusedAgentId || busyAction) return;
+    const trimmed = quickTodoDraft.trim();
+    if (!trimmed) return;
+    const run = async () => {
+      setBusyAction(true);
+      try {
+        const res = await createTask({
+          workspaceId: snapshot.hubId || workspaceId,
+          title: trimmed,
+          status: "todo",
+          agentId: focusedAgentId,
+        });
+        publishHubSnapshot(res.snapshot, { workspaceId, agentId: focusedAgentId });
+        setQuickTodoDraft("");
+        setSelectedFilterTab("todo");
+        toast.show(`已添加待办 ${res.code}`, { variant: "success" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyAction(false);
+      }
+    };
+    void run();
+  }, [busyAction, createTask, focusedAgentId, quickTodoDraft, snapshot, toast, workspaceId]);
+
   const handleTaskCreated = useCallback(
     (result: {
       snapshot: HubSnapshot;
@@ -1926,7 +2298,9 @@ export function TaskPanel({
     return <Loading />;
   }
 
-  if (!snapshot.enabled) {
+  const isPersonalTodo = snapshot.mode === "todo";
+
+  if (!snapshot.enabled && !isPersonalTodo) {
     return (
       <DisabledHubView
         snapshot={snapshot}
@@ -1935,6 +2309,42 @@ export function TaskPanel({
         theme={theme}
         themed={themed}
         onSelectHub={setSelectedHubId}
+      />
+    );
+  }
+
+  if (isPersonalTodo) {
+    return (
+      <AgentTodoPanelView
+        snapshot={snapshot}
+        workspaceId={workspaceId}
+        focusedAgentId={focusedAgentId}
+        filterTab={filterTab}
+        filteredTasks={filteredTasks}
+        quickTodoDraft={quickTodoDraft}
+        busyAction={busyAction}
+        selectedTask={selectedTask}
+        detailModalIcon={detailModalIcon}
+        createModalOpen={createModalOpen}
+        createParentId={createParentId}
+        theme={theme}
+        themed={themed}
+        onChangeQuickTodoDraft={setQuickTodoDraft}
+        onQuickAddTodo={handleQuickAddTodo}
+        onSelectFilter={setSelectedFilterTab}
+        onOpenNewTask={handleOpenNewTask}
+        onActivateTask={handleActivateTask}
+        onAdvanceTask={handleAdvanceTask}
+        onSelectTask={setSelectedTaskId}
+        onSelectHub={setSelectedHubId}
+        onDetailModalOpenChange={handleDetailModalOpenChange}
+        onDetailUpdated={handleDetailUpdated}
+        onCloseDetail={handleCloseDetail}
+        onOpenAgentFromDetail={handleOpenAgentFromDetail}
+        onOpenCreateSubtask={handleOpenCreateSubtask}
+        onAdvanceFromDetail={handleAdvanceFromDetail}
+        onCreateModalOpenChange={setCreateModalOpen}
+        onTaskCreated={handleTaskCreated}
       />
     );
   }
@@ -2124,6 +2534,20 @@ const styles = StyleSheet.create({
   flexCol2: {
     flex: 1,
     gap: 2,
+  },
+  quickTodoBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    padding: 10,
+  },
+  upgradeBody: {
+    paddingHorizontal: 12,
+    paddingBottom: 12,
+    gap: 10,
+  },
+  upgradeJoinList: {
+    gap: 4,
   },
   headerBlock: {
     gap: 5,

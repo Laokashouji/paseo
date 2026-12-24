@@ -405,7 +405,7 @@ function ReadyProposalCard({
           proposalId,
           itemIds: activeSelected,
         });
-        publishHubSnapshot(res.snapshot);
+        publishHubSnapshot(res.snapshot, { workspaceId });
         const updatedProp = res.snapshot.proposals.find((p) => p.id === proposalId);
         if (updatedProp) {
           setLocalAccepted(updatedProp.createdTaskCodes);

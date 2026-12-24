@@ -13,6 +13,7 @@ import {
   TASK_STATUS_LABEL,
   TASK_STATUS_ORDER,
   type HubListItem,
+  type HubMode,
   type HubSnapshot,
   type HubSummaryBadge,
   type HubTaskItem,
@@ -50,7 +51,9 @@ import {
 import {
   createEmptyStoredHub,
   getHubStatePath,
+  isAgentTodoHubId,
   listAllStoredHubs,
+  makeAgentTodoHubId,
   mutateStoredHub,
   readStoredHub,
   writeTasksMarkdown,
@@ -79,6 +82,8 @@ interface HubIndexSnapshot {
   byHubId: Map<string, StoredHubState>;
   byAgentId: Map<string, StoredHubState>;
   byHomeWorkspaceId: Map<string, StoredHubState[]>;
+  todoByHubId: Map<string, StoredHubState>;
+  todoByAgentId: Map<string, StoredHubState>;
   cachedAt: number;
 }
 
@@ -224,11 +229,15 @@ function collectHubAgents(params: {
 function toResolvedHubRef(
   hub: StoredHubState,
   workspaceId: string | null,
-): { rootId: string; title: string; isExternal: boolean } {
+): { rootId: string; title: string; isExternal: boolean; mode: HubMode } {
+  const mode: HubMode = hub.mode === "todo" || isAgentTodoHubId(hub.id) ? "todo" : "hub";
   return {
     rootId: hub.id,
-    title: hub.title?.trim() || hub.id,
-    isExternal: Boolean(hub.homeWorkspaceId && workspaceId && hub.homeWorkspaceId !== workspaceId),
+    title: mode === "todo" ? "当前对话待办" : hub.title?.trim() || hub.id,
+    isExternal:
+      mode === "hub" &&
+      Boolean(hub.homeWorkspaceId && workspaceId && hub.homeWorkspaceId !== workspaceId),
+    mode,
   };
 }
 
@@ -265,13 +274,25 @@ function syncAutoTaskFromAgent(
 function buildMemberWorkspaceBadge(
   hub: StoredHubState,
   wsAgentIds: ReadonlySet<string>,
+  extraTodoTasks: ReadonlyArray<{ status: TaskStatus }> = [],
 ): HubSummaryBadge {
   const title = hub.title?.trim() || hub.id;
   const localTasks = hub.tasks.filter((t) => t.agentId && wsAgentIds.has(t.agentId));
-  const hasBlocked = localTasks.some((t) => t.status === "blocked");
-  const hasInProgress = localTasks.some((t) => t.status === "in_progress");
+  const combinedTasks = extraTodoTasks.length > 0 ? [...localTasks, ...extraTodoTasks] : localTasks;
+  const hasBlocked = combinedTasks.some((t) => t.status === "blocked");
+  const hasInProgress = combinedTasks.some((t) => t.status === "in_progress");
   const shortTitle = truncateBadgeTitle(title, 16);
-  const compactLabel = hasBlocked ? `归属 · ${shortTitle} · 阻塞中` : `归属 · ${shortTitle}`;
+  const todoCounts = countTaskStatuses(extraTodoTasks);
+  let todoSuffix = "";
+  if (todoCounts.activeTotal > 0 || todoCounts.watchingCount > 0) {
+    const todoLabel = formatBadgeCompactLabel(todoCounts);
+    if (todoLabel && todoLabel !== "已开启") {
+      todoSuffix = ` · ${todoLabel}`;
+    }
+  }
+  const compactLabel = hasBlocked
+    ? `归属 · ${shortTitle} · 阻塞中`
+    : `归属 · ${shortTitle}${todoSuffix}`;
   let tone: HubSummaryBadge["tone"] = "muted";
   if (hasBlocked) tone = "danger";
   else if (hasInProgress) tone = "accent";
@@ -281,7 +302,7 @@ function buildMemberWorkspaceBadge(
     hubTitle: title,
     badgeKind: "member",
     revision: hub.revision,
-    tasks: localTasks,
+    tasks: combinedTasks,
     unassignedCount: 0,
     constraintCount: 0,
     compactLabelOverride: compactLabel,
@@ -293,8 +314,9 @@ function buildMultiHubWorkspaceBadge(
   workspaceId: string,
   referencedHubs: ReadonlyMap<string, StoredHubState>,
   wsAgentIds: ReadonlySet<string>,
+  extraTodoTasks: ReadonlyArray<{ status: TaskStatus }> = [],
 ): HubSummaryBadge {
-  const localTasks: Array<{ status: TaskStatus }> = [];
+  const localTasks: Array<{ status: TaskStatus }> = [...extraTodoTasks];
   for (const hub of referencedHubs.values()) {
     for (const t of hub.tasks) {
       if (t.agentId && wsAgentIds.has(t.agentId)) {
@@ -557,6 +579,7 @@ function formatBadgeCompactLabel(counts: ReturnType<typeof countTaskStatuses>): 
 
 function computeSummaryBadge(input: {
   enabled: boolean;
+  mode?: HubMode;
   hubId?: string;
   hubTitle?: string;
   badgeKind?: HubSummaryBadge["badgeKind"];
@@ -567,9 +590,11 @@ function computeSummaryBadge(input: {
   compactLabelOverride?: string;
   toneOverride?: HubSummaryBadge["tone"];
 }): HubSummaryBadge {
+  const mode: HubMode = input.mode ?? "hub";
   if (!input.enabled) {
     return {
       enabled: false,
+      mode,
       hubId: input.hubId ?? "",
       hubTitle: input.hubTitle ?? "",
       badgeKind: input.badgeKind ?? "none",
@@ -592,6 +617,7 @@ function computeSummaryBadge(input: {
 
   return {
     enabled: true,
+    mode,
     hubId: input.hubId ?? "",
     hubTitle: input.hubTitle ?? "",
     badgeKind: input.badgeKind ?? "home",
@@ -892,7 +918,7 @@ export class WorkspaceHubService {
     rootWorkspaceId: string,
     options?: { delayMs?: number },
   ): void {
-    if (this.disposed) return;
+    if (this.disposed || isAgentTodoHubId(rootWorkspaceId)) return;
     const prev = this.summaryTimers.get(rootWorkspaceId);
     if (prev) clearTimeout(prev);
     const delayMs = options?.delayMs ?? AUTO_SUMMARY_DEBOUNCE_MS;
@@ -983,15 +1009,28 @@ export class WorkspaceHubService {
       return this.hubIndexCache;
     }
     const allHubs = await listAllStoredHubs();
-    const enabledHubs = allHubs
+    const activeEntries = allHubs
       .filter((h) => h.enabled)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
+    const enabledHubs: StoredHubState[] = [];
     const byHubId = new Map<string, StoredHubState>();
     const byAgentId = new Map<string, StoredHubState>();
     const byHomeWorkspaceId = new Map<string, StoredHubState[]>();
+    const todoByHubId = new Map<string, StoredHubState>();
+    const todoByAgentId = new Map<string, StoredHubState>();
 
-    for (const hub of enabledHubs) {
+    for (const hub of activeEntries) {
+      if (hub.mode === "todo" || isAgentTodoHubId(hub.id)) {
+        todoByHubId.set(hub.id, hub);
+        const owner = hub.ownerAgentId ?? hub.memberAgentIds[0] ?? null;
+        if (owner && !todoByAgentId.has(owner)) {
+          todoByAgentId.set(owner, hub);
+        }
+        continue;
+      }
+
+      enabledHubs.push(hub);
       byHubId.set(hub.id, hub);
       if (hub.homeWorkspaceId) {
         const list = byHomeWorkspaceId.get(hub.homeWorkspaceId) ?? [];
@@ -1015,6 +1054,8 @@ export class WorkspaceHubService {
       byHubId,
       byAgentId,
       byHomeWorkspaceId,
+      todoByHubId,
+      todoByAgentId,
       cachedAt: Date.now(),
     };
     return this.hubIndexCache;
@@ -1263,11 +1304,13 @@ export class WorkspaceHubService {
       for (const id of extra?.workspaceIds ?? []) {
         if (id) wsIds.add(id);
       }
+      const agentIds = new Set<string>(extra?.agentIds ?? []);
+      if (stored?.ownerAgentId) agentIds.add(stored.ownerAgentId);
       this.notifyActivation({
         hubId,
         rootWorkspaceId: stored?.homeWorkspaceId ?? hubId,
         affectedWorkspaceIds: Array.from(wsIds),
-        affectedAgentIds: extra?.agentIds ? [...extra.agentIds] : [],
+        affectedAgentIds: Array.from(agentIds),
         enabled: stored?.enabled ?? false,
       });
     } catch {
@@ -1366,15 +1409,17 @@ export class WorkspaceHubService {
   }
 
   /**
-   * 为指定对话解析其归属的已启用工作项（1 对话最多归属 1 个工作项）：
-   * 1. 显式成员归属（memberAgentIds / tasks / coordinatorAgentId）最高优；
-   * 2. 经 parentAgentId 继承父对话所属工作项；
-   * 3. 专一单工作项工作区自动沿用（若该工作区已混用多个工作项，则不自动吸入）。
+   * 为指定对话解析其归属的已启用工作项或单对话轻量待办：
+   * 1. 显式多对话工作项归属（memberAgentIds / tasks / coordinatorAgentId）最高优；
+   * 2. 经 parentAgentId 继承父对话所属多对话工作项；
+   * 3. 专一单工作项工作区自动沿用（若该工作区已混用多个工作项，则不自动吸入）；
+   * 4. 若允许待办模式（默认 true），命中该对话自己的单对话待办账本（todo_<agentId>）。
    */
   async resolveHubRootForAgent(
     paseo: PaseoApi,
     input: { agentId: string; workspaceId: string | null; parentAgentId?: string | null },
-  ): Promise<{ rootId: string; title: string; isExternal: boolean } | null> {
+    options?: { includeTodo?: boolean },
+  ): Promise<{ rootId: string; title: string; isExternal: boolean; mode: HubMode } | null> {
     const index = await this.getHubIndex();
 
     const directHub = index.byAgentId.get(input.agentId);
@@ -1390,6 +1435,11 @@ export class WorkspaceHubService {
       if (parentHub) return toResolvedHubRef(parentHub, input.workspaceId);
     }
 
+    if (options?.includeTodo !== false) {
+      const todoBoard = index.todoByAgentId.get(input.agentId);
+      if (todoBoard) return toResolvedHubRef(todoBoard, input.workspaceId);
+    }
+
     if (input.workspaceId) {
       const dedicated = await this.resolveDedicatedWorkspaceHub(
         paseo,
@@ -1402,6 +1452,7 @@ export class WorkspaceHubService {
           rootId: dedicated.id,
           title: dedicated.title?.trim() || dedicated.id,
           isExternal: false,
+          mode: "hub",
         };
       }
     }
@@ -1483,6 +1534,9 @@ export class WorkspaceHubService {
       parentAgentId,
     });
     if (!resolved) return { enabled: false, isCoordinator: false, rootId: null };
+    if (resolved.mode === "todo") {
+      return { enabled: true, isCoordinator: false, rootId: resolved.rootId };
+    }
     const stored = await readStoredHub(resolved.rootId);
     const isCoordinator =
       stored?.coordinatorAgentId === input.agentId ||
@@ -1491,7 +1545,7 @@ export class WorkspaceHubService {
   }
 
   /**
-   * 返回需要收到状态刷新通知的所有已启用工作项。
+   * 返回需要收到状态刷新通知的所有已启用工作项或单对话待办账本。
    */
   async findHubRootsReferencingAgent(
     paseo: PaseoApi,
@@ -1501,6 +1555,8 @@ export class WorkspaceHubService {
     const index = await this.getHubIndex();
     const direct = index.byAgentId.get(input.agentId);
     if (direct) roots.add(direct.id);
+    const todo = index.todoByAgentId.get(input.agentId);
+    if (todo) roots.add(todo.id);
     if (input.workspaceId) {
       const dedicated = await this.resolveDedicatedWorkspaceHub(
         paseo,
@@ -1560,12 +1616,15 @@ export class WorkspaceHubService {
     const rawStored = await readStoredHub(resolved.rootId);
     if (!rawStored || !rawStored.enabled) return null;
 
-    const stored = await this.maybeHealCoordinatorForPrompt(
-      paseo,
-      resolved.rootId,
-      rawStored,
-      input.agentId,
-    );
+    const stored =
+      rawStored.mode === "todo"
+        ? rawStored
+        : await this.maybeHealCoordinatorForPrompt(
+            paseo,
+            resolved.rootId,
+            rawStored,
+            input.agentId,
+          );
     if (!shouldInjectReminderForState(stored, input.agentId)) {
       return null;
     }
@@ -1574,7 +1633,7 @@ export class WorkspaceHubService {
       state: stored,
       agentId: input.agentId,
       workspaceTitle: resolved.title,
-      isCoordinator: stored.coordinatorAgentId === input.agentId,
+      isCoordinator: stored.mode === "hub" && stored.coordinatorAgentId === input.agentId,
       isExternalAgent: resolved.isExternal,
     });
 
@@ -1597,6 +1656,132 @@ export class WorkspaceHubService {
     }
 
     return reminder;
+  }
+
+  /**
+   * 为普通对话初始化或复用独立的轻量待办账本（mode="todo"），不开启多对话工作项、不扫描同区其他对话。
+   */
+  async ensureAgentTodoHub(
+    _paseo: PaseoApi,
+    input: { agentId: string; workspaceId?: string | null },
+  ): Promise<{ hubId: string; created: boolean }> {
+    const hubId = makeAgentTodoHubId(input.agentId);
+    const homeWsId =
+      input.workspaceId?.trim() &&
+      !input.workspaceId.startsWith("hub_") &&
+      !isAgentTodoHubId(input.workspaceId)
+        ? input.workspaceId.trim()
+        : null;
+    const existing = await readStoredHub(hubId);
+    if (existing && existing.enabled && existing.mode === "todo") {
+      if (!existing.homeWorkspaceId && homeWsId) {
+        await mutateStoredHub(hubId, (cur) => ({
+          ...cur,
+          homeWorkspaceId: cur.homeWorkspaceId ?? homeWsId,
+          ownerAgentId: cur.ownerAgentId ?? input.agentId,
+        }));
+        this.invalidateLinkCache();
+      }
+      return { hubId, created: false };
+    }
+
+    const now = new Date().toISOString();
+    await mutateStoredHub(hubId, (cur) => ({
+      ...createEmptyStoredHub(hubId, "当前对话待办", homeWsId ?? cur.homeWorkspaceId, {
+        mode: "todo",
+        ownerAgentId: input.agentId,
+      }),
+      enabled: true,
+      revision: Math.max(1, cur.revision),
+      tasks: existing?.mode === "todo" ? existing.tasks : [],
+      proposals: existing?.mode === "todo" ? existing.proposals : [],
+      nextTaskNumber: existing?.mode === "todo" ? existing.nextTaskNumber : 1,
+      memberAgentIds: [input.agentId],
+      updatedAt: now,
+    }));
+    this.invalidateLinkCache();
+    return { hubId, created: true };
+  }
+
+  /**
+   * 普通对话升级为多对话工作项或加入已有工作项时，把该对话尚未迁移的个人待办平滑带入目标工作项。
+   */
+  private async migrateAgentTodoToHub(agentId: string, targetHubId: string): Promise<number> {
+    if (!agentId || isAgentTodoHubId(targetHubId)) return 0;
+    const todoHubId = makeAgentTodoHubId(agentId);
+    const todo = await readStoredHub(todoHubId);
+    if (!todo || !todo.enabled) return 0;
+
+    let migratedCount = 0;
+    if (todo.tasks.length > 0 || todo.proposals.length > 0) {
+      await mutateStoredHub(targetHubId, (cur) => {
+        const existingTaskIds = new Set(cur.tasks.map((t) => t.id));
+        const nextTasks = [...cur.tasks];
+        let nextTaskNumber = cur.nextTaskNumber;
+        const now = new Date().toISOString();
+
+        // 先迁顶层任务再迁子任务，确保子任务能拿到重新编号后的父编码
+        const ordered = [
+          ...todo.tasks.filter((t) => !t.parentTaskId),
+          ...todo.tasks.filter((t) => Boolean(t.parentTaskId)),
+        ];
+        const codeRemap = new Map<string, string>();
+        for (const task of ordered) {
+          if (existingTaskIds.has(task.id)) continue;
+          const allocated = allocateTaskCode(
+            { ...cur, tasks: nextTasks, nextTaskNumber },
+            task.parentTaskId,
+          );
+          nextTaskNumber = allocated.nextTaskNumber;
+          codeRemap.set(task.code, allocated.code);
+          nextTasks.push({
+            ...task,
+            code: allocated.code,
+            agentId: task.agentId ?? agentId,
+            updatedAt: now,
+          });
+          existingTaskIds.add(task.id);
+          migratedCount += 1;
+        }
+
+        const existingProposalIds = new Set(cur.proposals.map((p) => p.id));
+        const nextProposals = [...cur.proposals];
+        for (const proposal of todo.proposals) {
+          if (existingProposalIds.has(proposal.id)) continue;
+          const remappedCodes: Record<string, string> = {};
+          for (const [itemId, oldCode] of Object.entries(proposal.createdTaskCodes)) {
+            remappedCodes[itemId] = codeRemap.get(oldCode) ?? oldCode;
+          }
+          nextProposals.push({
+            ...proposal,
+            workspaceId: targetHubId,
+            createdTaskCodes: remappedCodes,
+          });
+          existingProposalIds.add(proposal.id);
+        }
+
+        return {
+          ...cur,
+          revision:
+            migratedCount > 0 || nextProposals.length > cur.proposals.length
+              ? cur.revision + 1
+              : cur.revision,
+          tasks: nextTasks,
+          proposals: nextProposals.slice(-MAX_STORED_PROPOSALS),
+          nextTaskNumber,
+        };
+      });
+    }
+
+    await mutateStoredHub(todoHubId, (cur) => ({
+      ...cur,
+      enabled: false,
+      tasks: [],
+      proposals: [],
+    }));
+    this.invalidateLinkCache();
+    this.notifyChanged(todoHubId);
+    return migratedCount;
   }
 
   private async detachAgentFromOtherHubs(
@@ -1705,6 +1890,12 @@ export class WorkspaceHubService {
     this.invalidateGitCache();
     this.invalidateLinkCache();
 
+    if (input.enabled) {
+      for (const agId of addAgentIds) {
+        await this.migrateAgentTodoToHub(agId, targetHubId);
+      }
+    }
+
     if (homeWs && homeWs.id === targetHubId) {
       try {
         await paseo.workspaces.ref(homeWs.id).setMetadata({
@@ -1789,6 +1980,10 @@ export class WorkspaceHubService {
     this.invalidateGitCache();
     this.invalidateLinkCache();
 
+    if (initialAgentId) {
+      await this.migrateAgentTodoToHub(initialAgentId, hubId);
+    }
+
     const viewWsId = homeWsId || hubId;
     const snapshot = await this.buildSnapshot(paseo, viewWsId, {
       hubId,
@@ -1830,6 +2025,7 @@ export class WorkspaceHubService {
     const agentWsId = agent?.workspaceId ?? input.workspaceId ?? null;
 
     const touchedOld = await this.detachAgentFromOtherHubs(input.agentId, targetHub.id, agentWsId);
+    await this.migrateAgentTodoToHub(input.agentId, targetHub.id);
     await mutateStoredHub(targetHub.id, (cur) => {
       const nextRev = cur.revision + 1;
       const nextTasks = [...cur.tasks];
@@ -1980,24 +2176,75 @@ export class WorkspaceHubService {
     stored: StoredHubState | null,
     settings: WorkspaceHubSettings,
     availableHubs: HubListItem[],
+    agentId?: string,
   ): HubSnapshot {
     const base =
       stored ?? createEmptyStoredHub(currentWorkspaceId, currentWs ? wsTitle(currentWs) : "");
-    const goal = base.goal.trim();
+    if (agentId) {
+      return {
+        enabled: false,
+        mode: "todo",
+        ownerAgentId: agentId,
+        hasSavedState: hasSavedHubData(stored),
+        hubId: "",
+        homeWorkspaceId: currentWs?.id ?? null,
+        currentAgentInHub: false,
+        availableHubs,
+        revision: 0,
+        rootWorkspaceId: currentWorkspaceId,
+        currentWorkspaceId,
+        projectId: currentWs?.projectId ?? null,
+        title: "当前对话待办",
+        prefix: base.prefix,
+        goal: "",
+        summaryUpdatedAt: null,
+        summaryGenerating: false,
+        integrationBranch: null,
+        pinnedConstraints: [],
+        coordinatorAgentId: null,
+        coordinatorTitle: null,
+        coordinatorStatus: null,
+        tasks: [],
+        proposals: [],
+        activeAgents: [],
+        unassignedAgents: [],
+        workspaces: [],
+        overlaps: [],
+        summary: computeSummaryBadge({
+          enabled: false,
+          mode: "todo",
+          hubId: "",
+          hubTitle: "待办",
+          badgeKind: "todo",
+          revision: 0,
+          tasks: [],
+          unassignedCount: 0,
+          constraintCount: 0,
+        }),
+        promptInjectionEnabled: settings.promptInjectionEnabled,
+        stateFilePath: getHubStatePath(makeAgentTodoHubId(agentId)),
+        updatedAt: base.updatedAt,
+      };
+    }
+
+    const rev = stored ? stored.revision : 0;
+    const title = base.title?.trim() || (currentWs ? wsTitle(currentWs) : currentWorkspaceId);
     return {
       enabled: false,
+      mode: "hub",
+      ownerAgentId: null,
       hasSavedState: hasSavedHubData(stored),
       hubId: "",
       homeWorkspaceId: currentWs?.id ?? null,
       currentAgentInHub: false,
       availableHubs,
-      revision: stored ? stored.revision : 0,
+      revision: rev,
       rootWorkspaceId: currentWorkspaceId,
       currentWorkspaceId,
       projectId: currentWs?.projectId ?? null,
-      title: base.title?.trim() || (currentWs ? wsTitle(currentWs) : currentWorkspaceId),
+      title,
       prefix: base.prefix,
-      goal,
+      goal: base.goal.trim(),
       summaryUpdatedAt: base.summaryUpdatedAt,
       summaryGenerating: false,
       integrationBranch: base.integrationBranch,
@@ -2013,10 +2260,11 @@ export class WorkspaceHubService {
       overlaps: [],
       summary: computeSummaryBadge({
         enabled: false,
+        mode: "hub",
         hubId: "",
         hubTitle: "",
         badgeKind: "none",
-        revision: stored ? stored.revision : 0,
+        revision: rev,
         tasks: [],
         unassignedCount: 0,
         constraintCount: 0,
@@ -2024,6 +2272,110 @@ export class WorkspaceHubService {
       promptInjectionEnabled: settings.promptInjectionEnabled,
       stateFilePath: getHubStatePath(currentWorkspaceId),
       updatedAt: base.updatedAt,
+    };
+  }
+
+  private assembleTodoSnapshot(params: {
+    stored: StoredHubState;
+    workspaceId: string;
+    agentId?: string;
+    currentWs: WorkspaceEntry | undefined;
+    allWorkspaces: readonly WorkspaceEntry[];
+    allActiveAgents: readonly AgentEntry[];
+    availableHubs: readonly HubListItem[];
+    settings: WorkspaceHubSettings;
+  }): HubSnapshot {
+    const {
+      stored,
+      workspaceId,
+      agentId,
+      currentWs,
+      allWorkspaces,
+      allActiveAgents,
+      availableHubs,
+      settings,
+    } = params;
+    const ownerAgentId = stored.ownerAgentId ?? stored.memberAgentIds[0] ?? agentId ?? null;
+    const ownerAgent = ownerAgentId
+      ? (allActiveAgents.find((a) => a.id === ownerAgentId && !a.background) ?? null)
+      : null;
+    const hubAgents = ownerAgent ? [ownerAgent] : [];
+    const allWsTitleById = new Map(allWorkspaces.map((w) => [w.id, wsTitle(w)]));
+    const homeWsId = stored.homeWorkspaceId ?? ownerAgent?.workspaceId ?? currentWs?.id ?? null;
+    const homeMemberIds = new Set<string>(homeWsId ? [homeWsId] : []);
+    const emptyWsById = new Map<string, HubWorkspaceMember>();
+
+    const toLinkedAgent = (a: AgentEntry): LinkedAgentInfo =>
+      toLinkedAgentInfo(
+        a,
+        homeWsId ?? stored.id,
+        null,
+        emptyWsById,
+        allWsTitleById,
+        homeMemberIds,
+        stored.lastInjectedRevisionByAgent,
+      );
+
+    const agentById = new Map(hubAgents.map((a) => [a.id, a]));
+    const assignedAgentIds = new Set<string>();
+    const taskById = new Map(stored.tasks.map((t) => [t.id, t]));
+    const rawTasks = stored.tasks.map((t) =>
+      this.projectTaskItem({
+        task: t,
+        agentById,
+        assignedAgentIds,
+        taskById,
+        wsById: emptyWsById,
+        toLinkedAgent,
+      }),
+    );
+    const orderedTasks = sortTasksHierarchically(rawTasks);
+    const activeAgents = hubAgents.map(toLinkedAgent);
+    const summary = computeSummaryBadge({
+      enabled: true,
+      mode: "todo",
+      hubId: stored.id,
+      hubTitle: "当前对话待办",
+      badgeKind: "todo",
+      revision: stored.revision,
+      tasks: orderedTasks,
+      unassignedCount: 0,
+      constraintCount: 0,
+    });
+
+    return {
+      enabled: true,
+      mode: "todo",
+      ownerAgentId,
+      hasSavedState: true,
+      hubId: stored.id,
+      homeWorkspaceId: homeWsId,
+      currentAgentInHub: !agentId || agentId === ownerAgentId,
+      availableHubs: [...availableHubs],
+      revision: stored.revision,
+      rootWorkspaceId: stored.id,
+      currentWorkspaceId: workspaceId,
+      projectId: currentWs?.projectId ?? null,
+      title: "当前对话待办",
+      prefix: stored.prefix,
+      goal: "",
+      summaryUpdatedAt: null,
+      summaryGenerating: false,
+      integrationBranch: null,
+      pinnedConstraints: [],
+      coordinatorAgentId: null,
+      coordinatorTitle: null,
+      coordinatorStatus: null,
+      tasks: orderedTasks,
+      proposals: stored.proposals,
+      activeAgents,
+      unassignedAgents: [],
+      workspaces: [],
+      overlaps: [],
+      summary,
+      promptInjectionEnabled: settings.promptInjectionEnabled,
+      stateFilePath: getHubStatePath(stored.id),
+      updatedAt: stored.updatedAt,
     };
   }
 
@@ -2052,40 +2404,17 @@ export class WorkspaceHubService {
     return promise;
   }
 
-  private async resolveSnapshotHub(params: {
-    paseo: PaseoApi;
+  private async resolveWorkspaceLevelSnapshotHub(params: {
     workspaceId: string;
     allWorkspaces: WorkspaceEntry[];
     allActiveAgents: AgentEntry[];
     index: HubIndexSnapshot;
-    agentId?: string;
-    explicitHubId?: string;
   }): Promise<StoredHubState | null> {
-    const { workspaceId, allWorkspaces, allActiveAgents, index, agentId, explicitHubId } = params;
-
-    if (explicitHubId?.trim()) {
-      const explicit = await readStoredHub(explicitHubId.trim());
-      if (explicit?.enabled) return explicit;
-    }
-
-    // 直接传入的就是某个已启用 hubId（如内部服务或工具调用）
-    const directHub = index.byHubId.get(workspaceId);
-    if (directHub) return directHub;
-
-    // 1. 优先跟随当前聚焦对话所属的工作项
-    if (agentId) {
-      const agentHub = index.byAgentId.get(agentId);
-      if (agentHub) return agentHub;
-    }
-
-    // 2. 其次命中以当前工作区为主工作区的工作项
+    const { workspaceId, allWorkspaces, allActiveAgents, index } = params;
+    // 2. 无聚焦对话时，命中以当前工作区为主工作区的工作项
     const homeHubs = index.byHomeWorkspaceId.get(workspaceId) ?? [];
     if (homeHubs.length > 0) {
-      const firstHome = homeHubs[0]!;
-      // 若指定了 agentId 且已被主动移出，则不强行展示
-      if (!agentId || !firstHome.dismissedAgentIds.includes(agentId)) {
-        return firstHome;
-      }
+      return homeHubs[0]!;
     }
 
     // 3. 兼容仅通过 workspace metadata 开启的历史工作区
@@ -2100,16 +2429,64 @@ export class WorkspaceHubService {
       );
     }
 
-    // 4. 若当前工作区没有自己的主工作项，但有对话参与了外部工作项（且无显式未归属 agentId），展示最近活跃的工作项
-    if (!agentId) {
-      for (const a of allActiveAgents) {
-        if (a.background || a.workspaceId !== workspaceId) continue;
-        const memberHub = index.byAgentId.get(a.id);
-        if (memberHub) return memberHub;
-      }
+    // 4. 若当前工作区没有自己的主工作项，但有对话参与了外部工作项，展示最近活跃的工作项
+    for (const a of allActiveAgents) {
+      if (a.background || a.workspaceId !== workspaceId) continue;
+      const memberHub = index.byAgentId.get(a.id);
+      if (memberHub) return memberHub;
     }
 
     return null;
+  }
+
+  private async resolveSnapshotHub(params: {
+    paseo: PaseoApi;
+    workspaceId: string;
+    allWorkspaces: WorkspaceEntry[];
+    allActiveAgents: AgentEntry[];
+    index: HubIndexSnapshot;
+    agentId?: string;
+    explicitHubId?: string;
+  }): Promise<StoredHubState | null> {
+    const { paseo, workspaceId, allWorkspaces, allActiveAgents, index, agentId, explicitHubId } =
+      params;
+
+    if (explicitHubId?.trim()) {
+      const explicit = await readStoredHub(explicitHubId.trim());
+      if (explicit?.enabled) return explicit;
+    }
+
+    // 直接传入的就是某个已启用 hubId 或单对话 todo_<agentId>（如内部服务、工具或候选待办卡片）
+    const directHub = index.byHubId.get(workspaceId) ?? index.todoByHubId.get(workspaceId);
+    if (directHub) return directHub;
+    if (isAgentTodoHubId(workspaceId)) {
+      const legacyTodo = await readStoredHub(workspaceId);
+      return legacyTodo?.ownerAgentId
+        ? (index.byAgentId.get(legacyTodo.ownerAgentId) ?? null)
+        : null;
+    }
+
+    // 1. 优先跟随当前聚焦对话所属的多对话工作项或其专属单对话待办账本
+    if (agentId) {
+      return (
+        index.byAgentId.get(agentId) ??
+        index.todoByAgentId.get(agentId) ??
+        (await this.resolveDedicatedWorkspaceHub(
+          paseo,
+          workspaceId,
+          agentId,
+          index,
+          allActiveAgents,
+        ))
+      );
+    }
+
+    return this.resolveWorkspaceLevelSnapshotHub({
+      workspaceId,
+      allWorkspaces,
+      allActiveAgents,
+      index,
+    });
   }
 
   private async maybePersistResolvedCoordinator(
@@ -2271,7 +2648,21 @@ export class WorkspaceHubService {
         savedLocal,
         settings,
         availableHubs,
+        agentId,
       );
+    }
+
+    if (stored.mode === "todo" || isAgentTodoHubId(stored.id)) {
+      return this.assembleTodoSnapshot({
+        stored,
+        workspaceId,
+        agentId,
+        currentWs,
+        allWorkspaces,
+        allActiveAgents,
+        availableHubs,
+        settings,
+      });
     }
 
     const hubId = stored.id;
@@ -2426,6 +2817,8 @@ export class WorkspaceHubService {
 
     return {
       enabled: true,
+      mode: "hub",
+      ownerAgentId: null,
       hasSavedState: true,
       hubId,
       homeWorkspaceId: stored.homeWorkspaceId,
@@ -2502,9 +2895,23 @@ export class WorkspaceHubService {
         if (!resolved) return null;
         const stored = await readStoredHub(resolved.rootId);
         if (!stored || !stored.enabled) return null;
+        if (stored.mode === "todo" || isAgentTodoHubId(stored.id)) {
+          return computeSummaryBadge({
+            enabled: true,
+            mode: "todo",
+            hubId: stored.id,
+            hubTitle: "当前对话待办",
+            badgeKind: "todo",
+            revision: stored.revision,
+            tasks: stored.tasks,
+            unassignedCount: 0,
+            constraintCount: 0,
+          });
+        }
         const title = stored.title?.trim() || stored.id;
         return computeSummaryBadge({
           enabled: true,
+          mode: "hub",
           hubId: stored.id,
           hubTitle: title,
           badgeKind: stored.homeWorkspaceId === workspaceId ? "home" : "member",
@@ -2521,12 +2928,46 @@ export class WorkspaceHubService {
     }
   }
 
+  private collectWorkspaceSidebarRefs(
+    index: HubIndexSnapshot,
+    workspaceId: string,
+    wsAgents: readonly AgentEntry[],
+  ): {
+    homeHubs: StoredHubState[];
+    referencedHubs: Map<string, StoredHubState>;
+    wsTodoTasks: Array<{ status: TaskStatus }>;
+    maxTodoRevision: number;
+    hasOpenTodos: boolean;
+  } {
+    const homeHubs = index.byHomeWorkspaceId.get(workspaceId) ?? [];
+    const referencedHubs = new Map<string, StoredHubState>();
+    for (const h of homeHubs) referencedHubs.set(h.id, h);
+    const wsTodoTasks: Array<{ status: TaskStatus }> = [];
+    let maxTodoRevision = 0;
+
+    for (const a of wsAgents) {
+      const h = index.byAgentId.get(a.id);
+      if (h) {
+        referencedHubs.set(h.id, h);
+        continue;
+      }
+      const todo = index.todoByAgentId.get(a.id);
+      if (todo && todo.tasks.length > 0) {
+        maxTodoRevision = Math.max(maxTodoRevision, todo.revision);
+        wsTodoTasks.push(...todo.tasks);
+      }
+    }
+
+    const todoCounts = countTaskStatuses(wsTodoTasks);
+    const hasOpenTodos = todoCounts.activeTotal > 0 || todoCounts.watchingCount > 0;
+    return { homeHubs, referencedHubs, wsTodoTasks, maxTodoRevision, hasOpenTodos };
+  }
+
   private async computeSidebarWorkspaceBadge(
     paseo: PaseoApi,
     workspaceId: string,
   ): Promise<HubSummaryBadge | null> {
     const index = await this.getHubIndex();
-    const homeHubs = index.byHomeWorkspaceId.get(workspaceId) ?? [];
 
     let wsAgents: AgentEntry[] = [];
     try {
@@ -2538,42 +2979,53 @@ export class WorkspaceHubService {
       wsAgents = [];
     }
 
-    const referencedHubs = new Map<string, StoredHubState>();
-    for (const h of homeHubs) referencedHubs.set(h.id, h);
-    for (const a of wsAgents) {
-      const h = index.byAgentId.get(a.id);
-      if (h) referencedHubs.set(h.id, h);
+    const { homeHubs, referencedHubs, wsTodoTasks, maxTodoRevision, hasOpenTodos } =
+      this.collectWorkspaceSidebarRefs(index, workspaceId, wsAgents);
+
+    if (referencedHubs.size === 0) {
+      if (!hasOpenTodos) return null;
+      return computeSummaryBadge({
+        enabled: true,
+        mode: "todo",
+        hubId: "",
+        hubTitle: "待办",
+        badgeKind: "todo",
+        revision: maxTodoRevision,
+        tasks: wsTodoTasks,
+        unassignedCount: 0,
+        constraintCount: 0,
+      });
     }
 
-    if (referencedHubs.size === 0) return null;
-
-    // 情况 1：此工作区是单个工作项的主工作区，且未混入其他工作项 -> 显示该工作项全局汇总
+    // 情况 1：此工作区是单个工作项的主工作区，且未混入其他工作项 -> 显示该工作项全局汇总（并纳入本区未入组对话的未完成待办）
     if (homeHubs.length === 1 && referencedHubs.size === 1) {
       const hub = homeHubs[0]!;
       const title = hub.title?.trim() || hub.id;
+      const tasks = hasOpenTodos ? [...hub.tasks, ...wsTodoTasks] : hub.tasks;
       return computeSummaryBadge({
         enabled: true,
+        mode: "hub",
         hubId: hub.id,
         hubTitle: title,
         badgeKind: "home",
         revision: hub.revision,
-        tasks: hub.tasks,
+        tasks,
         unassignedCount: 0,
         constraintCount: hub.pinnedConstraints.length,
       });
     }
 
     const wsAgentIds = new Set(wsAgents.map((a) => a.id));
+    const openTodos = hasOpenTodos ? wsTodoTasks : [];
 
     // 情况 2：此工作区不是主工作区，仅参与 1 个外部工作项（如子 worktree / 跨区协作工作区）
-    // 只展示所属工作项名称（若本区任务阻塞则附加阻塞提示），绝不重复复制全局总数或内部编号
     if (homeHubs.length === 0 && referencedHubs.size === 1) {
       const hub = Array.from(referencedHubs.values())[0]!;
-      return buildMemberWorkspaceBadge(hub, wsAgentIds);
+      return buildMemberWorkspaceBadge(hub, wsAgentIds, openTodos);
     }
 
     // 情况 3：同一工作区混用多个工作项 -> 只汇总本工作区自身对话承担的任务，不泄漏他区任务
-    return buildMultiHubWorkspaceBadge(workspaceId, referencedHubs, wsAgentIds);
+    return buildMultiHubWorkspaceBadge(workspaceId, referencedHubs, wsAgentIds, openTodos);
   }
 
   async updateBrief(
@@ -2726,6 +3178,81 @@ export class WorkspaceHubService {
     return found.agent;
   }
 
+  private async resolveCreateTaskTargetForAgent(
+    paseo: PaseoApi,
+    workspaceId: string,
+    agentId: string,
+  ): Promise<{ hubId: string; anchorWsId: string | null; isTodoMode: boolean }> {
+    const resolvedForAgent = await this.resolveHubRootForAgent(paseo, {
+      agentId,
+      workspaceId,
+    });
+    if (resolvedForAgent) {
+      const stored = await readStoredHub(resolvedForAgent.rootId);
+      return {
+        hubId: resolvedForAgent.rootId,
+        anchorWsId: stored?.homeWorkspaceId ?? null,
+        isTodoMode: resolvedForAgent.mode === "todo",
+      };
+    }
+    const todo = await this.ensureAgentTodoHub(paseo, { agentId, workspaceId });
+    const anchorWsId =
+      !workspaceId.startsWith("hub_") && !isAgentTodoHubId(workspaceId) ? workspaceId : null;
+    return { hubId: todo.hubId, anchorWsId, isTodoMode: true };
+  }
+
+  private toCreateTaskTarget(stored: StoredHubState): {
+    hubId: string;
+    anchorWsId: string | null;
+    isTodoMode: boolean;
+  } {
+    return {
+      hubId: stored.id,
+      anchorWsId: stored.homeWorkspaceId ?? null,
+      isTodoMode: stored.mode === "todo" || isAgentTodoHubId(stored.id),
+    };
+  }
+
+  private async resolveDirectCreateTaskTarget(
+    workspaceId: string,
+    targetAgentRef: string | undefined,
+  ): Promise<{ hubId: string; anchorWsId: string | null; isTodoMode: boolean } | null> {
+    const isExplicitHubOrTodoId = workspaceId.startsWith("hub_") || isAgentTodoHubId(workspaceId);
+    if (!isExplicitHubOrTodoId && targetAgentRef) return null;
+    const directStored = await readStoredHub(workspaceId);
+    if (!directStored?.enabled) return null;
+    if (targetAgentRef && directStored.dismissedAgentIds.includes(targetAgentRef)) return null;
+    return this.toCreateTaskTarget(directStored);
+  }
+
+  private async resolveCreateTaskTarget(
+    paseo: PaseoApi,
+    workspaceId: string,
+    targetAgentRef: string | undefined,
+  ): Promise<{ hubId: string; anchorWsId: string | null; isTodoMode: boolean }> {
+    const directTarget = await this.resolveDirectCreateTaskTarget(workspaceId, targetAgentRef);
+    if (directTarget) return directTarget;
+
+    if (targetAgentRef) {
+      return this.resolveCreateTaskTargetForAgent(paseo, workspaceId, targetAgentRef);
+    }
+
+    const { rootId } = await this.resolveRootFast(paseo, workspaceId);
+    const fallbackStored = await readStoredHub(rootId);
+    if (fallbackStored?.enabled) {
+      return this.toCreateTaskTarget(fallbackStored);
+    }
+    const snap = await this.buildSnapshot(paseo, workspaceId);
+    if (!snap.enabled) {
+      throw new Error("请先开启或加入一个工作项。");
+    }
+    return {
+      hubId: snap.hubId || snap.rootWorkspaceId,
+      anchorWsId: snap.homeWorkspaceId ?? snap.workspaces.find((w) => w.isRoot)?.id ?? null,
+      isTodoMode: snap.mode === "todo",
+    };
+  }
+
   async createTask(
     paseo: PaseoApi,
     input: {
@@ -2752,20 +3279,12 @@ export class WorkspaceHubService {
     subscribed: boolean;
     snapshot: HubSnapshot;
   }> {
-    const { rootId } = await this.resolveRootFast(paseo, input.workspaceId);
-    let hubId = rootId;
-    let anchorWsId: string | null = null;
-    const directStored = await readStoredHub(rootId);
-    if (directStored?.enabled) {
-      anchorWsId = directStored.homeWorkspaceId ?? null;
-    } else {
-      const snap = await this.buildSnapshot(paseo, input.workspaceId);
-      if (!snap.enabled) {
-        throw new Error("请先开启或加入一个工作项。");
-      }
-      hubId = snap.hubId || snap.rootWorkspaceId;
-      anchorWsId = snap.homeWorkspaceId ?? snap.workspaces.find((w) => w.isRoot)?.id ?? null;
-    }
+    const targetAgentRef = input.agentId?.trim() || callerAgentId?.trim() || undefined;
+    const { hubId, anchorWsId, isTodoMode } = await this.resolveCreateTaskTarget(
+      paseo,
+      input.workspaceId,
+      targetAgentRef,
+    );
     const title = input.title.trim();
     const now = new Date().toISOString();
 
@@ -2776,7 +3295,7 @@ export class WorkspaceHubService {
       anchorWsId,
     );
 
-    if (assignedAgentId) {
+    if (assignedAgentId && !isTodoMode) {
       const touched = await this.detachAgentFromOtherHubs(assignedAgentId, hubId, agentWsId);
       for (const oldId of touched) this.notifyChanged(oldId);
     }
@@ -2817,17 +3336,24 @@ export class WorkspaceHubService {
 
     this.notifyChanged(hubId);
     void this.emitHubBadgeRefresh(hubId, {
-      workspaceIds: [anchorWsId, resolvedAgent?.workspaceId],
-      agentIds: resolvedAgent ? [resolvedAgent.id] : [],
+      workspaceIds: [anchorWsId, resolvedAgent?.workspaceId, isTodoMode ? input.workspaceId : null],
+      agentIds: Array.from(
+        new Set([resolvedAgent?.id, targetAgentRef].filter((id): id is string => Boolean(id))),
+      ),
     });
-    this.scheduleAutoSummary(paseo, hubId);
+    if (!isTodoMode) {
+      this.scheduleAutoSummary(paseo, hubId);
+    }
     return {
       taskId: finalTaskId,
       code: allocatedCode,
       agentId: assignedAgentId,
       workspaceId: assignedWsId,
       subscribed: false,
-      snapshot: await this.buildSnapshot(paseo, input.workspaceId, { hubId }),
+      snapshot: await this.buildSnapshot(paseo, input.workspaceId, {
+        hubId,
+        agentId: assignedAgentId ?? callerAgentId,
+      }),
     };
   }
 
@@ -3026,7 +3552,9 @@ export class WorkspaceHubService {
       if (!target) return cur;
       const remaining = removeTaskReference(cur.tasks, target.id);
       const orphanAgentId =
-        target.agentId && !remaining.some((t) => t.agentId === target.agentId)
+        cur.mode !== "todo" &&
+        target.agentId &&
+        !remaining.some((t) => t.agentId === target.agentId)
           ? target.agentId
           : null;
       const nextDismissed = orphanAgentId
@@ -3761,7 +4289,17 @@ export class WorkspaceHubService {
       agentId?: string;
     },
   ): Promise<{ createdCodes: string[]; snapshot: HubSnapshot }> {
-    const { rootId } = await this.resolveRootFast(paseo, input.workspaceId);
+    let { rootId } = await this.resolveRootFast(paseo, input.workspaceId);
+    const initialStored = await readStoredHub(rootId);
+    if (!initialStored?.proposals.some((p) => p.id === input.proposalId)) {
+      const allHubs = await listAllStoredHubs();
+      const migrated = allHubs.find(
+        (h) => h.enabled && h.proposals.some((p) => p.id === input.proposalId),
+      );
+      if (migrated) {
+        rootId = migrated.id;
+      }
+    }
     const wantedSet = new Set(input.itemIds);
     const createdCodes: string[] = [];
 
@@ -4097,10 +4635,14 @@ export class WorkspaceHubService {
     } catch {
       // 回退仅按链接索引解析
     }
-    const resolved = await this.resolveHubRootForAgent(paseo, {
-      agentId: parentAgentId,
-      workspaceId: parentWorkspaceId,
-    });
+    const resolved = await this.resolveHubRootForAgent(
+      paseo,
+      {
+        agentId: parentAgentId,
+        workspaceId: parentWorkspaceId,
+      },
+      { includeTodo: false },
+    );
     return resolved ? { rootId: resolved.rootId, title: resolved.title } : null;
   }
 
@@ -4208,10 +4750,15 @@ export class WorkspaceHubService {
           tasks: nextTasks,
         };
       });
-      if (updated) {
+      if (updated || isAgentTodoHubId(rootId)) {
         this.invalidateLinkCache();
-        void this.emitHubBadgeRefresh(rootId, { workspaceIds: [agent.workspaceId] });
-        this.scheduleAutoSummary(paseo, rootId);
+        void this.emitHubBadgeRefresh(rootId, {
+          workspaceIds: [agent.workspaceId],
+          agentIds: [agent.id],
+        });
+        if (updated) {
+          this.scheduleAutoSummary(paseo, rootId);
+        }
       }
       this.notifyChanged(rootId);
     }
