@@ -8,6 +8,7 @@ import {
   DecisionLinkSchema,
   DecisionOptionSchema,
   DecisionPrioritySchema,
+  MAX_DECISIONS_PER_AGENT,
 } from "../shared/schema.js";
 import {
   DECISION_CARD_ROUTING_SYSTEM_INSTRUCTIONS,
@@ -15,62 +16,51 @@ import {
   type DecisionBoardService,
 } from "./decision-service.js";
 
+const DecisionInputSchema = z.object({
+  id: z.string().min(1).max(80).describe("Stable id for this question."),
+  title: z.string().min(1).max(160).describe("Short question."),
+  summary: z.string().min(1).max(400).describe("One or two sentences for the collapsed row."),
+  detail: z.string().max(6_000).optional().describe("Markdown context, evidence and trade-offs."),
+  links: z.array(DecisionLinkSchema).max(12).optional().describe("HTTP(S) references."),
+  priority: DecisionPrioritySchema.optional().describe("Urgent items appear first."),
+  options: z
+    .array(DecisionOptionSchema)
+    .min(1)
+    .max(12)
+    .describe("Ordered alternatives. Omit 'Other' as custom input is built in."),
+  allowCustom: z.boolean().optional().describe("Defaults to true."),
+});
+
 export function createDecisionBoardTools(service: DecisionBoardService): AgentToolDefinition[] {
   const decisionUpsert = defineAgentTool({
     name: "decision_upsert",
-    title: "Decision Board: Add or update pending decision",
+    title: "Decision Board: Group independent questions or update pending items",
     description:
-      "Upsert a choice/approval item on Paseo's bottom Decision Card. Prefer this over ask_question or plain-text options whenever the user needs to choose a plan, approve an action, or decide across pending items. Pass a stable semantic `id` (e.g. `pr-795`, `release-foundation`, `ops-disk`) so later updates mutate in place; fill a crisp `summary`, substantive Markdown `detail` (context, trade-offs, impact, evidence), optional `links`, and clear `options` (mark one `recommended: true` when appropriate; omit 'Other' because custom input is built in).",
-    input: z.object({
-      id: z
-        .string()
-        .min(1)
-        .max(80)
-        .describe("Stable slug for this decision item, e.g. 'pr-795' or 'release-foundation'."),
-      title: z.string().min(1).max(160).describe("Short clear decision title."),
-      summary: z
-        .string()
-        .min(1)
-        .max(400)
-        .describe("1-2 sentence executive summary visible in the collapsed row."),
-      detail: z
-        .string()
-        .max(6_000)
+      "Decision Card for 2+ questions only. Group independent ones at wrap-up. Send the first at top level and the rest in additionalItems in one call. For one question, use plain text regardless of option count. Never split one question. A single item can only update a pending id.",
+    input: DecisionInputSchema.extend({
+      additionalItems: z
+        .array(DecisionInputSchema)
+        .max(MAX_DECISIONS_PER_AGENT - 1)
         .optional()
-        .describe(
-          "Full Markdown background, evidence, trade-offs, impact, and rollout/rollback notes shown when the user expands the item.",
-        ),
-      links: z
-        .array(DecisionLinkSchema)
-        .max(12)
-        .optional()
-        .describe("Optional clickable http/https references (PRs, issues, docs)."),
-      priority: DecisionPrioritySchema.optional().describe(
-        "'urgent' pins the item to the top with a danger tag; defaults to 'normal'.",
-      ),
-      options: z
-        .array(DecisionOptionSchema)
-        .min(1)
-        .max(12)
-        .describe(
-          "Ordered choices (`value`, `label`, optional `description`, optional `recommended`). Omit 'Other' because custom input is built in.",
-        ),
-      allowCustom: z
-        .boolean()
-        .optional()
-        .describe("Default true. Set false only if the answer must strictly be one listed option."),
+        .describe("Required for new decisions. Omit to edit one pending item."),
     }),
-    async execute(input, { agent }) {
+    async execute({ additionalItems = [], ...first }, { agent }) {
       try {
-        const res = await service.upsertDecision(agent.id, input);
-        let verb = "待决策项内容无变化";
-        if (res.created) {
-          verb = "已新增待决策项";
-        } else if (res.changed) {
-          verb = "已原地更新待决策项";
-        }
+        const { changes, snapshot } = await service.upsertDecisions(
+          agent.id,
+          [first, ...additionalItems],
+          {
+            updateOnly: additionalItems.length === 0,
+          },
+        );
+        const results = changes.map(({ created, changed, item }) => {
+          let verb = "待决策项内容无变化";
+          if (created) verb = "已新增待决策项";
+          else if (changed) verb = "已原地更新待决策项";
+          return `${verb} [${item.id}] (v${item.revision})`;
+        });
         return {
-          text: `${verb} [${res.item.id}] (v${res.item.revision})。当前卡片共 ${res.snapshot.pendingCount} 项待拍板、${res.snapshot.submittedCount} 项执行中。`,
+          text: `${results.join("、")}。当前卡片共 ${snapshot.pendingCount} 项待拍板、${snapshot.submittedCount} 项执行中。`,
         };
       } catch (err) {
         return {
@@ -133,8 +123,7 @@ export function attachDecisionBoardHooks(
 ): () => void {
   const tools = createDecisionBoardTools(service);
 
-  // 默认对所有前台对话挂载工具并注入极简决策卡路由提示（避免懒加载 MCP 场景被原生 ask_question 截胡）；
-  // 后台子 Agent 不挂载，避免污染或干扰主对话。
+  // 前台交互会话即使延迟加载 MCP 也能看到多项决策的使用条件。
   const removeOpen = server.addHook("agent.open.before", async ({ request }) => {
     if (request.background) return;
     if (request.reason === "resume" || request.reason === "import") {

@@ -94,7 +94,7 @@ export function registerInteractiveCardTools(options: RegisterInteractiveCardToo
       {
         title: "Show interactive live card",
         description:
-          'Create a persistent live card that can update in place (`view_update`). For one-shot charts, tables, plans, or code/diff/image views, an inline ```paseo-view fence in your reply is usually simpler. Always include substantive context inside the card (not buttons alone) plus a plain-text `fallback`, and keep key conclusions in normal reply text. Minimal example: `{"version":1,"title":"Plan","fallback":"1. Step A","sections":[{"items":[{"type":"checklist","variant":"steps","items":[{"label":"Step A","status":"pending"}]}]}]}`. Never use cards for blocking permission approvals or secret inputs. Returns { id, version }.',
+          'Create a persistent live card that can update in place (`view_update`). Use plain text for one question, even with multiple options. For one-shot charts, tables, plans, or code/diff/image views, an inline ```paseo-view fence in your reply is usually simpler. Always include substantive context inside the card (not buttons alone) plus a plain-text `fallback`, and keep key conclusions in normal reply text. Minimal example: `{"version":1,"title":"Plan","fallback":"1. Step A","sections":[{"items":[{"type":"checklist","variant":"steps","items":[{"label":"Step A","status":"pending"}]}]}]}`. Never use cards for blocking permission approvals or secret inputs. Returns { id, version }.',
         inputSchema: ViewShowInputShape,
         outputSchema: z.discriminatedUnion("ok", [CardVersionResult, InvalidViewResult]),
       },
