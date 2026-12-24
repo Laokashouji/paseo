@@ -229,6 +229,7 @@ const SideQuestionCardFooter = memo(function SideQuestionCardFooter({
     <View style={[styles.footer, hasDraftQuote ? styles.footerWithDraftQuote : null]}>
       <FormTextInput
         ref={inputRef}
+        size="sm"
         initialValue={followUp}
         onChangeText={onChangeText}
         onSubmitEditing={onSubmit}
@@ -237,7 +238,7 @@ const SideQuestionCardFooter = memo(function SideQuestionCardFooter({
         }
         returnKeyType="send"
         editable={!hasPending}
-        style={styles.followUpInput}
+        frameStyle={styles.followUpInputFrame}
         testID="side-question-followup-input"
       />
       <PressHighlight
@@ -820,19 +821,14 @@ const styles = StyleSheet.create((theme) => ({
   footerWithDraftQuote: {
     borderTopWidth: 0,
   },
-  followUpInput: {
+  followUpInputFrame: {
     flex: 1,
-    minHeight: 30,
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.foreground,
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
-    borderRadius: theme.borderRadius.lg,
-    backgroundColor: theme.colors.surface2,
+    minWidth: 0,
   },
   sendButton: {
     width: 28,
     height: 28,
+    flexShrink: 0,
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
