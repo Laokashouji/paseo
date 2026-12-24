@@ -67,6 +67,9 @@ function toWireTool(tool: PaseoToolDefinition): Tool {
 const INTERACTIVE_CARDS_MCP_INSTRUCTIONS =
   'In Paseo foreground chats, prefer a fenced ```paseo-view card (or live `view_show` when updating across turns) over raw Markdown tables or pasted dumps when presenting structured comparisons, charts, review/plan checklists (users can annotate items directly into their reply), multi-field forms, or workspace code/diff/CSV/JSON/screenshot views (use `source: { kind: "file" | "git_diff", ... }` instead of retyping file content). Read the `paseo-cards` skill for the concise schema.';
 
+const DECISION_BOARD_MCP_INSTRUCTIONS =
+  "In Paseo foreground chats, when the user needs to choose between plans/options or approve pending decisions, prefer `decision_upsert` to add/update items on the persistent bottom Decision Card (instead of one-off `ask_question` or plain-text option lists) and call `decision_remove` once resolved.";
+
 function createProgressNotifier(context?: McpToolContext): (() => void) | undefined {
   const progressToken = context?.mcpReq?._meta?.progressToken;
   if (progressToken === undefined) {
@@ -103,11 +106,18 @@ export function createPaseoMcpServer(
   info: { name: string; version: string },
   options?: { callerProviderAdapter?: string; interceptListTools: boolean },
 ): McpServer {
+  const instructionParts: string[] = [];
+  if (catalog.tools.has(INTERACTIVE_CARD_TOOL_NAMES.show)) {
+    instructionParts.push(INTERACTIVE_CARDS_MCP_INSTRUCTIONS);
+  }
+  if (catalog.tools.has("decision_upsert")) {
+    instructionParts.push(DECISION_BOARD_MCP_INSTRUCTIONS);
+  }
+  const instructions = instructionParts.length > 0 ? instructionParts.join("\n\n") : undefined;
+
   const server = new McpServer(info, {
     capabilities: { tools: {} },
-    ...(catalog.tools.has(INTERACTIVE_CARD_TOOL_NAMES.show)
-      ? { instructions: INTERACTIVE_CARDS_MCP_INSTRUCTIONS }
-      : {}),
+    ...(instructions ? { instructions } : {}),
   });
   const registeredTools: PaseoToolDefinition[] = [];
   for (const tool of catalog.tools.values()) {

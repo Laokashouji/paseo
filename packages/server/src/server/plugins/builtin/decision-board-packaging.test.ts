@@ -56,6 +56,7 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
   process.env.PASEO_DECISION_BOARD_DIR = stateDir;
 
   const receivedPrompts: AgentPromptInput[] = [];
+  const receivedSystemPrompts: Array<string | undefined> = [];
   let releaseSubmittedTurn: (() => void) | null = null;
   const submittedTurnGate = new Promise<void>((resolve) => {
     releaseSubmittedTurn = resolve;
@@ -68,6 +69,7 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
       onStartTurn(prompt, config) {
         if (config.title === "decision-board-e2e-agent") {
           receivedPrompts.push(prompt);
+          receivedSystemPrompts.push(config.pluginAppendSystemPrompt?.join("\n"));
         }
       },
       async beforeTurnComplete(prompt) {
@@ -101,11 +103,14 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
       title: "decision-board-e2e-agent",
     });
 
-    // 1. 决策卡为空时零注入
+    // 1. 决策卡为空时零轮次 reminder 注入，但系统提示词已携带决策卡默认路由指引
     await client.sendMessage(agent.id, "空卡片普通对话");
     await client.waitForFinish(agent.id, 10_000);
     expect(receivedPrompts).toHaveLength(1);
     expect(promptToStrings(receivedPrompts[0]!).join("\n")).not.toContain("<system-reminder>");
+    expect(receivedSystemPrompts[0]).toContain("decision_upsert");
+    expect(receivedSystemPrompts[0]).toContain("decision_remove");
+    expect(receivedSystemPrompts[0]).toContain("底部常驻决策卡");
 
     // 2. 通过 Agent 工具路径写入待决策项（模拟真实 Agent 调用 decision_upsert）
     const { DecisionBoardService } =
