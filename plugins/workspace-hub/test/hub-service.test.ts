@@ -1349,11 +1349,12 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
       paseo,
     };
 
-    // 未开启前调 hub_get_tasks 会给出明确提示指向 hub_enable
+    // 未开启工作项且 0 待办时调 hub_get_tasks 友好提示暂无待办并引导 hub_create_task / hub_enable
     const getBefore = await openRes.tools
       .find((t) => t.name === "hub_get_tasks")!
       .execute({}, toolCtx);
-    expect(getBefore.isError).toBe(true);
+    expect(getBefore.isError).toBeUndefined();
+    expect(getBefore.text).toContain("暂无待办");
     expect(getBefore.text).toContain("hub_enable");
 
     // 同一轮直接调 hub_enable 开启并设为当前主对话：自动识别同区其他对话，不给主对话重复建任务
@@ -2199,7 +2200,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     expect(afterArchive.tasks.find((t) => t.id === mrTask.id)?.status).toBe("watching");
   });
 
-  test("injects concise todo routing prompt and auto-enables work item when calling hub_propose_tasks or hub_create_task directly", async () => {
+  test("injects concise todo routing prompt and lazily initializes personal todo board when calling hub_propose_tasks or hub_create_task directly", async () => {
     const dirA = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-auto-todo-a-"));
     const dirB = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-auto-todo-b-"));
     tempDirs.push(dirA, dirB);
@@ -2316,7 +2317,7 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     const proposeTool = openRes.tools.find((t) => t.name === "hub_propose_tasks")!;
     const createTool = openRes.tools.find((t) => t.name === "hub_create_task")!;
 
-    // 1. 未开启工作项时直接调用 hub_propose_tasks：自动开启默认工作项并返回合规 proposal 载荷
+    // 1. 普通对话直接调用 hub_propose_tasks：仅初始化该对话专属的单对话待办账本（mode="todo"），不开启多对话工作项
     const proposeRes = await proposeTool.execute(
       {
         items: [
@@ -2340,13 +2341,14 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
     expect(proposePayload.kind).toBe("workspace-hub.proposal");
     expect(proposePayload.items).toHaveLength(2);
     expect(proposePayload.autoEnabledHub).toEqual({
-      hubId: "wks_fresh",
-      title: "fmkit E2E 调研",
-      mode: "workspace_default",
+      hubId: "todo_agent_fresh",
+      title: "当前对话待办",
+      mode: "agent_todo",
     });
-    expect(activations.some((a) => a.hubId === "wks_fresh" && a.enabled)).toBe(true);
+    expect(await service.listHubs()).toEqual([]);
 
-    // 2. 多工作项共享区已有独立工作项 hub_existing，另一无关对话直接调 hub_create_task 时新建独立工作项，不污染已有工作项
+    // 2. 多工作项共享区已有独立工作项 hub_existing，另一无关对话直接调 hub_create_task 记普通待办：
+    // 落到个人 todo_agent_independent，不开启新 Hub，也不污染已有「质量专项」
     const existingHub = await service.createHub(paseo, {
       title: "质量专项",
       homeWorkspaceId: "wks_multi",
@@ -2368,23 +2370,391 @@ describe("WorkspaceHubService task CRUD, incremental reminder and real git integ
         hubId: string;
         title: string;
         mode: string;
-        otherWorkspaceHubs?: Array<{ hubId: string; title: string }>;
       };
     };
     expect(createPayload.ok).toBe(true);
-    expect(createPayload.autoEnabledHub?.mode).toBe("dedicated_work_item");
-    expect(createPayload.autoEnabledHub?.title).toBe("独立待办探索对话");
-    expect(createPayload.autoEnabledHub?.hubId).not.toBe(existingHub.hubId);
-    expect(createPayload.autoEnabledHub?.otherWorkspaceHubs).toEqual([
-      { hubId: existingHub.hubId, title: "质量专项" },
-    ]);
+    expect(createPayload.code).toBe("T1");
+    expect(createPayload.autoEnabledHub).toEqual({
+      hubId: "todo_agent_independent",
+      title: "当前对话待办",
+      mode: "agent_todo",
+    });
+    expect(activations.some((a) => a.hubId === "todo_agent_independent" && a.enabled)).toBe(true);
 
-    // 确认已有「质量专项」未被污染
+    // 确认已有「质量专项」未被污染，且 listHubs() 仍只包含多对话工作项「质量专项」
     const existingAfter = await service.buildSnapshot(paseo, "wks_multi", {
       hubId: existingHub.hubId,
       readOnly: true,
     });
     expect(existingAfter.tasks.some((t) => t.title.includes("AppBridge"))).toBe(false);
+    expect((await service.listHubs()).map((h) => h.hubId)).toEqual([existingHub.hubId]);
+  });
+
+  test("decouples single-conversation personal todos from multi-conversation hubs with isolated prompts and sidebar badges", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-personal-todo-"));
+    tempDirs.push(dir);
+
+    const now = new Date().toISOString();
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_solo",
+          projectId: "proj_solo",
+          projectDisplayName: "Solo",
+          workspaceDirectory: dir,
+          title: "普通工作空间",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "agent_solo_a",
+          workspaceId: "wks_solo",
+          provider: "antigravity",
+          status: "running",
+          model: "gemini-4-neon",
+          title: "排查首帧耗时",
+          cwd: dir,
+          background: false,
+          updatedAt: now,
+        },
+        {
+          id: "agent_solo_b",
+          workspaceId: "wks_solo",
+          provider: "codex",
+          status: "idle",
+          model: "gpt-6.3-astra",
+          title: "同区无关答疑",
+          cwd: dir,
+          background: false,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const service = createService();
+    const hooks = new Map<
+      string,
+      (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>
+    >();
+    attachHubHooks(
+      {
+        addHook(
+          name: string,
+          fn: (payload: unknown, ctx: { paseo: PaseoApi }) => Promise<unknown>,
+        ) {
+          hooks.set(name, fn);
+          return () => hooks.delete(name);
+        },
+      } as unknown as Parameters<typeof attachHubHooks>[0],
+      service,
+    );
+
+    // 1. 0 待办时：零落盘、零提示词注入、侧边栏与胶囊 badge 为 null，快照标明 mode="todo"
+    const emptySnap = await service.buildSnapshot(paseo, "wks_solo", { agentId: "agent_solo_a" });
+    expect(emptySnap.enabled).toBe(false);
+    expect(emptySnap.mode).toBe("todo");
+    expect(emptySnap.ownerAgentId).toBe("agent_solo_a");
+    expect(await service.getBadge(paseo, "wks_solo", "agent_solo_a")).toBeNull();
+    expect(await service.getBadge(paseo, "wks_solo")).toBeNull();
+    expect(
+      await service.buildIncrementalPromptReminder(paseo, {
+        workspaceId: "wks_solo",
+        agentId: "agent_solo_a",
+      }),
+    ).toBeNull();
+
+    // 2. 通过 UI 快捷新建单对话待办（直接传 workspaceId + agentId）：自动创建 todo_agent_solo_a
+    const created = await service.createTask(paseo, {
+      workspaceId: "wks_solo",
+      title: "补充首帧埋点耗时统计",
+      status: "todo",
+      agentId: "agent_solo_a",
+    });
+    expect(created.code).toBe("T1");
+    expect(created.snapshot.enabled).toBe(true);
+    expect(created.snapshot.mode).toBe("todo");
+    expect(created.snapshot.ownerAgentId).toBe("agent_solo_a");
+    expect(created.snapshot.tasks).toHaveLength(1);
+    expect(await service.listHubs()).toEqual([]);
+
+    // 3. 胶囊 badge 与左侧工作空间行 badge 均展示该待办，同区无关对话完全隔离
+    const agentBadge = await service.getBadge(paseo, "wks_solo", "agent_solo_a");
+    expect(agentBadge?.mode).toBe("todo");
+    expect(agentBadge?.badgeKind).toBe("todo");
+    expect(agentBadge?.todoCount).toBe(1);
+
+    const sidebarBadge = await service.getBadge(paseo, "wks_solo");
+    expect(sidebarBadge?.mode).toBe("todo");
+    expect(sidebarBadge?.badgeKind).toBe("todo");
+    expect(sidebarBadge?.todoCount).toBe(1);
+    expect(sidebarBadge?.compactLabel).toContain("1 待推进");
+
+    const siblingSnap = await service.buildSnapshot(paseo, "wks_solo", { agentId: "agent_solo_b" });
+    expect(siblingSnap.enabled).toBe(false);
+    expect(siblingSnap.tasks).toEqual([]);
+    expect(await service.getBadge(paseo, "wks_solo", "agent_solo_b")).toBeNull();
+    expect(
+      await service.buildIncrementalPromptReminder(paseo, {
+        workspaceId: "wks_solo",
+        agentId: "agent_solo_b",
+      }),
+    ).toBeNull();
+
+    // 4. 仅给归属对话注入极简 [当前对话待办] 提醒，不注入主对话指令与概览字段
+    const reminder = await service.buildIncrementalPromptReminder(paseo, {
+      workspaceId: "wks_solo",
+      agentId: "agent_solo_a",
+    });
+    expect(reminder).toContain("[当前对话待办 · rev");
+    expect(reminder).toContain("[T1] 补充首帧埋点耗时统计");
+    expect(reminder).not.toContain("主对话");
+    expect(reminder).not.toContain("概览：");
+
+    const openRes = (await hooks.get("agent.open.before")!(
+      {
+        request: {
+          agentId: "agent_solo_a",
+          workspaceId: "wks_solo",
+          background: false,
+          purpose: "interactive",
+          capabilities: { appendSystemPrompt: true },
+          labels: {},
+          metadata: {},
+          tools: [],
+        },
+      },
+      { paseo },
+    )) as {
+      tools: Array<{
+        name: string;
+        execute: (
+          input: unknown,
+          ctx: { agent: { id: string; workspaceId: string; title: string }; paseo: PaseoApi },
+        ) => Promise<{ text: string; isError?: boolean }>;
+      }>;
+      appendSystemPrompt?: string[];
+    };
+    expect(openRes.appendSystemPrompt).toEqual([TODO_ROUTING_SYSTEM_INSTRUCTIONS]);
+    expect(openRes.appendSystemPrompt).not.toContain(COORDINATOR_SYSTEM_INSTRUCTIONS);
+
+    // 5. todo 模式下调用仅限多对话工作项的 hub_update_task 字段会明确拒绝
+    const updateTool = openRes.tools.find((t) => t.name === "hub_update_task")!;
+    const badMeta = await updateTool.execute(
+      { addConstraint: "禁止修改公共接口" },
+      { agent: { id: "agent_solo_a", workspaceId: "wks_solo", title: "排查首帧耗时" }, paseo },
+    );
+    expect(badMeta.isError).toBe(true);
+    expect(badMeta.text).toContain("hub_enable");
+
+    // 6. 原生子对话不会被吸入单对话待办账本
+    await service.handleAgentCreateAfter(paseo, {
+      id: "agent_native_child",
+      workspaceId: "wks_solo",
+      background: false,
+      title: "原生子对话",
+      labels: { "paseo.parent_agent_id": "agent_solo_a" },
+    });
+    const afterChild = await service.buildSnapshot(paseo, "wks_solo", { agentId: "agent_solo_a" });
+    expect(afterChild.tasks).toHaveLength(1);
+
+    // 7. 全部完成后左侧边栏徽章清空；删除最后一条后不误标 dismissed，可立刻再新建
+    await service.updateTask(paseo, {
+      workspaceId: created.snapshot.hubId,
+      taskId: created.taskId,
+      status: "done",
+    });
+    expect(await service.getBadge(paseo, "wks_solo")).toBeNull();
+
+    await service.deleteTask(paseo, {
+      workspaceId: created.snapshot.hubId,
+      taskId: created.taskId,
+    });
+    const recreated = await service.createTask(paseo, {
+      workspaceId: "wks_solo",
+      title: "补一条新的单对话待办",
+      status: "in_progress",
+      agentId: "agent_solo_a",
+    });
+    expect(recreated.snapshot.mode).toBe("todo");
+    expect((await service.getBadge(paseo, "wks_solo"))?.inProgressCount).toBe(1);
+
+    // 8. 归档该普通对话后，左侧边栏徽章自动清空
+    const rawAgents = (await paseo.agents.list({ scope: "active" })).entries;
+    const soloEntry = rawAgents.find((e) => e.agent.id === "agent_solo_a");
+    if (soloEntry) {
+      // 从模拟活跃列表移除模拟归档态
+      const origAgentsList = paseo.agents.list;
+      paseo.agents.list = async (opts) => {
+        const res = await origAgentsList(opts);
+        return {
+          ...res,
+          entries: res.entries.filter((e) => e.agent.id !== "agent_solo_a"),
+        };
+      };
+    }
+    await service.handleAgentArchiveAfter(paseo, {
+      id: "agent_solo_a",
+      workspaceId: "wks_solo",
+      background: false,
+    });
+    expect(await service.getBadge(paseo, "wks_solo")).toBeNull();
+  });
+
+  test("migrates personal todos and proposals seamlessly into target Hub on joinHub/createHub/setHubEnabled without double counting", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-hub-migrate-todo-"));
+    tempDirs.push(dir);
+
+    const now = new Date().toISOString();
+    const paseo = createMockPaseoApi({
+      workspaces: [
+        {
+          id: "wks_mig",
+          projectId: "proj_mig",
+          projectDisplayName: "Migrate",
+          workspaceDirectory: dir,
+          title: "升级迁移工作空间",
+          branch: null,
+        },
+      ],
+      agents: [
+        {
+          id: "agent_hub_lead",
+          workspaceId: "wks_mig",
+          provider: "codex",
+          status: "running",
+          model: "gpt-6.3-astra",
+          title: "已有工作项主对话",
+          cwd: dir,
+          background: false,
+          updatedAt: now,
+        },
+        {
+          id: "agent_todo_user",
+          workspaceId: "wks_mig",
+          provider: "antigravity",
+          status: "running",
+          model: "gemini-4-neon",
+          title: "先记待办再升级",
+          cwd: dir,
+          background: false,
+          updatedAt: now,
+        },
+        {
+          id: "agent_solo_stay",
+          workspaceId: "wks_mig",
+          provider: "claude",
+          status: "idle",
+          model: "sonnet",
+          title: "保持独立的普通对话",
+          cwd: dir,
+          background: false,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const service = createService();
+
+    // 1. 同工作区已存在一个独立工作项（已占 T1）
+    const existingHub = await service.createHub(paseo, {
+      title: "性能优化专项",
+      homeWorkspaceId: "wks_mig",
+      initialAgentId: "agent_hub_lead",
+      setAsCoordinator: true,
+    });
+    await service.createTask(paseo, {
+      workspaceId: existingHub.hubId,
+      title: "已有任务一",
+      status: "in_progress",
+      agentId: "agent_hub_lead",
+    });
+
+    // 2. agent_todo_user 在未加入工作项时，创建父待办 T1、子待办 T1.1 及候选待办卡片
+    const parentTodo = await service.createTask(paseo, {
+      workspaceId: "wks_mig",
+      title: "梳理慢查询列表",
+      status: "todo",
+      agentId: "agent_todo_user",
+    });
+    const subTodo = await service.createTask(paseo, {
+      workspaceId: parentTodo.snapshot.hubId,
+      title: "导出 Top10 SQL",
+      parentTaskId: parentTodo.taskId,
+      status: "todo",
+      agentId: "agent_todo_user",
+    });
+    expect(subTodo.code).toBe("T1.1");
+
+    const proposal = await service.proposeTasks(paseo, {
+      workspaceId: parentTodo.snapshot.hubId,
+      agentId: "agent_todo_user",
+      items: [{ title: "补齐索引覆盖测试" }, { title: "观察线上回落趋势" }],
+    });
+    await service.acceptProposedTasks(paseo, {
+      workspaceId: proposal.workspaceId,
+      proposalId: proposal.id,
+      itemIds: [proposal.items[0]!.id],
+      agentId: "agent_todo_user",
+    });
+
+    // 3. agent_solo_stay 也在同一工作区记了一条独立待办（不应污染 existingHub）
+    const stayTodo = await service.createTask(paseo, {
+      workspaceId: "wks_mig",
+      title: "临时核对配置项",
+      status: "todo",
+      agentId: "agent_solo_stay",
+    });
+    expect(stayTodo.snapshot.mode).toBe("todo");
+    expect(stayTodo.snapshot.hubId).toBe("todo_agent_solo_stay");
+
+    // 4. agent_todo_user 加入 existingHub：原有父子待办与候选卡片平滑迁移且重编号不冲突
+    const joined = await service.joinHub(paseo, {
+      hubId: existingHub.hubId,
+      agentId: "agent_todo_user",
+      workspaceId: "wks_mig",
+    });
+    expect(joined.mode).toBe("hub");
+    const migratedParent = joined.tasks.find((t) => t.title === "梳理慢查询列表")!;
+    const migratedSub = joined.tasks.find((t) => t.title === "导出 Top10 SQL")!;
+    const migratedAccepted = joined.tasks.find((t) => t.title === "补齐索引覆盖测试")!;
+    expect(migratedParent).toBeDefined();
+    expect(migratedParent.code).not.toBe("T1");
+    expect(migratedSub.parentTaskId).toBe(migratedParent.id);
+    expect(migratedSub.code).toBe(`${migratedParent.code}.1`);
+    expect(migratedAccepted).toBeDefined();
+
+    // 旧的 todo_agent_todo_user 查询自动路由到已迁移的目标 Hub，且已接受编码同步重映射
+    const legacyCardSnap = await service.buildSnapshot(paseo, proposal.workspaceId);
+    expect(legacyCardSnap.hubId).toBe(existingHub.hubId);
+    const migratedProposal = legacyCardSnap.proposals.find((p) => p.id === proposal.id)!;
+    expect(migratedProposal.createdTaskCodes[proposal.items[0]!.id]).toBe(migratedAccepted.code);
+
+    // 未勾选的第二项仍可通过原 proposal.workspaceId 正常加入目标 Hub
+    const secondAccept = await service.acceptProposedTasks(paseo, {
+      workspaceId: proposal.workspaceId,
+      proposalId: proposal.id,
+      itemIds: [proposal.items[1]!.id],
+      agentId: "agent_todo_user",
+    });
+    expect(secondAccept.createdCodes).toHaveLength(1);
+    expect(secondAccept.snapshot.hubId).toBe(existingHub.hubId);
+    expect(secondAccept.snapshot.tasks.some((t) => t.title === "观察线上回落趋势")).toBe(true);
+
+    // 5. 侧边栏徽章不重复计数：existingHub 含 1 进行中 + 4 待推进，agent_solo_stay 含 1 待推进 -> 共 1 进行中 + 5 待推进
+    const sidebarAfterJoin = await service.getBadge(paseo, "wks_mig");
+    expect(sidebarAfterJoin?.inProgressCount).toBe(1);
+    expect(sidebarAfterJoin?.todoCount).toBe(5);
+
+    // 6. agent_solo_stay 通过 createHub 升级为独立工作项：个人待办平滑带入且与 existingHub 隔离
+    const upgraded = await service.createHub(paseo, {
+      title: "配置治理专项",
+      homeWorkspaceId: "wks_mig",
+      initialAgentId: "agent_solo_stay",
+    });
+    expect(upgraded.mode).toBe("hub");
+    expect(upgraded.tasks.some((t) => t.title === "临时核对配置项")).toBe(true);
+    expect(upgraded.tasks.some((t) => t.title === "梳理慢查询列表")).toBe(false);
   });
 
   test("createTask, assignTaskAgent, and joinHub never reload idle agents and skip redundant leading snapshot", async () => {

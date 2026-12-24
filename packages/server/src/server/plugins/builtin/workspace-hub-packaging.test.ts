@@ -321,3 +321,98 @@ test("session agent creation with subscribeParent wakes the parent agent on chil
     await daemon.close();
   }
 }, 90_000);
+
+test("workspace-hub supports standalone single-conversation todos without enabling a multi-agent hub", async () => {
+  const { builtinRoot } = await copyIsolatedWorkspaceHubPlugin();
+  const stateDir = await createTempDir("paseo-hub-solo-todo-state-");
+  const workDir = await createTempDir("paseo-hub-solo-todo-cwd-");
+
+  const prevHubDir = process.env.PASEO_WORKSPACE_HUB_DIR;
+  process.env.PASEO_WORKSPACE_HUB_DIR = stateDir;
+
+  const receivedByTitle = new Map<string, AgentPromptInput[]>();
+  const daemon = await createTestPaseoDaemon({
+    daemonVersion: "0.22.509",
+    pluginsEnabled: false,
+    builtinPlugins: new BuiltinPluginLoader(builtinRoot, ["workspace-hub"]),
+    agentClients: createTestAgentClients({
+      onStartTurn(prompt, config) {
+        const key = config.title ?? "unknown";
+        const list = receivedByTitle.get(key) ?? [];
+        list.push(prompt);
+        receivedByTitle.set(key, list);
+      },
+    }),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.22.509",
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+
+    const createdWs = await client.createWorkspace({
+      source: { kind: "directory", path: workDir },
+      title: "单对话待办验收",
+    });
+    const workspaceId = createdWs.workspace!.id;
+
+    const owner = await client.createAgent({
+      provider: "claude",
+      cwd: workDir,
+      workspaceId,
+      title: "solo-todo-owner",
+    });
+    const sibling = await client.createAgent({
+      provider: "claude",
+      cwd: workDir,
+      workspaceId,
+      title: "solo-todo-sibling",
+    });
+
+    // 1. 不开启多对话工作项，直接对普通对话新建一条个人待办
+    const created = (await client.invokePluginRpc("workspace-hub", "hub.create_task", {
+      workspaceId,
+      title: "检查单对话待办隔离",
+      status: "todo",
+      agentId: owner.id,
+    })) as { code: string; snapshot: { mode: string; enabled: boolean; hubId: string } };
+    expect(created.code).toBe("T1");
+    expect(created.snapshot.enabled).toBe(true);
+    expect(created.snapshot.mode).toBe("todo");
+
+    const hubs = (await client.invokePluginRpc("workspace-hub", "hub.list_hubs", {})) as {
+      hubs: unknown[];
+    };
+    expect(hubs.hubs).toEqual([]);
+
+    const wsBadge = (await client.invokePluginRpc("workspace-hub", "hub.get_badge", {
+      workspaceId,
+    })) as { mode: string; badgeKind: string; todoCount: number } | null;
+    expect(wsBadge?.mode).toBe("todo");
+    expect(wsBadge?.badgeKind).toBe("todo");
+    expect(wsBadge?.todoCount).toBe(1);
+
+    // 2. 仅归属对话收到极简单对话待办注入，同工作区旁路对话零注入
+    await client.sendMessage(owner.id, "开始推进待办");
+    await client.waitForFinish(owner.id, 10_000);
+    await client.sendMessage(sibling.id, "普通答疑消息");
+    await client.waitForFinish(sibling.id, 10_000);
+
+    const ownerJoined = promptToStrings(receivedByTitle.get("solo-todo-owner")![0]!).join("\n");
+    const siblingJoined = promptToStrings(receivedByTitle.get("solo-todo-sibling")![0]!).join("\n");
+    expect(ownerJoined).toContain("[当前对话待办 · rev");
+    expect(ownerJoined).toContain("检查单对话待办隔离");
+    expect(siblingJoined).not.toContain("<system-reminder>");
+  } finally {
+    await client.close();
+    await daemon.close();
+    if (prevHubDir === undefined) {
+      delete process.env.PASEO_WORKSPACE_HUB_DIR;
+    } else {
+      process.env.PASEO_WORKSPACE_HUB_DIR = prevHubDir;
+    }
+  }
+}, 90_000);

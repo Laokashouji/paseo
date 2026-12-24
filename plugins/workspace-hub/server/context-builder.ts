@@ -73,6 +73,7 @@ export function shouldInjectReminderForState(
   agentId: string,
 ): boolean {
   if (!state || !state.enabled) return false;
+  if (state.mode === "todo" && state.tasks.length === 0) return false;
   const lastRev = state.lastInjectedRevisionByAgent[agentId] ?? 0;
   return lastRev < state.revision;
 }
@@ -99,7 +100,7 @@ function formatReminderTaskLine(
  * 模型看不到 hub_* 工具描述而被外部技能截胡「创建待办」意图。
  */
 export const TODO_ROUTING_SYSTEM_INSTRUCTIONS =
-  "在 Paseo 环境中，当用户要求创建/记录待办、列出待办清单或一步步推进多件事项时，默认使用 Paseo 任务板工具（hub_propose_tasks 展示可勾选待办清单，或 hub_create_task 直接建任务；未开启工作项时会自动启用），除非用户明确指定了其他方式。";
+  "在 Paseo 环境中，当用户要求创建/记录待办、列出待办清单或一步步推进多件事项时，默认使用 Paseo 待办工具（hub_propose_tasks 展示可勾选待办清单，或 hub_create_task 直接记录待办；普通对话会轻量记在当前对话待办里，无需开启多对话工作项），除非用户明确指定了其他方式。";
 
 /**
  * 主对话的「偏紧版 A」分工约定：保留完整执行权限，但默认将耗时独立工作拆派出去，
@@ -117,6 +118,44 @@ export const COORDINATOR_SYSTEM_INSTRUCTIONS = [
  * 构建极简增量 <system-reminder> 文本（严格控制体积，避免淹没主对话或浪费 token）。
  * 仅在首次进入或任务板 revision 递增后随用户消息附带一次。
  */
+function buildTodoPromptReminder(
+  state: StoredHubState,
+  agentId: string,
+  taskCodeById: Map<string, string>,
+  activeTasks: readonly StoredTask[],
+  watchingTasks: readonly StoredTask[],
+  doneCount: number,
+): string {
+  const lines: string[] = ["<system-reminder>", `[当前对话待办 · rev ${state.revision}]`];
+  if (activeTasks.length > 0) {
+    lines.push("未完成待办：");
+    for (const t of activeTasks.slice(0, 12)) {
+      lines.push(formatReminderTaskLine(t, agentId, taskCodeById));
+    }
+    if (activeTasks.length > 12) {
+      lines.push(`- …其余 ${activeTasks.length - 12} 条待办可调用 hub_get_tasks 查看`);
+    }
+  }
+  if (watchingTasks.length > 0) {
+    const preview = watchingTasks
+      .slice(0, 5)
+      .map((t) => `[${t.code}] ${truncate(t.title, 20)}`)
+      .join("、");
+    const extra = watchingTasks.length > 5 ? "等" : "";
+    lines.push(
+      `观察中待办：${watchingTasks.length} 条（${preview}${extra}；本轮已收口，待条件成熟或用户提及时再复查）`,
+    );
+  }
+  if (doneCount > 0) {
+    lines.push(`已完成待办：${doneCount} 条`);
+  }
+  lines.push(
+    "协作要求：以上为当前对话的轻量待办清单，请勿在回复中复读本标签。推进、阻塞、挂观察或完成待办时调用 hub_update_task 更新状态（in_progress / blocked / watching / done）；列出多件待办让用户勾选时调用 hub_propose_tasks。",
+    "</system-reminder>",
+  );
+  return lines.join("\n");
+}
+
 export function buildWorkspacePromptReminder(input: {
   state: StoredHubState;
   agentId: string;
@@ -125,10 +164,25 @@ export function buildWorkspacePromptReminder(input: {
   isExternalAgent?: boolean;
 }): string {
   const { state, agentId } = input;
+  const taskCodeById = new Map(state.tasks.map((t) => [t.id, t.code]));
+  const activeTasks = state.tasks.filter((t) => t.status !== "done" && t.status !== "watching");
+  const watchingTasks = state.tasks.filter((t) => t.status === "watching");
+  const doneCount = state.tasks.filter((t) => t.status === "done").length;
+
+  if (state.mode === "todo") {
+    return buildTodoPromptReminder(
+      state,
+      agentId,
+      taskCodeById,
+      activeTasks,
+      watchingTasks,
+      doneCount,
+    );
+  }
+
   const title = state.title?.trim() || input.workspaceTitle?.trim() || state.rootWorkspaceId;
   const goal = state.goal.trim();
   const isCoordinator = input.isCoordinator ?? state.coordinatorAgentId === agentId;
-  const taskCodeById = new Map(state.tasks.map((t) => [t.id, t.code]));
   const headerTag = input.isExternalAgent ? `${title}（跨区关联）` : title;
 
   const lines: string[] = [
@@ -148,10 +202,6 @@ export function buildWorkspacePromptReminder(input: {
       lines.push(`- ${truncate(c.text, 120)}`);
     }
   }
-
-  const activeTasks = state.tasks.filter((t) => t.status !== "done" && t.status !== "watching");
-  const watchingTasks = state.tasks.filter((t) => t.status === "watching");
-  const doneCount = state.tasks.filter((t) => t.status === "done").length;
 
   if (activeTasks.length > 0) {
     lines.push("未完成任务：");
@@ -219,6 +269,18 @@ function formatUnassignedAgentLine(
 }
 
 export function formatTasksForTool(snapshot: HubSnapshot, callerAgentId: string): string {
+  if (snapshot.mode === "todo") {
+    const lines: string[] = [`当前对话待办（rev ${snapshot.revision}）：`];
+    if (snapshot.tasks.length === 0) {
+      lines.push("（暂无待办）");
+    } else {
+      for (const t of snapshot.tasks) {
+        lines.push(...formatTaskLinesForTool(t, callerAgentId));
+      }
+    }
+    return lines.join("\n");
+  }
+
   if (!snapshot.enabled) {
     return "当前工作空间尚未开启 Workspace Hub 任务协同。";
   }

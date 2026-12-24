@@ -60,19 +60,25 @@ async function resolveAgentHubRoot(
   service: WorkspaceHubService,
   paseo: PaseoApi,
   agent: { id: string; workspaceId: string | null },
-): Promise<string | null> {
-  const resolved = await service.resolveHubRootForAgent(paseo, {
-    agentId: agent.id,
-    workspaceId: agent.workspaceId,
-  });
-  return resolved?.rootId ?? null;
+  options?: { includeTodo?: boolean },
+): Promise<{ rootId: string; mode: "todo" | "hub" } | null> {
+  const resolved = await service.resolveHubRootForAgent(
+    paseo,
+    {
+      agentId: agent.id,
+      workspaceId: agent.workspaceId,
+    },
+    options,
+  );
+  return resolved ? { rootId: resolved.rootId, mode: resolved.mode } : null;
 }
 
 type EnsuredTodoHub =
   | {
       rootId: string;
+      mode: "todo" | "hub";
       autoEnabled: boolean;
-      autoEnabledMode?: "workspace_default" | "dedicated_work_item";
+      autoEnabledMode?: "agent_todo" | "workspace_default" | "dedicated_work_item";
       hubTitle?: string;
       otherWorkspaceHubs?: Array<{ hubId: string; title: string }>;
     }
@@ -82,10 +88,28 @@ async function ensureAgentHubRootForTodo(
   service: WorkspaceHubService,
   paseo: PaseoApi,
   agent: { id: string; workspaceId: string | null; title?: string | null },
+  options?: { requireMultiAgentHub?: boolean },
 ): Promise<EnsuredTodoHub> {
-  const existingRoot = await resolveAgentHubRoot(service, paseo, agent);
-  if (existingRoot) {
-    return { rootId: existingRoot, autoEnabled: false };
+  const existing = await resolveAgentHubRoot(service, paseo, agent, {
+    includeTodo: !options?.requireMultiAgentHub,
+  });
+  if (existing) {
+    return { rootId: existing.rootId, mode: existing.mode, autoEnabled: false };
+  }
+
+  // 普通对话记待办：默认仅初始化当前对话专属的轻量待办账本（mode="todo"），
+  // 绝不顺带开启多对话工作项、不扫描同区其他对话、不触发概览模型。
+  if (!options?.requireMultiAgentHub) {
+    const todo = await service.ensureAgentTodoHub(paseo, {
+      agentId: agent.id,
+      workspaceId: agent.workspaceId,
+    });
+    return {
+      rootId: todo.hubId,
+      mode: "todo",
+      autoEnabled: todo.created,
+      ...(todo.created ? { autoEnabledMode: "agent_todo" as const, hubTitle: "当前对话待办" } : {}),
+    };
   }
 
   const workspaceId = agent.workspaceId?.trim() || null;
@@ -107,6 +131,7 @@ async function ensureAgentHubRootForTodo(
     });
     return {
       rootId: snap.hubId || snap.rootWorkspaceId,
+      mode: "hub",
       autoEnabled: true,
       autoEnabledMode: "workspace_default",
       hubTitle: snap.title,
@@ -121,6 +146,7 @@ async function ensureAgentHubRootForTodo(
   });
   return {
     rootId: snap.hubId || snap.rootWorkspaceId,
+    mode: "hub",
     autoEnabled: true,
     autoEnabledMode: "dedicated_work_item",
     hubTitle: snap.title,
@@ -308,6 +334,75 @@ async function executeHubEnableToggle(
   };
 }
 
+async function applyHubLevelMetadataUpdates(params: {
+  service: WorkspaceHubService;
+  paseo: PaseoApi;
+  rootId: string;
+  mode: "todo" | "hub";
+  agentId: string;
+  author: string;
+  input: {
+    addConstraint?: string;
+    workspaceSummary?: string;
+    linkAgent?: string;
+    unlinkAgent?: string;
+  };
+}): Promise<{ messages: string[]; errorText?: string }> {
+  const { service, paseo, rootId, mode, agentId, author, input } = params;
+  const messages: string[] = [];
+
+  if (input.addConstraint?.trim()) {
+    if (mode === "todo") {
+      return {
+        messages,
+        errorText:
+          "当前为单对话待办模式，不支持工作区置顶约束；如需多对话共享约束，请先调用 hub_enable 开启工作项。",
+      };
+    }
+    await service.addConstraint(
+      paseo,
+      { workspaceId: rootId, text: input.addConstraint.trim(), author },
+      agentId,
+    );
+    messages.push("已新增工作空间置顶约束。");
+  }
+
+  if (input.workspaceSummary?.trim()) {
+    if (mode === "todo") {
+      return { messages, errorText: "当前为单对话待办模式，无需维护工作区概览。" };
+    }
+    await service.updateBrief(
+      paseo,
+      { workspaceId: rootId, goal: input.workspaceSummary.trim() },
+      agentId,
+    );
+    messages.push("已更新工作区概览。");
+  }
+
+  if (input.linkAgent?.trim()) {
+    if (mode === "todo") {
+      return {
+        messages,
+        errorText: "当前为单对话待办模式，跨区拉入对话请先调用 hub_enable 开启工作项。",
+      };
+    }
+    const linked = await service.linkAgent(paseo, rootId, input.linkAgent.trim(), agentId);
+    messages.push(
+      `已将跨区对话「${linked.agent.title?.trim() || linked.agent.id.slice(0, 8)}」拉入当前任务组统筹。`,
+    );
+  }
+
+  if (input.unlinkAgent?.trim()) {
+    if (mode === "todo") {
+      return { messages, errorText: "当前为单对话待办模式，无跨区关联对话可移出。" };
+    }
+    await service.unlinkAgent(paseo, rootId, input.unlinkAgent.trim(), agentId);
+    messages.push("已移出指定的跨区关联对话。");
+  }
+
+  return { messages };
+}
+
 export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefinition[] {
   const hubListHubs = defineAgentTool({
     name: "hub_list_hubs",
@@ -317,7 +412,8 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     input: z.object({}),
     async execute(_input, { agent, paseo }) {
       const hubs = await service.listHubs();
-      const current = await resolveAgentHubRoot(service, paseo, agent);
+      const current = (await resolveAgentHubRoot(service, paseo, agent, { includeTodo: false }))
+        ?.rootId;
       if (hubs.length === 0) {
         return { text: "当前没有任何已开启的工作项。可调用 hub_enable 创建一个新工作项。" };
       }
@@ -368,10 +464,10 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
     }),
     async execute(input, { agent, paseo }) {
       if (input.leave) {
-        const currentHubId = await resolveAgentHubRoot(service, paseo, agent);
-        if (!currentHubId) return { text: "当前对话未归属任何工作项。" };
+        const currentHub = await resolveAgentHubRoot(service, paseo, agent, { includeTodo: false });
+        if (!currentHub) return { text: "当前对话未归属任何多对话工作项。" };
         await service.leaveHub(paseo, {
-          hubId: currentHubId,
+          hubId: currentHub.rootId,
           agentId: agent.id,
           workspaceId: agent.workspaceId ?? undefined,
         });
@@ -426,14 +522,13 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
       "Read the current workspace's goal, pinned shared constraints, coordinator conclusion, all tasks (codes, statuses, blockedBy dependencies, branches, latest updates), and overlapping dirty files.",
     input: z.object({}),
     async execute(_input, { agent, paseo }) {
-      const rootId = await resolveAgentHubRoot(service, paseo, agent);
-      if (!rootId) {
+      const resolved = await resolveAgentHubRoot(service, paseo, agent);
+      if (!resolved) {
         return {
-          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
-          isError: true,
+          text: "当前对话暂无待办，也未加入任何工作项。可直接调用 hub_create_task / hub_propose_tasks 记录当前对话待办，或调用 hub_enable 开启多对话工作项。",
         };
       }
-      const snapshot = await service.buildSnapshot(paseo, rootId);
+      const snapshot = await service.buildSnapshot(paseo, resolved.rootId, { agentId: agent.id });
       return { text: formatTasksForTool(snapshot, agent.id) };
     },
   });
@@ -451,14 +546,18 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe("Also fetch the latest replies from linked conversations (default: true)"),
     }),
     async execute({ task, includeConversation }, { agent, paseo }) {
-      const rootId = await resolveAgentHubRoot(service, paseo, agent);
-      if (!rootId) {
+      const resolved = await resolveAgentHubRoot(service, paseo, agent);
+      if (!resolved) {
         return {
-          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
+          text: "当前对话暂无待办，也未加入任何工作项。",
           isError: true,
         };
       }
-      const snapshot = await service.buildSnapshot(paseo, rootId, { readOnly: true });
+      const rootId = resolved.rootId;
+      const snapshot = await service.buildSnapshot(paseo, rootId, {
+        readOnly: true,
+        agentId: agent.id,
+      });
       const found = snapshot.tasks.find(
         (t) => t.code.toLowerCase() === task.trim().toLowerCase() || t.id === task.trim(),
       );
@@ -531,51 +630,37 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe("Remove an externally linked conversation from this hub by agentId or prefix."),
     }),
     async execute(input, { agent, paseo }) {
-      const rootId = await resolveAgentHubRoot(service, paseo, agent);
-      if (!rootId) {
+      const resolved = await resolveAgentHubRoot(service, paseo, agent);
+      if (!resolved) {
         return {
-          text: "当前工作空间未开启任务协同；如需开启，请先调用 hub_enable。",
+          text: "当前对话暂无待办，也未加入任何工作项；如需新建待办可直接调用 hub_create_task，如需多对话协同请调用 hub_enable。",
           isError: true,
         };
       }
+      const rootId = resolved.rootId;
       const author = agent.title?.trim() || agent.id.slice(0, 7);
-      const messages: string[] = [];
-
-      if (input.addConstraint?.trim()) {
-        await service.addConstraint(
-          paseo,
-          { workspaceId: rootId, text: input.addConstraint.trim(), author },
-          agent.id,
-        );
-        messages.push("已新增工作空间置顶约束。");
+      const hubMetaRes = await applyHubLevelMetadataUpdates({
+        service,
+        paseo,
+        rootId,
+        mode: resolved.mode,
+        agentId: agent.id,
+        author,
+        input,
+      });
+      if (hubMetaRes.errorText) {
+        return { text: hubMetaRes.errorText, isError: true };
       }
-
-      if (input.workspaceSummary?.trim()) {
-        await service.updateBrief(
-          paseo,
-          { workspaceId: rootId, goal: input.workspaceSummary.trim() },
-          agent.id,
-        );
-        messages.push("已更新工作区概览。");
-      }
-
-      if (input.linkAgent?.trim()) {
-        const linked = await service.linkAgent(paseo, rootId, input.linkAgent.trim(), agent.id);
-        messages.push(
-          `已将跨区对话「${linked.agent.title?.trim() || linked.agent.id.slice(0, 8)}」拉入当前任务组统筹。`,
-        );
-      }
-
-      if (input.unlinkAgent?.trim()) {
-        await service.unlinkAgent(paseo, rootId, input.unlinkAgent.trim(), agent.id);
-        messages.push("已移出指定的跨区关联对话。");
-      }
+      const messages = [...hubMetaRes.messages];
 
       const taskUpdateRes = await applyToolTaskUpdate(service, paseo, rootId, agent, author, input);
       if (taskUpdateRes.isError) return taskUpdateRes;
       if (taskUpdateRes.message) {
         messages.push(taskUpdateRes.message);
-        const latestSnap = await service.buildSnapshot(paseo, rootId, { readOnly: true });
+        const latestSnap = await service.buildSnapshot(paseo, rootId, {
+          readOnly: true,
+          agentId: agent.id,
+        });
         const danglingHint = formatDanglingInProgressHint(
           latestSnap.tasks,
           agent.id,
@@ -636,7 +721,12 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
         .describe("Optional initial prompt for the spawned conversation"),
     }),
     async execute(input, { agent, paseo }) {
-      const ensured = await ensureAgentHubRootForTodo(service, paseo, agent);
+      const requireMultiAgentHub = Boolean(
+        input.spawnAgent || (input.agentId?.trim() && input.agentId.trim() !== agent.id),
+      );
+      const ensured = await ensureAgentHubRootForTodo(service, paseo, agent, {
+        requireMultiAgentHub,
+      });
       if ("errorText" in ensured) {
         return { text: ensured.errorText, isError: true };
       }
@@ -650,7 +740,7 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
           parentTaskId: input.parentTask ?? null,
           blockedBy: input.blockedBy,
           blockerNote: input.blockerNote,
-          agentId: input.agentId,
+          agentId: input.agentId ?? (ensured.mode === "todo" ? agent.id : undefined),
           spawnAgent: input.spawnAgent,
           subscribe: input.subscribe,
           isolateWorktree: input.isolateWorktree,
@@ -733,8 +823,12 @@ export function createHubAgentTools(service: WorkspaceHubService): AgentToolDefi
       target: z.string().min(1).describe("Task code (e.g. T1) or agentId"),
     }),
     async execute({ target }, { agent, paseo }) {
-      const rootId = await resolveAgentHubRoot(service, paseo, agent);
-      const res = await service.readConversationLatest(paseo, rootId ?? agent.workspaceId, target);
+      const resolved = await resolveAgentHubRoot(service, paseo, agent);
+      const res = await service.readConversationLatest(
+        paseo,
+        resolved?.rootId ?? agent.workspaceId,
+        target,
+      );
       return {
         text: `${res.title}（${res.status}）\n\n最近回复：\n${res.latestReply}`,
       };

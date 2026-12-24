@@ -26,6 +26,7 @@ function mapBadgeIcon(kind: HubSummaryBadge["badgeKind"]): string {
       return "Link2";
     case "multi":
       return "Layers";
+    case "todo":
     case "home":
     default:
       return "ListTodo";

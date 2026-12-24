@@ -138,6 +138,28 @@ function refreshAffectedSidebarBadges(snapshot: HubSnapshot): void {
   }
 }
 
+function syncTodoBadgeEntries(snapshot: HubSnapshot): void {
+  if (!snapshot.ownerAgentId) return;
+  for (const [key, entry] of badgeEntries.entries()) {
+    if (entry.agentId !== snapshot.ownerAgentId) continue;
+    entry.badge = snapshot.enabled ? snapshot.summary : null;
+    entry.loaded = true;
+    emit(key);
+  }
+}
+
+function clearRemovedHubBadges(hubId: string, activeAgentIds: ReadonlySet<string>): void {
+  if (!hubId) return;
+  for (const [key, entry] of badgeEntries.entries()) {
+    if (!entry.agentId) continue;
+    if (entry.badge?.hubId === hubId && !activeAgentIds.has(entry.agentId)) {
+      entry.badge = null;
+      entry.loaded = true;
+      emit(key);
+    }
+  }
+}
+
 function syncAgentBadgeEntriesFromSnapshot(
   snapshot: HubSnapshot,
   activeAgentIds: ReadonlySet<string>,
@@ -147,10 +169,16 @@ function syncAgentBadgeEntriesFromSnapshot(
     const targetKey = makeBadgeKey(target.workspaceId, target.agentId);
     if (badgeEntries.has(targetKey) || listenersByKey.has(targetKey)) {
       const entry = getOrCreateBadgeEntry(target.workspaceId, target.agentId);
-      entry.badge = snapshot.enabled && snapshot.currentAgentInHub ? snapshot.summary : null;
+      const visible = snapshot.enabled && (snapshot.currentAgentInHub || snapshot.mode === "todo");
+      entry.badge = visible ? snapshot.summary : null;
       entry.loaded = true;
       emit(targetKey);
     }
+  }
+
+  if (snapshot.mode === "todo") {
+    syncTodoBadgeEntries(snapshot);
+    return;
   }
 
   for (const agent of snapshot.activeAgents) {
@@ -162,32 +190,32 @@ function syncAgentBadgeEntriesFromSnapshot(
     emit(key);
   }
 
-  if (!snapshot.hubId) return;
-  for (const [key, entry] of badgeEntries.entries()) {
-    if (!entry.agentId) continue;
-    if (entry.badge?.hubId === snapshot.hubId && !activeAgentIds.has(entry.agentId)) {
-      entry.badge = null;
-      entry.loaded = true;
+  clearRemovedHubBadges(snapshot.hubId, activeAgentIds);
+}
+
+function publishTodoSnapshots(snapshot: HubSnapshot): void {
+  for (const [key, entry] of snapshotEntries.entries()) {
+    const matchesExplicitHub = Boolean(
+      entry.hubId && snapshot.hubId && entry.hubId === snapshot.hubId,
+    );
+    const matchesProposalCard = Boolean(
+      snapshot.hubId && entry.workspaceId === snapshot.hubId && !entry.agentId,
+    );
+    const matchesOwnerAgent = Boolean(
+      entry.agentId && snapshot.ownerAgentId && entry.agentId === snapshot.ownerAgentId,
+    );
+    if (matchesExplicitHub || matchesProposalCard || matchesOwnerAgent) {
+      entry.snapshot = snapshot;
       emit(key);
     }
   }
 }
 
-export function publishHubSnapshot(
+function publishHubSnapshots(
   snapshot: HubSnapshot,
-  target?: { workspaceId?: string; agentId?: string; hubId?: string },
+  hubId: string,
+  activeAgentIds: ReadonlySet<string>,
 ): void {
-  syncHeaderLabelsFromSnapshot(snapshot);
-  const hubId = snapshot.hubId || snapshot.rootWorkspaceId;
-  const activeAgentIds = new Set(snapshot.activeAgents.map((a) => a.id));
-
-  if (target?.workspaceId) {
-    const targetKey = makeSnapshotKey(target.workspaceId, target.agentId, target.hubId);
-    const targetEntry = getOrCreateSnapshotEntry(target.workspaceId, target.agentId, target.hubId);
-    targetEntry.snapshot = snapshot;
-    emit(targetKey);
-  }
-
   for (const [key, entry] of snapshotEntries.entries()) {
     if (entry.hubId) {
       if (snapshot.hubId && entry.hubId === snapshot.hubId) {
@@ -221,6 +249,30 @@ export function publishHubSnapshot(
       entry.snapshot = snapshot;
       emit(key);
     }
+  }
+}
+
+export function publishHubSnapshot(
+  snapshot: HubSnapshot,
+  target?: { workspaceId?: string; agentId?: string; hubId?: string },
+): void {
+  if (snapshot.mode !== "todo") {
+    syncHeaderLabelsFromSnapshot(snapshot);
+  }
+  const hubId = snapshot.hubId || snapshot.rootWorkspaceId;
+  const activeAgentIds = new Set(snapshot.activeAgents.map((a) => a.id));
+
+  if (target?.workspaceId) {
+    const targetKey = makeSnapshotKey(target.workspaceId, target.agentId, target.hubId);
+    const targetEntry = getOrCreateSnapshotEntry(target.workspaceId, target.agentId, target.hubId);
+    targetEntry.snapshot = snapshot;
+    emit(targetKey);
+  }
+
+  if (snapshot.mode === "todo") {
+    publishTodoSnapshots(snapshot);
+  } else {
+    publishHubSnapshots(snapshot, hubId, activeAgentIds);
   }
 
   syncAgentBadgeEntriesFromSnapshot(snapshot, activeAgentIds, target);

@@ -9,6 +9,9 @@ export const AGENT_META_LEGACY_ROLE_KEY = "workspaceHub.role";
 export const AGENT_META_TASK_ID_KEY = "workspace-hub.taskId";
 export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
 
+export const HubModeSchema = z.enum(["todo", "hub"]);
+export type HubMode = z.infer<typeof HubModeSchema>;
+
 export const TaskStatusSchema = z.enum(["in_progress", "todo", "blocked", "watching", "done"]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
@@ -98,6 +101,8 @@ export type StoredTask = z.infer<typeof StoredTaskSchema>;
 export const StoredHubStateSchema = z.object({
   version: z.literal(5).default(5),
   id: z.string(),
+  mode: HubModeSchema.default("hub"),
+  ownerAgentId: z.string().nullable().default(null),
   homeWorkspaceId: z.string().nullable().default(null),
   /** @deprecated 兼容旧字段别名，与 id 保持一致 */
   rootWorkspaceId: z.string(),
@@ -199,9 +204,10 @@ export type HubTaskItem = z.infer<typeof HubTaskItemSchema>;
 
 export const HubSummaryBadgeSchema = z.object({
   enabled: z.boolean(),
+  mode: HubModeSchema.default("hub"),
   hubId: z.string().default(""),
   hubTitle: z.string().default(""),
-  badgeKind: z.enum(["home", "member", "multi", "none"]).default("home"),
+  badgeKind: z.enum(["home", "member", "multi", "todo", "none"]).default("home"),
   revision: z.number().int().nonnegative(),
   inProgressCount: z.number().int().nonnegative(),
   blockedCount: z.number().int().nonnegative(),
@@ -229,6 +235,8 @@ export type HubListItem = z.infer<typeof HubListItemSchema>;
 
 export const HubSnapshotSchema = z.object({
   enabled: z.boolean(),
+  mode: HubModeSchema.default("hub"),
+  ownerAgentId: z.string().nullable().default(null),
   hasSavedState: z.boolean(),
   hubId: z.string().default(""),
   homeWorkspaceId: z.string().nullable().default(null),

@@ -6,9 +6,12 @@ import {
   StoredHubStateSchema,
   TASK_STATUS_LABEL,
   TASK_STATUS_ORDER,
+  type HubMode,
   type HubSnapshot,
   type StoredHubState,
 } from "../shared/schema.js";
+
+export const TODO_HUB_ID_PREFIX = "todo_";
 
 const writeQueues = new Map<string, Promise<unknown>>();
 
@@ -20,6 +23,14 @@ export function getHubStateBaseDir(): string {
 
 function sanitizeId(id: string): string {
   return id.replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+
+export function makeAgentTodoHubId(agentId: string): string {
+  return `${TODO_HUB_ID_PREFIX}${sanitizeId(agentId)}`;
+}
+
+export function isAgentTodoHubId(hubId: string): boolean {
+  return hubId.startsWith(TODO_HUB_ID_PREFIX);
 }
 
 export function getHubDir(rootWorkspaceId: string): string {
@@ -38,14 +49,20 @@ export function createEmptyStoredHub(
   hubId: string,
   title?: string,
   homeWorkspaceId?: string | null,
+  options?: { mode?: HubMode; ownerAgentId?: string | null },
 ): StoredHubState {
-  let resolvedHome: string | null = hubId.startsWith("hub_") ? null : hubId;
+  const mode: HubMode = options?.mode ?? (isAgentTodoHubId(hubId) ? "todo" : "hub");
+  const ownerAgentId = options?.ownerAgentId ?? null;
+  let resolvedHome: string | null =
+    hubId.startsWith("hub_") || isAgentTodoHubId(hubId) ? null : hubId;
   if (homeWorkspaceId !== undefined) {
     resolvedHome = homeWorkspaceId;
   }
   return {
     version: 5,
     id: hubId,
+    mode,
+    ownerAgentId,
     homeWorkspaceId: resolvedHome,
     rootWorkspaceId: hubId,
     enabled: false,
@@ -139,7 +156,12 @@ function extractLegacyHubIdentity(
   let homeWorkspaceId: string | null = null;
   if (typeof raw.homeWorkspaceId === "string" && raw.homeWorkspaceId.trim()) {
     homeWorkspaceId = raw.homeWorkspaceId.trim();
-  } else if (raw.homeWorkspaceId !== null && rawRoot && !rawRoot.startsWith("hub_")) {
+  } else if (
+    raw.homeWorkspaceId !== null &&
+    rawRoot &&
+    !rawRoot.startsWith("hub_") &&
+    !isAgentTodoHubId(rawRoot)
+  ) {
     homeWorkspaceId = rawRoot;
   }
   return { hubId, homeWorkspaceId };
@@ -164,10 +186,20 @@ function parseStoredHub(raw: unknown): StoredHubState | null {
   const tasks = rawTasks
     .map(normalizeLegacyTask)
     .filter((task): task is Record<string, unknown> => task !== null);
+  let mode: HubMode = isAgentTodoHubId(identity.hubId) ? "todo" : "hub";
+  if (raw.mode === "todo" || raw.mode === "hub") {
+    mode = raw.mode;
+  }
+  const ownerAgentId =
+    typeof raw.ownerAgentId === "string" && raw.ownerAgentId.trim()
+      ? raw.ownerAgentId.trim()
+      : null;
   const upgraded = StoredHubStateSchema.safeParse({
     ...raw,
     version: 5,
     id: identity.hubId,
+    mode,
+    ownerAgentId,
     homeWorkspaceId: identity.homeWorkspaceId,
     rootWorkspaceId: identity.hubId,
     goal: extractLegacyGoal(raw),
