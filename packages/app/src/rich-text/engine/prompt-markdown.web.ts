@@ -19,6 +19,7 @@ import {
   indentMarkdownListItem,
   insertMarkdownNewline,
   markdownWidgetElement,
+  markdownWidgetKey,
   type ComposerMarkdownTheme,
   type MarkdownLivePreviewState,
 } from "@/composer/input/markdown-language.web";
@@ -78,6 +79,18 @@ class PromptSource {
   }
 }
 
+// Visually collapses raw Markdown delimiters without `display: none` so Blink keeps them in the
+// layout tree and never loses active IME compositions or collapses selections across them.
+const HIDDEN_MARK_STYLE =
+  "display:inline-block;width:0;height:0;overflow:hidden;font-size:0;line-height:0;white-space:nowrap;vertical-align:baseline;pointer-events:none;color:transparent";
+
+function createHiddenBoundaryWidget(): HTMLElement {
+  const span = document.createElement("span");
+  span.setAttribute("aria-hidden", "true");
+  span.setAttribute("data-markdown-boundary", "");
+  return span;
+}
+
 /** CodeMirror computes syntax and list edits; ProseMirror owns the text, token nodes and undo. */
 export class PromptMarkdown {
   private source?: PromptSource;
@@ -125,6 +138,11 @@ export class PromptMarkdown {
         });
         this.state = transaction.state;
         this.replacements = this.replacements
+          .filter(
+            ({ from, to }) =>
+              !(change.start < to && change.end > from) &&
+              !(change.start === change.end && change.start > from && change.start < to),
+          )
           .map(({ from, to }) => ({
             from: transaction.changes.mapPos(from, 1),
             to: transaction.changes.mapPos(to, -1),
@@ -190,11 +208,35 @@ export class PromptMarkdown {
     return true;
   }
 
+  private deleteAcrossMarker(view: EditorView, direction: "backward" | "forward"): boolean {
+    if (!view.editable || view.composing || !view.state.selection.empty) return false;
+    const source = this.sync(view.state);
+    const { head } = this.state.selection.main;
+    const isBackward = direction === "backward";
+    const touchesHidden = this.replacements.some(({ from, to }) =>
+      isBackward ? from < head && head === to : head === from && from < to,
+    );
+    if (!touchesHidden) return false;
+    const fromOffset = isBackward ? head - 1 : head;
+    const toOffset = isBackward ? head : head + 1;
+    if (fromOffset < 0 || toOffset > this.state.doc.length) return false;
+    const fromPos = source.position(this.state, fromOffset);
+    const toPos = source.position(this.state, toOffset);
+    if (fromPos >= toPos) return false;
+    view.dispatch(view.state.tr.delete(fromPos, toPos).scrollIntoView());
+    return true;
+  }
+
   key(view: EditorView, key: string, shift: boolean): boolean {
     if (key === "ArrowLeft" || key === "ArrowRight") return this.stepAcrossMarker(view, key, shift);
     if (key !== "Enter" && shift) return false;
     const host = this.commandHost(view);
-    if (key === "Backspace") return applyMarkdownBackspace(host, this.hiddenMarks);
+    if (key === "Backspace") {
+      return (
+        applyMarkdownBackspace(host, this.hiddenMarks) || this.deleteAcrossMarker(view, "backward")
+      );
+    }
+    if (key === "Delete") return this.deleteAcrossMarker(view, "forward");
     if (key === "Tab") return indentMarkdownListItem(host);
     return key === "Enter" && insertMarkdownNewline(host);
   }
@@ -221,18 +263,19 @@ export class PromptMarkdown {
     const ready = ensureSyntaxTree(cm, end, 12);
     if (!ready && view) this.scheduleRefresh(view);
     const tree = ready ?? syntaxTree(cm);
+    const composing = view?.composing ?? false;
     const preview = buildMarkdownLivePreview(
       {
         state: cm,
         hasFocus: view?.hasFocus() ?? false,
-        composing: view?.composing ?? false,
+        composing,
         compositionStarted: false,
         visibleRanges: [{ from: start, to: end }],
       },
-      this.replacements,
+      composing ? this.replacements : undefined,
       tree,
     );
-    this.replacements = preview.appliedReplaces;
+    if (!composing) this.replacements = preview.appliedReplaces;
     this.hiddenMarks = preview.inlineHiddenMarks;
     this.atomicRanges = preview.atomicRanges;
     const decorations: Decoration[] = [];
@@ -269,19 +312,37 @@ export class PromptMarkdown {
         decorations.push(Decoration.inline(markStart, stop, { ...attributes, class: className }));
         return;
       }
-      decorations.push(Decoration.inline(markStart, stop, { style: "display:none" }));
+      decorations.push(Decoration.inline(markStart, stop, { style: HIDDEN_MARK_STYLE }));
+      // At line start, ProseMirror's selectionToDOM looks right (side +1); place a leading
+      // boundary only there so mid-line hidden marks never get bracketed by two contenteditable=false
+      // widgets (which breaks Blink's active IME composition range).
+      if (from === cm.doc.lineAt(from).from) {
+        decorations.push(
+          Decoration.widget(markStart, createHiddenBoundaryWidget, {
+            side: 1,
+            ignoreSelection: true,
+          }),
+        );
+      }
       if (widget && view) {
         decorations.push(
           Decoration.widget(
-            markStart,
+            stop,
             () => {
               const element = markdownWidgetElement(decoration, this.commandHost(view));
               if (!element) return document.createTextNode("");
               element.setAttribute("data-markdown-widget", "");
               return element;
             },
-            { side: -1, ignoreSelection: true },
+            { side: -1, ignoreSelection: true, key: markdownWidgetKey(decoration) },
           ),
+        );
+      } else {
+        decorations.push(
+          Decoration.widget(stop, createHiddenBoundaryWidget, {
+            side: -1,
+            ignoreSelection: true,
+          }),
         );
       }
     });

@@ -7,8 +7,8 @@ import {
   computeMarkdownListIndentEdit,
   computeMarkdownNewlineContinuation,
   createComposerMarkdownLanguageExtension,
-  createComposerMarkdownTheme,
   formatOrderedListMarker,
+  getComposerMarkdownThemeKey,
   indentMarkdownListItem,
   insertMarkdownNewline,
   type ComposerMarkdownTheme,
@@ -433,7 +433,7 @@ describe("computeMarkdownListIndentEdit", () => {
   });
 });
 
-describe("createComposerMarkdownTheme", () => {
+describe("getComposerMarkdownThemeKey", () => {
   const baseTheme: ComposerMarkdownTheme = {
     colorScheme: "dark",
     foreground: "#e4e4e7",
@@ -476,21 +476,21 @@ describe("createComposerMarkdownTheme", () => {
     },
   };
 
-  it("reuses the same extension reference for distinct theme objects with identical values", () => {
-    const first = createComposerMarkdownTheme({ ...baseTheme, syntax: { ...baseTheme.syntax } });
-    const second = createComposerMarkdownTheme({ ...baseTheme, syntax: { ...baseTheme.syntax } });
+  it("returns the same cache key for distinct theme objects with identical values", () => {
+    const first = getComposerMarkdownThemeKey({ ...baseTheme, syntax: { ...baseTheme.syntax } });
+    const second = getComposerMarkdownThemeKey({ ...baseTheme, syntax: { ...baseTheme.syntax } });
 
     expect(second).toBe(first);
   });
 
-  it("creates a distinct extension when theme colors or font sizes change", () => {
-    const base = createComposerMarkdownTheme(baseTheme);
-    const zoomed = createComposerMarkdownTheme({ ...baseTheme, contentFontSize: 16 });
-    const recolored = createComposerMarkdownTheme({
+  it("returns a distinct cache key when theme colors or font sizes change", () => {
+    const base = getComposerMarkdownThemeKey(baseTheme);
+    const zoomed = getComposerMarkdownThemeKey({ ...baseTheme, contentFontSize: 16 });
+    const recolored = getComposerMarkdownThemeKey({
       ...baseTheme,
       syntax: { ...baseTheme.syntax, keyword: "#f43f5e" },
     });
-    const relinked = createComposerMarkdownTheme({
+    const relinked = getComposerMarkdownThemeKey({
       ...baseTheme,
       linkColor: "#60a5fa",
     });

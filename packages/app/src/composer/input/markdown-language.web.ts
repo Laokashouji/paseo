@@ -1,21 +1,6 @@
-import { syntaxHighlighting, syntaxTree } from "@codemirror/language";
-import type {
-  ChangeDesc,
-  EditorState,
-  Extension,
-  Range,
-  SelectionRange,
-  Text,
-  TransactionSpec,
-} from "@codemirror/state";
-import {
-  Decoration,
-  type DecorationSet,
-  EditorView,
-  ViewPlugin,
-  type ViewUpdate,
-  WidgetType,
-} from "@codemirror/view";
+import { syntaxTree } from "@codemirror/language";
+import type { EditorState, Range, SelectionRange, Text, TransactionSpec } from "@codemirror/state";
+import { Decoration, type DecorationSet, type EditorView, WidgetType } from "@codemirror/view";
 import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
 import type { HighlightStyle } from "@getpaseo/highlight/themes";
 import { createCodeMirrorHighlightStyle } from "@/file-panels/source/editor/highlight-style";
@@ -64,6 +49,15 @@ const STRONG_DECORATION = Decoration.mark({ class: "cm-md-strong" });
 const EMPHASIS_DECORATION = Decoration.mark({ class: "cm-md-em" });
 const STRIKE_DECORATION = Decoration.mark({ class: "cm-md-strike" });
 const INLINE_CODE_DECORATION = Decoration.mark({ class: "cm-md-inline-code" });
+const INLINE_CODE_START_DECORATION = Decoration.mark({
+  class: "cm-md-inline-code cm-md-code-mark cm-md-inline-code-start",
+});
+const INLINE_CODE_MID_DECORATION = Decoration.mark({
+  class: "cm-md-inline-code cm-md-inline-code-mid",
+});
+const INLINE_CODE_END_DECORATION = Decoration.mark({
+  class: "cm-md-inline-code cm-md-code-mark cm-md-inline-code-end",
+});
 const LIST_MARK_DECORATION = Decoration.mark({ class: "cm-md-list-mark" });
 const TASK_MARK_DECORATION = Decoration.mark({ class: "cm-md-task-mark" });
 const LINK_DECORATION = Decoration.mark({ class: "cm-md-link" });
@@ -311,6 +305,17 @@ class HorizontalRuleWidget extends WidgetType {
   override ignoreEvent(): boolean {
     return false;
   }
+}
+
+export function markdownWidgetKey(decoration: Decoration): string | undefined {
+  const widget: unknown = decoration.spec.widget;
+  if (widget instanceof BulletWidget) return `bullet:${widget.depth}`;
+  if (widget instanceof OrderedListMarkerWidget) return `ordered:${widget.markerText}`;
+  if (widget instanceof TaskCheckboxWidget) {
+    return `task:${widget.checked ? 1 : 0}:${widget.markerFrom}:${widget.markerTo}`;
+  }
+  if (widget instanceof HorizontalRuleWidget) return "hr";
+  return undefined;
 }
 
 export function markdownWidgetElement(
@@ -1198,6 +1203,10 @@ function decorateInlineCodeNode(ctx: LivePreviewContext, node: SyntaxNodeRef): v
     ctx.markRanges.push(INLINE_CODE_DECORATION.range(openMark.to, closeMark.from));
     ctx.queueReplace(openMark.from, openMark.to, HIDDEN_DECORATION, true);
     ctx.queueReplace(closeMark.from, closeMark.to, HIDDEN_DECORATION, true, true);
+  } else if (openMark && closeMark && openMark.to < closeMark.from) {
+    ctx.markRanges.push(INLINE_CODE_START_DECORATION.range(openMark.from, openMark.to));
+    ctx.markRanges.push(INLINE_CODE_MID_DECORATION.range(openMark.to, closeMark.from));
+    ctx.markRanges.push(INLINE_CODE_END_DECORATION.range(closeMark.from, closeMark.to));
   } else {
     ctx.markRanges.push(INLINE_CODE_DECORATION.range(node.from, node.to));
     if (openMark) ctx.markRanges.push(CODE_MARK_DECORATION.range(openMark.from, openMark.to));
@@ -1375,37 +1384,6 @@ function decorateCjkBoldFallbacks(
   }
 }
 
-function mapIntactRanges(
-  ranges: ReadonlyArray<{ from: number; to: number }>,
-  changes: ChangeDesc,
-): Array<{ from: number; to: number }> {
-  if (ranges.length === 0 || changes.empty) {
-    return ranges.map((range) => ({ from: range.from, to: range.to }));
-  }
-  const mapped: Array<{ from: number; to: number }> = [];
-  for (const range of ranges) {
-    let corrupted = false;
-    changes.iterChangedRanges((fromA, toA) => {
-      if (corrupted) return;
-      // Any edit overlapping the range or inserting strictly inside it invalidates the
-      // pre-existing DOM widget; pure insertions right before/after the range keep it intact.
-      if (
-        (fromA < range.to && toA > range.from) ||
-        (fromA === toA && fromA > range.from && fromA < range.to)
-      ) {
-        corrupted = true;
-      }
-    });
-    if (corrupted) continue;
-    const from = changes.mapPos(range.from, 1);
-    const to = changes.mapPos(range.to, -1);
-    if (from < to) {
-      mapped.push({ from, to });
-    }
-  }
-  return mapped;
-}
-
 export function buildMarkdownLivePreview(
   view: MarkdownPreviewView,
   preCompositionReplaces?: ReadonlyArray<{ from: number; to: number }>,
@@ -1457,7 +1435,6 @@ export function buildMarkdownLivePreview(
     },
     shouldRevealInlineNode: (from, to) => {
       if (!isFocused) return false;
-      if (isComposing && selectionTouchesRange(selection.ranges, from, to)) return true;
       return selectionStrictlyInside(selection.ranges, from, to);
     },
     queueReplace: (from, to, decoration, atomic, isInlineClosingMark = false) => {
@@ -1503,107 +1480,9 @@ export function buildMarkdownLivePreview(
   };
 }
 
-export function buildMarkdownDecorations(view: EditorView): DecorationSet {
-  return buildMarkdownLivePreview(view).decorations;
-}
-
-const composerMarkdownLivePreviewPlugin = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
-    atomicRanges: DecorationSet;
-    inlineHiddenMarks: Array<{ from: number; to: number }>;
-    private preCompositionReplaces: Array<{ from: number; to: number }>;
-    private wasComposing: boolean;
-    private deferredForComposition: boolean;
-    private destroyed = false;
-
-    constructor(view: EditorView) {
-      this.wasComposing = view.composing || view.compositionStarted;
-      const preview = buildMarkdownLivePreview(view);
-      this.decorations = preview.decorations;
-      this.atomicRanges = preview.atomicRanges;
-      this.inlineHiddenMarks = preview.inlineHiddenMarks;
-      this.preCompositionReplaces = preview.appliedReplaces;
-      this.deferredForComposition = preview.deferredForComposition;
-    }
-
-    update(update: ViewUpdate) {
-      const isComposing = update.view.composing || update.view.compositionStarted;
-      const composingChanged = this.wasComposing !== isComposing;
-      this.wasComposing = isComposing;
-
-      if (isComposing && update.docChanged) {
-        this.preCompositionReplaces = mapIntactRanges(this.preCompositionReplaces, update.changes);
-      }
-
-      if (
-        update.docChanged ||
-        update.selectionSet ||
-        update.viewportChanged ||
-        update.focusChanged ||
-        composingChanged ||
-        syntaxTree(update.startState) !== syntaxTree(update.state)
-      ) {
-        const preview = buildMarkdownLivePreview(
-          update.view,
-          isComposing ? this.preCompositionReplaces : undefined,
-        );
-        this.decorations = preview.decorations;
-        this.atomicRanges = preview.atomicRanges;
-        this.inlineHiddenMarks = preview.inlineHiddenMarks;
-        this.deferredForComposition = preview.deferredForComposition;
-        if (!isComposing) {
-          this.preCompositionReplaces = preview.appliedReplaces;
-        }
-      }
-    }
-
-    schedulePostCompositionRefresh(view: EditorView) {
-      if (!this.deferredForComposition) return;
-      // Wait two microtasks so CodeMirror's own compositionend observer and its
-      // pending-mutation flush run first; only dispatch a refresh if still deferred.
-      queueMicrotask(() => {
-        queueMicrotask(() => {
-          if (
-            this.destroyed ||
-            !this.deferredForComposition ||
-            view.composing ||
-            view.compositionStarted
-          ) {
-            return;
-          }
-          view.dispatch({});
-        });
-      });
-    }
-
-    destroy() {
-      this.destroyed = true;
-    }
-  },
-  {
-    decorations: (plugin) => plugin.decorations,
-    eventObservers: {
-      compositionend(_event, view) {
-        this.schedulePostCompositionRefresh(view);
-      },
-    },
-  },
-);
-
-export const composerMarkdownDecorations = [
-  composerMarkdownLivePreviewPlugin,
-  EditorView.atomicRanges.of(
-    (view) => view.plugin(composerMarkdownLivePreviewPlugin)?.atomicRanges ?? Decoration.none,
-  ),
-];
-
 export function createComposerMarkdownLanguageExtension() {
   return getLanguageForFile("composer.md")?.extension ?? [];
 }
-
-// CodeMirror 的 style-mod 对新创建的 StyleModule 只追加不回收，按主题值缓存以避免重复渲染泄漏 CSS 规则。
-const composerMarkdownThemeCache = new Map<string, Extension>();
 
 export function getComposerMarkdownThemeKey(theme: ComposerMarkdownTheme): string {
   const syntaxEntries = Object.keys(theme.syntax)
@@ -1629,20 +1508,6 @@ export function getComposerMarkdownThemeKey(theme: ComposerMarkdownTheme): strin
     String(theme.codeFontSize),
     syntaxEntries,
   ].join("\0");
-}
-
-export function createComposerMarkdownTheme(theme: ComposerMarkdownTheme): Extension {
-  const key = getComposerMarkdownThemeKey(theme);
-  const cached = composerMarkdownThemeCache.get(key);
-  if (cached) {
-    return cached;
-  }
-  const extension = [
-    EditorView.theme(composerMarkdownThemeRules(theme), { dark: theme.colorScheme === "dark" }),
-    syntaxHighlighting(composerMarkdownHighlightStyle(theme)),
-  ];
-  composerMarkdownThemeCache.set(key, extension);
-  return extension;
 }
 
 export function composerMarkdownHighlightStyle(theme: ComposerMarkdownTheme) {
@@ -1754,6 +1619,18 @@ export function composerMarkdownThemeRules(theme: ComposerMarkdownTheme) {
       borderRadius: "4px",
       padding: "1px 5px",
     },
+    ".cm-md-inline-code-start": {
+      borderRadius: "4px 0 0 4px",
+      padding: "1px 0 1px 5px",
+    },
+    ".cm-md-inline-code-mid": {
+      borderRadius: "0",
+      padding: "1px 0",
+    },
+    ".cm-md-inline-code-end": {
+      borderRadius: "0 4px 4px 0",
+      padding: "1px 5px 1px 0",
+    },
     ".cm-md-link": {
       color: linkColor,
     },
@@ -1784,6 +1661,9 @@ export function composerMarkdownThemeRules(theme: ComposerMarkdownTheme) {
     ".cm-line.cm-md-task-checked": {
       color: theme.foregroundMuted,
       textDecoration: "line-through",
+    },
+    ".cm-line.cm-md-list-line [data-token-source]": {
+      textIndent: "0",
     },
     ".cm-md-bullet-widget": {
       display: "inline-block",
@@ -2941,13 +2821,6 @@ export function insertMarkdownNewline(view: MarkdownCommandView): boolean {
     userEvent: "input",
   });
   return true;
-}
-
-export function handleMarkdownBackspace(view: EditorView): boolean {
-  return applyMarkdownBackspace(
-    view,
-    view.plugin(composerMarkdownLivePreviewPlugin)?.inlineHiddenMarks ?? [],
-  );
 }
 
 export function applyMarkdownBackspace(
