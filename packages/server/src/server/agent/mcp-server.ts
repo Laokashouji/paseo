@@ -67,11 +67,8 @@ function toWireTool(tool: PaseoToolDefinition): Tool {
 const INTERACTIVE_CARDS_MCP_INSTRUCTIONS =
   'In Paseo foreground chats, prefer a fenced ```paseo-view card (or live `view_show` when updating across turns) over raw Markdown tables or pasted dumps when presenting structured comparisons, charts, review/plan checklists (users can annotate items directly into their reply), multi-field forms, or workspace code/diff/CSV/JSON/screenshot views (use `source: { kind: "file" | "git_diff", ... }` instead of retyping file content). Read the `paseo-cards` skill for the concise schema.';
 
-const SINGLE_DECISION_MCP_INSTRUCTIONS =
-  "For a single question, use plain text regardless of option count, including go/no-go. Never split one question into several.";
-
-const DECISION_BOARD_MCP_INSTRUCTIONS =
-  "At wrap-up, use `decision_upsert` once for 2+ independent questions needing separate answers. Put the first at top level and the rest in `additionalItems`, with distinct stable ids. Do not duplicate the bottom Decision Card in your reply. Update a pending item by id and call `decision_remove` when resolved.";
+const DECISION_CARD_MCP_INSTRUCTIONS =
+  "Default to plain text for a single decision. At wrap-up, group multiple independent decisions on one card.";
 
 function createProgressNotifier(context?: McpToolContext): (() => void) | undefined {
   const progressToken = context?.mcpReq?._meta?.progressToken;
@@ -110,16 +107,16 @@ export function createPaseoMcpServer(
   options?: { callerProviderAdapter?: string; interceptListTools: boolean },
 ): McpServer {
   const instructionParts: string[] = [];
-  if (catalog.tools.has(INTERACTIVE_CARD_TOOL_NAMES.show)) {
+  const hasCards = catalog.tools.has(INTERACTIVE_CARD_TOOL_NAMES.show);
+  const hasDecisionBoard = catalog.tools.has("decision_upsert");
+  if (hasCards) {
     instructionParts.push(INTERACTIVE_CARDS_MCP_INSTRUCTIONS);
   }
-  if (catalog.tools.has("decision_upsert")) {
-    instructionParts.push(SINGLE_DECISION_MCP_INSTRUCTIONS, DECISION_BOARD_MCP_INSTRUCTIONS);
-  } else if (catalog.tools.has(INTERACTIVE_CARD_TOOL_NAMES.show)) {
-    instructionParts.push(
-      SINGLE_DECISION_MCP_INSTRUCTIONS,
-      "Use one decision form only for multiple independent questions at wrap-up.",
-    );
+  if (hasCards || hasDecisionBoard) {
+    instructionParts.push(DECISION_CARD_MCP_INSTRUCTIONS);
+  }
+  if (hasDecisionBoard) {
+    instructionParts.push("Call `decision_upsert` once per item on the Decision Card.");
   }
   const instructions = instructionParts.length > 0 ? instructionParts.join("\n\n") : undefined;
 

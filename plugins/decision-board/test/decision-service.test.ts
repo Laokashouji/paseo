@@ -1,11 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type {
-  AgentToolContext,
-  PluginHandlerContext,
-  PluginServerContext,
-} from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDecisionSidebarBadge } from "../client/sidebar-badge.js";
 import {
@@ -74,67 +70,6 @@ function createMockPaseo(
 }
 
 describe("DecisionBoardService", () => {
-  it("opens one card for independent decisions, never for a single new question, and keeps the last pending item editable", async () => {
-    const service = new DecisionBoardService();
-    const agentId = "agent-batch";
-    const tool = createDecisionBoardTools(service).find((t) => t.name === "decision_upsert")!;
-    const context = { agent: { id: agentId } } as AgentToolContext;
-    const upsert = (input: unknown) => tool.execute(tool.input.parse(input), context);
-    const notify = vi.fn();
-    service.onChange(notify);
-    const rollout = {
-      id: "rollout",
-      title: "发布预览版？",
-      summary: "构建已完成",
-      options: [
-        { value: "yes", label: "执行" },
-        { value: "no", label: "不执行" },
-      ],
-    };
-    const retention = {
-      id: "retention",
-      title: "日志保留多久？",
-      summary: "当前为 30 天",
-      options: ["7", "30", "90"].map((value) => ({ value, label: value + " 天" })),
-    };
-
-    for (const single of [rollout, retention]) {
-      expect(await upsert(single)).toMatchObject({
-        isError: true,
-        text: expect.stringContaining("文字"),
-      });
-    }
-    expect(
-      (await upsert({ ...rollout, additionalItems: [{ ...rollout, id: " rollout " }] })).isError,
-    ).toBe(true);
-    expect(
-      (await upsert({ ...rollout, additionalItems: [{ ...retention, title: " " }] })).isError,
-    ).toBe(true);
-    expect(notify).not.toHaveBeenCalled();
-    expect(await service.buildPromptReminder(agentId)).toBeNull();
-
-    const batch = { ...rollout, additionalItems: [retention] };
-    expect((await upsert(batch)).isError).toBeFalsy();
-    expect((await upsert(batch)).isError).toBeFalsy();
-    expect(notify).toHaveBeenCalledTimes(1);
-    expect(await service.getSnapshot(agentId)).toMatchObject({ revision: 1, pendingCount: 2 });
-
-    const { paseo, sendSpy } = createMockPaseo();
-    const submitted = await service.submitDecisions(paseo, {
-      agentId,
-      selections: [{ itemId: rollout.id, expectedRevision: 1, optionValue: "yes" }],
-    });
-    expect(submitted.ok).toBe(true);
-    expect(sendSpy.mock.calls[0]![0]).not.toContain(retention.title);
-    expect((await upsert(rollout)).isError).toBe(true);
-    expect((await upsert({ ...rollout, id: "unrelated" })).isError).toBe(true);
-    expect((await upsert({ ...retention, summary: "当前为 7 天" })).isError).toBeFalsy();
-    expect((await service.getSnapshot(agentId)).items).toMatchObject([
-      { id: retention.id, revision: 2, status: "pending" },
-      { id: rollout.id, revision: 1, status: "submitted" },
-    ]);
-  });
-
   it("supports item-level upsert, in-place mutation, sorting, safe link filtering, and removal", async () => {
     const service = new DecisionBoardService();
     const changedAgents: string[] = [];
@@ -788,10 +723,6 @@ describe("DecisionBoardService", () => {
       const firstSentence = tool.description.split(". ")[0]!;
       expect(firstSentence.length).toBeLessThanOrEqual(72);
       expect(firstSentence).toContain("Decision Card");
-      if (tool.name === "decision_upsert") {
-        expect(tool.description.slice(0, 40)).toContain("2+ questions only.");
-        expect(tool.description.slice(0, 72)).toContain("independent ones at wrap-up.");
-      }
     }
 
     stop();

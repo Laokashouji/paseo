@@ -10338,8 +10338,8 @@ describe("Antigravity MCP tools/list budget compaction", () => {
       const instructions = clientWithCards.getInstructions();
       expect(instructions).toContain("view_show");
       expect(instructions).toContain("paseo-cards");
-      expect(instructions).toContain("single question, use plain text");
-      expect(instructions).toContain("multiple independent questions at wrap-up");
+      expect(instructions).toContain("plain text for a single decision");
+      expect(instructions).not.toContain("decision_upsert");
       expect(clientWithoutCards.getInstructions()).toBeUndefined();
     } finally {
       await clientWithCards.close();
@@ -10357,7 +10357,7 @@ describe("Antigravity MCP tools/list budget compaction", () => {
         pluginId: "decision-board",
         pluginInstanceId: "inst-decision",
         name: "decision_upsert",
-        description: "Decision Card for 2+ questions only. Group independent ones at wrap-up.",
+        description: "Upsert one item on the Decision Card.",
         inputSchema: { type: "object", properties: {} },
       },
     ];
@@ -10398,16 +10398,14 @@ describe("Antigravity MCP tools/list budget compaction", () => {
     try {
       const decisionOnly = clientDecisionOnly.getInstructions();
       expect(decisionOnly).toContain("decision_upsert");
-      expect(decisionOnly).toContain("decision_remove");
-      expect(decisionOnly).toContain("2+ independent questions");
-      expect(decisionOnly).toContain("additionalItems");
-      expect(decisionOnly).toContain("single question, use plain text");
+      expect(decisionOnly).toContain("independent decisions on one card");
+      expect(decisionOnly).toContain("plain text for a single decision");
       expect(decisionOnly).not.toContain("view_show");
 
       const combined = clientBoth.getInstructions();
       expect(combined).toContain("view_show");
       expect(combined).toContain("decision_upsert");
-      expect(combined).toContain("Do not duplicate the bottom Decision Card");
+      expect(combined?.match(/plain text for a single decision/g)).toHaveLength(1);
     } finally {
       await clientDecisionOnly.close();
       await serverDecisionOnly.close();

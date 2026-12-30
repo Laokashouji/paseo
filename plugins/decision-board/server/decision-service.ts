@@ -51,10 +51,9 @@ export interface RemoveDecisionsResult {
   snapshot: DecisionBoardSnapshot;
 }
 
-// 懒加载 MCP 的环境可能只看到系统提示，已有卡片的跨轮提醒也要遵循同一规则。
+// 延迟加载 MCP 时，模型可能只看得到系统提示。
 export const DECISION_CARD_ROUTING_SYSTEM_INSTRUCTIONS =
-  "仅在本轮收尾时有至少 2 个独立问题需要用户分别拍板，才用 decision_upsert 一次汇总到底部常驻决策卡（首项放顶层，其余放 additionalItems，每项用不同的稳定 id）。单个问题无论有几个选项（如执行或不执行、多个方案选一），都用文字直接问，不出卡、不拆成多项。" +
-  "已有待决策项可用原 id 调用 decision_upsert 单独更新，执行完成、外部解决或用户已在对话中拍板后用 decision_remove 移除。";
+  "单个决策默认用文字询问。本轮收尾时，若有多件事需要用户分别拍板，用 decision_upsert 逐项汇总到底部决策卡。";
 
 interface NormalizedSelection {
   item: DecisionItem;
@@ -389,83 +388,111 @@ export class DecisionBoardService {
   }
 
   async upsertDecision(agentId: string, input: UpsertDecisionInput): Promise<UpsertDecisionResult> {
-    const { changes, snapshot } = await this.upsertDecisions(agentId, [input]);
-    return { ...changes[0]!, snapshot };
-  }
+    const id = input.id.trim();
+    const title = input.title.trim();
+    const summary = input.summary.trim();
+    const detail = (input.detail ?? "").trim();
+    if (!id) throw new Error("决策项 id 不能为空。");
+    if (!title) throw new Error("决策项 title 不能为空。");
+    if (!summary) throw new Error("决策项 summary 不能为空。");
 
-  async upsertDecisions(
-    agentId: string,
-    inputs: readonly UpsertDecisionInput[],
-    { updateOnly = false }: { updateOnly?: boolean } = {},
-  ) {
+    const options = normalizeOptions(input.options);
+    const links = normalizeLinks(input.links);
+    const priority: DecisionPriority = input.priority ?? "normal";
+    const allowCustom = input.allowCustom ?? true;
+
     const result = await withAgentBoardLock(agentId, async () => {
-      const current = (await readStoredBoard(agentId)) ?? createEmptyStoredBoard(agentId);
-      const items = new Map(current.items.map((item) => [item.id, item]));
-      const seen = new Set<string>();
+      const current: StoredDecisionBoard =
+        (await readStoredBoard(agentId)) ?? createEmptyStoredBoard(agentId);
+      const existingIndex = current.items.findIndex((item) => item.id === id);
       const now = new Date().toISOString();
-      const changes = inputs.map((input) => {
-        const id = input.id.trim();
-        const title = input.title.trim();
-        const summary = input.summary.trim();
-        if (!id) throw new Error("决策项 id 不能为空。");
-        if (!title) throw new Error("决策项 title 不能为空。");
-        if (!summary) throw new Error("决策项 summary 不能为空。");
-        if (seen.has(id)) throw new Error("每个独立问题必须使用不同的 id。");
-        seen.add(id);
 
-        const existing = items.get(id);
-        if (updateOnly && existing?.status !== "pending") {
+      if (existingIndex === -1) {
+        if (current.items.length >= MAX_DECISIONS_PER_AGENT) {
           throw new Error(
-            "单个问题请直接用文字询问，不要出卡或拆分问题。若确有多项独立决策，请将其余问题放在 additionalItems 中一次提交。",
+            `当前对话待决策项已达上限（${MAX_DECISIONS_PER_AGENT} 条），请先用 decision_remove 清理已失效条目。`,
           );
         }
-        const content = {
+        const createdItem: DecisionItem = {
+          id,
+          revision: 1,
           title,
           summary,
-          detail: (input.detail ?? "").trim(),
-          links: normalizeLinks(input.links),
-          priority: input.priority ?? "normal",
-          options: normalizeOptions(input.options),
-          allowCustom: input.allowCustom ?? true,
-        };
-        if (
-          existing?.status === "pending" &&
-          decisionContentFingerprint(existing) === decisionContentFingerprint(content)
-        ) {
-          return { created: false, changed: false, item: existing };
-        }
-        const item: DecisionItem = {
-          id,
-          revision: (existing?.revision ?? 0) + 1,
-          ...content,
+          detail,
+          links,
+          priority,
+          options,
+          allowCustom,
           status: "pending",
-          createdAt: existing?.createdAt ?? now,
+          createdAt: now,
           updatedAt: now,
         };
-        items.set(id, item);
-        return { created: !existing, changed: true, item };
-      });
-
-      if (items.size > MAX_DECISIONS_PER_AGENT) {
-        throw new Error(
-          `当前对话待决策项已达上限（${MAX_DECISIONS_PER_AGENT} 条），请先用 decision_remove 清理已失效条目。`,
-        );
+        const saved = await writeStoredBoard({
+          ...current,
+          revision: current.revision + 1,
+          items: [...current.items, createdItem],
+          updatedAt: now,
+        });
+        return {
+          created: true,
+          changed: true,
+          item: createdItem,
+          snapshot: buildDecisionSnapshot(saved),
+        };
       }
-      const changedIds = changes.filter((change) => change.changed).map(({ item }) => item.id);
-      if (!changedIds.length) return { changes, snapshot: buildDecisionSnapshot(current) };
 
-      // 同批问题只落盘、广播一次，避免中间状态只显示第一项。
+      const existing = current.items[existingIndex]!;
+      const nextPayload = {
+        title,
+        summary,
+        detail,
+        links,
+        priority,
+        options,
+        allowCustom,
+      };
+      const sameContent =
+        decisionContentFingerprint(existing) === decisionContentFingerprint(nextPayload);
+
+      if (sameContent && existing.status === "pending") {
+        return {
+          created: false,
+          changed: false,
+          item: existing,
+          snapshot: buildDecisionSnapshot(current),
+        };
+      }
+
+      const updatedItem: DecisionItem = {
+        id: existing.id,
+        revision: existing.revision + 1,
+        ...nextPayload,
+        status: "pending",
+        createdAt: existing.createdAt,
+        updatedAt: now,
+      };
+      const nextItems = [...current.items];
+      nextItems[existingIndex] = updatedItem;
+
       const saved = await writeStoredBoard({
         ...current,
         revision: current.revision + 1,
-        items: [...items.values()],
+        items: nextItems,
         updatedAt: now,
       });
-      this.untrackItemIds(agentId, changedIds);
-      return { changes, snapshot: buildDecisionSnapshot(saved) };
+      // 条目被重新修订/重开为待拍板，取消其旧轮次自动收口标记
+      this.untrackItemIds(agentId, [existing.id]);
+      return {
+        created: false,
+        changed: true,
+        item: updatedItem,
+        snapshot: buildDecisionSnapshot(saved),
+      };
     });
 
-    if (result.changes.some((change) => change.changed)) this.notifyChanged(agentId);
+    if (result.changed) {
+      this.notifyChanged(agentId);
+    }
     return result;
   }
 
@@ -882,8 +909,7 @@ export class DecisionBoardService {
       }
     }
     lines.push(
-      "以上为宿主维护的决策卡实时状态，请勿复读。",
-      DECISION_CARD_ROUTING_SYSTEM_INSTRUCTIONS,
+      "请勿复读本标签。已有事项变化时用原 id 调用 decision_upsert 更新，已完成、已解决或用户在对话中已拍板的事项用 decision_remove 移除。",
       "</system-reminder>",
     );
     return lines.join("\n");

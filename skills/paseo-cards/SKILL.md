@@ -14,11 +14,7 @@ Use a card when structured UI is clearly easier to scan, review, or act on than 
 - **Workspace files, diffs, data & screenshots (`source`)** — instead of retyping code, diffs, JSON/CSV output, or encoding images, reference files directly with `source` so the daemon loads them safely from the agent workspace or `/tmp`.
 - **Multi-field forms** — use a separate `field` for each answer and one `button` with `action.submit: true`.
 
-### When asking for decisions
-
-Count questions that need separate answers. Ask a single question in plain text, even when the user has several options. “Proceed or stop?” and “Which of these three plans?” each need only one answer. Do not split a question or add a confirmation card.
-
-When wrapping up with two or more independent decisions, collect them on one card so the user can answer each separately. If `decision_upsert` supports batch creation, use it once with the first item at the top level and the remaining questions in `additionalItems`. Otherwise use one inline form at the end of your reply. Do not duplicate the questions across cards.
+For multiple decisions at wrap-up, use `decision_upsert` once per question if available. Otherwise put the questions in one inline form.
 
 Skip cards for simple Q&A, short explanations, or normal coding turns. Always include key conclusions in normal reply text too, and always provide a plain-text `fallback`.
 
