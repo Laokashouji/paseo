@@ -8,6 +8,14 @@ import type {
 import type { HubSnapshot, HubSummaryBadge, TaskStatus } from "../shared/schema.js";
 
 export const TASKS_PANEL_ID = "tasks";
+export const SUMMARY_STALE_MESSAGE = "概览未更新，请以当前任务列表为准。";
+
+export function summaryRefreshMessage(snapshot: HubSnapshot): string {
+  if (snapshot.summaryGenerating) return "正在生成工作项概览…";
+  if (snapshot.tasks.length === 0) return "当前暂无可总结的任务";
+  return snapshot.summaryStale || !snapshot.goal ? SUMMARY_STALE_MESSAGE : "已更新工作项概览";
+}
+
 const QUALIFIED_TASKS_PANEL_ID = `workspace-hub/${TASKS_PANEL_ID}`;
 
 function parseRgb(color: string): [number, number, number] | null {

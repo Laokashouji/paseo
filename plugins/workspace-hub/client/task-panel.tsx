@@ -41,6 +41,8 @@ import {
   setLatestNavigation,
   statusColor,
   statusIconName,
+  SUMMARY_STALE_MESSAGE,
+  summaryRefreshMessage,
   truncateText,
   withAlpha,
 } from "./theme.js";
@@ -1239,8 +1241,10 @@ function ExplorerHeader({
           </Text>
         </Pressable>
       ) : null}
-      {!snapshot.goal && isGenerating ? (
-        <Text style={themed.goalText}>正在自动生成工作项概览…</Text>
+      {!snapshot.goal && (isGenerating || snapshot.summaryStale) ? (
+        <Text style={themed.goalText}>
+          {isGenerating ? "正在自动生成工作项概览…" : SUMMARY_STALE_MESSAGE}
+        </Text>
       ) : null}
     </View>
   );
@@ -2272,7 +2276,7 @@ export function TaskPanel({
           workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
         });
         publishHubSnapshot(next);
-        toast.show(next.goal ? "已更新工作项概览" : "当前暂无可总结的任务", { variant: "info" });
+        toast.show(summaryRefreshMessage(next), { variant: "info" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
