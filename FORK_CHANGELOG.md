@@ -2,6 +2,10 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.22.512 - 2026-12-30
+
+- **减少单项确认卡片**，Agent 默认用文字询问单个决策，收尾时将多件需要分别拍板的事汇总到一张决策卡。
+
 ## 0.22.511 - 2026-12-24
 
 - **单对话待办与多对话协同解耦**：普通对话无需开启工作项或主对话即可记录待办；0 待办时输入框胶囊与右侧任务栏均支持直接新建，左侧工作区行同步汇总未归档对话的未完成待办，后续升级或加入多对话工作项时自动迁移已有待办。
