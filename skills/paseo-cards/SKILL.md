@@ -1,6 +1,6 @@
 ---
 name: paseo-cards
-description: Render rich interactive declarative cards in Paseo conversations via ```paseo-view blocks or view_show. Use for comparisons/charts, review or implementation checklists (with item annotations), workspace code/diff/CSV/JSON/screenshot views via source references, multi-field forms, or live status dashboards; skip for simple Q&A or routine code edits.
+description: Render rich interactive declarative cards in Paseo conversations via ```paseo-view blocks or view_show. Use for comparisons/charts, review or implementation checklists (with item annotations), workspace code/diff/CSV/JSON/screenshot views via source references, multi-field forms, or live status dashboards. Skip single decisions, simple Q&A and routine code edits.
 ---
 
 Paseo supports declarative interactive cards in foreground conversations (never use them in background subagents, and never use them to replace blocking tool permission approvals).
@@ -12,13 +12,15 @@ Use a card when structured UI is clearly easier to scan, review, or act on than 
 - **Comparisons & charts** — KPI summaries (`stat_grid` / `metric`), sortable comparison tables (`table`), native SVG charts (`chart`: `bar`, `line`, `pie`, `donut`), or multi-page drill-down (`pages` + `push_page`).
 - **Plans, checklists & review findings** — ordered steps or findings (`checklist` with `variant: "steps"`, `table`, or `row`). Users can annotate individual checklist items, table rows, or static rows directly into Paseo's quote/comment tray and send all feedback together.
 - **Workspace files, diffs, data & screenshots (`source`)** — instead of retyping code, diffs, JSON/CSV output, or encoding images, reference files directly with `source` so the daemon loads them safely from the agent workspace or `/tmp`.
-- **Multi-field forms & multi-option decisions** — multi-question batches or rich option trade-offs (`field` with `kind: "choice"` / `"multichoice"` + a `button` with `action.submit: true`). Leave trivial single-choice questions to native question tools when available.
+- **Multi-field forms** — use a separate `field` for each answer and one `button` with `action.submit: true`.
+
+For multiple decisions at wrap-up, use `decision_upsert` once per question if available. Otherwise put the questions in one inline form.
 
 Skip cards for simple Q&A, short explanations, or normal coding turns. Always include key conclusions in normal reply text too, and always provide a plain-text `fallback`.
 
 ## Two delivery rails
 
-1. **Inline fence (` ```paseo-view `)** — default and lowest-friction choice for one-shot summaries, charts, tables, plans, code/diff/image views, and decision forms embedded directly in your reply. Place summary, comparison, and decision-form inline cards at the **end** of your reply after the prose explanation; only embed a card mid-reply when illustrating a specific section.
+1. **Inline fence (` ```paseo-view `)** — default and lowest-friction choice for one-shot summaries, charts, tables, plans, code/diff/image views, and multi-question forms when the decision board is unavailable. Place summary, comparison, and decision-form inline cards at the **end** of your reply after the prose explanation; only embed a card mid-reply when illustrating a specific section.
 2. **Live MCP card (`view_show` / `view_update` / `view_get`)** — use when the card should update in place across turns (for example, a live build/QA dashboard). Keep the returned `view_...` ID to call `view_update`. Never pass a buttons-only live card without explanatory context.
 
 ## Workspace data references (`source`)
@@ -58,25 +60,12 @@ Supported `action` `kind`s: `reply` (`{ kind: "reply", id, reply, submit?: true,
 ```paseo-view
 {
   "version": 1,
-  "title": "Rollout plan",
-  "subtitle": "Annotate any step or inspect the diff before we proceed",
-  "fallback": "Rollout plan: 1) Update protocol schemas, 2) Verify daemon tests.",
+  "title": "Release preferences",
+  "subtitle": "Choose the rollout target and log retention separately",
+  "fallback": "Rollout target (canary or full) and log retention (7 or 30 days)?",
   "sections": [
     {
       "items": [
-        {
-          "type": "checklist",
-          "variant": "steps",
-          "items": [
-            { "id": "proto", "label": "Extend protocol schemas", "detail": "Add optional source and annotatable fields", "status": "done" },
-            { "id": "verify", "label": "Run daemon and UI tests", "detail": "Verify sandboxed file loading and quote annotations", "status": "in_progress" }
-          ]
-        },
-        {
-          "type": "diff",
-          "title": "Current changes",
-          "source": { "kind": "git_diff" }
-        },
         {
           "type": "field",
           "name": "rollout_mode",
@@ -89,15 +78,25 @@ Supported `action` `kind`s: `reply` (`{ kind: "reply", id, reply, submit?: true,
           ]
         },
         {
+          "type": "field",
+          "name": "log_retention",
+          "label": "Log retention",
+          "kind": "choice",
+          "options": [
+            { "value": "7", "label": "7 days" },
+            { "value": "30", "label": "30 days" }
+          ]
+        },
+        {
           "type": "button",
-          "label": "Proceed",
+          "label": "Send decisions",
           "variant": "primary",
           "action": {
             "kind": "reply",
-            "id": "confirm_rollout",
-            "reply": "Proceed with the selected rollout target",
+            "id": "send_decisions",
+            "reply": "Here are my release preferences",
             "submit": true,
-            "requireFields": ["rollout_mode"]
+            "requireFields": ["rollout_mode", "log_retention"]
           }
         }
       ]

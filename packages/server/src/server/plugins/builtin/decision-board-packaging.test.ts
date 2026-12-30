@@ -109,14 +109,19 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
     expect(receivedPrompts).toHaveLength(1);
     expect(promptToStrings(receivedPrompts[0]!).join("\n")).not.toContain("<system-reminder>");
     expect(receivedSystemPrompts[0]).toContain("decision_upsert");
-    expect(receivedSystemPrompts[0]).toContain("decision_remove");
-    expect(receivedSystemPrompts[0]).toContain("底部常驻决策卡");
+    expect(receivedSystemPrompts[0]).toContain("单个决策默认用文字");
+    expect(receivedSystemPrompts[0]).toContain("收尾时");
+    expect(receivedSystemPrompts[0]).toContain("分别拍板");
 
-    // 2. 通过 Agent 工具路径写入待决策项（模拟真实 Agent 调用 decision_upsert）
-    const { DecisionBoardService } =
-      await import("../../../../../../plugins/decision-board/server/decision-service.js");
-    const helperService = new DecisionBoardService();
-    await helperService.upsertDecision(agent.id, {
+    // 2. 工具仍支持单项写入，多次调用汇总到同一张卡。
+    const upsert = (input: unknown) =>
+      daemon.daemon.agentManager.executePluginTool({
+        agentId: agent.id,
+        pluginId: "decision-board",
+        toolName: "decision_upsert",
+        input,
+      });
+    const release = {
       id: "release-foundation",
       title: "公共底座预发发版",
       summary: "4 个 PR 已在 staging 自检通过",
@@ -125,14 +130,30 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
         { value: "ship", label: "立即发版", recommended: true },
         { value: "defer", label: "暂缓" },
       ],
-    });
+    };
+    expect((await upsert(release)).isError).toBeFalsy();
+    expect(
+      await client.invokePluginRpc("decision-board", "decision.get_board", {
+        agentId: agent.id,
+      }),
+    ).toMatchObject({ pendingCount: 1, items: [{ id: release.id }] });
+    const retention = {
+      id: "retention",
+      title: "日志保留多久？",
+      summary: "当前为 30 天",
+      options: [
+        { value: "7", label: "7 天" },
+        { value: "30", label: "30 天" },
+      ],
+    };
+    expect((await upsert(retention)).isError).toBeFalsy();
 
     // 3. 通过插件 RPC 读取单对话快照与工作区汇总，并订阅工作区实时汇总流
     const wsId = createdWs.workspace!.id;
     const snap = (await client.invokePluginRpc("decision-board", "decision.get_board", {
       agentId: agent.id,
     })) as { pendingCount: number; items: Array<{ id: string; revision: number }> };
-    expect(snap.pendingCount).toBe(1);
+    expect(snap.pendingCount).toBe(2);
     expect(snap.items[0]?.id).toBe("release-foundation");
 
     const wsSummaryRpc = (await client.invokePluginRpc(
@@ -153,7 +174,7 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
     };
     expect(wsSummaryRpc.workspaces[wsId]).toMatchObject({
       workspaceId: wsId,
-      pendingCount: 1,
+      pendingCount: 2,
       urgentCount: 1,
       submittedCount: 0,
       activeAgentCount: 1,
@@ -171,7 +192,7 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
     });
     await wsSub.ready;
     await vi.waitFor(() => {
-      expect(watchedSummaries.at(-1)?.workspaces[wsId]?.pendingCount).toBe(1);
+      expect(watchedSummaries.at(-1)?.workspaces[wsId]?.pendingCount).toBe(2);
     });
 
     // 4. 活跃决策项存在时，下一轮发消息模型收到隐藏提醒，人类时间线无泄露
@@ -181,6 +202,10 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
     const secondPrompt = promptToStrings(receivedPrompts[1]!).join("\n");
     expect(secondPrompt).toContain("<system-reminder>");
     expect(secondPrompt).toContain("[release-foundation]");
+    expect(secondPrompt).toContain("[retention]");
+    expect(secondPrompt).toContain("原 id");
+    expect(secondPrompt).toContain("decision_remove");
+    expect(secondPrompt).not.toContain("分别拍板");
 
     // 5. 通过 decision.submit RPC 提交决策，真实把消息发给 Agent 并将条目标记为 submitted，同时实时推送工作区汇总
     const submitRes = (await client.invokePluginRpc("decision-board", "decision.submit", {
@@ -199,20 +224,20 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
     };
     expect(submitRes.ok).toBe(true);
     expect(submitRes.submittedIds).toEqual(["release-foundation"]);
-    expect(submitRes.snapshot.pendingCount).toBe(0);
+    expect(submitRes.snapshot.pendingCount).toBe(1);
     expect(submitRes.snapshot.submittedCount).toBe(1);
 
     await vi.waitFor(() => {
       expect(watchedSummaries.at(-1)?.workspaces[wsId]).toMatchObject({
         workspaceId: wsId,
-        pendingCount: 0,
+        pendingCount: 1,
         urgentCount: 0,
         submittedCount: 1,
         activeAgentCount: 1,
       });
     });
 
-    // 放行本轮回复，agent.turn.after(completed) 应自动清除已提交项并清空侧边栏汇总
+    // 放行本轮回复，自动清除已提交项，仍可单独回复剩余问题。
     releaseSubmittedTurn!();
     await client.waitForFinish(agent.id, 10_000);
     expect(receivedPrompts).toHaveLength(3);
@@ -224,10 +249,13 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
       const settledBoard = (await client.invokePluginRpc("decision-board", "decision.get_board", {
         agentId: agent.id,
       })) as { pendingCount: number; submittedCount: number; items: unknown[] };
-      expect(settledBoard.pendingCount).toBe(0);
+      expect(settledBoard.pendingCount).toBe(1);
       expect(settledBoard.submittedCount).toBe(0);
-      expect(settledBoard.items).toHaveLength(0);
-      expect(watchedSummaries.at(-1)?.workspaces[wsId]).toBeUndefined();
+      expect(settledBoard.items).toMatchObject([{ id: "retention" }]);
+      expect(watchedSummaries.at(-1)?.workspaces[wsId]).toMatchObject({
+        pendingCount: 1,
+        submittedCount: 0,
+      });
     });
 
     const timeline = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 20 });
@@ -238,26 +266,22 @@ test("decision-board registers MCP tools, skips reminder when empty, injects hid
     expect(userMessages.some((text) => text.includes("[release-foundation]"))).toBe(true);
 
     // 6. 验证 decision.dismiss 手动移除 RPC 可直接清理卡片与工作区汇总
-    await helperService.upsertDecision(agent.id, {
-      id: "manual-cleanup",
-      title: "手动移除校验",
-      summary: "验证用户手动移除按钮对应 RPC",
-      options: [{ value: "ok", label: "确认" }],
-    });
     const dismissRes = (await client.invokePluginRpc("decision-board", "decision.dismiss", {
       agentId: agent.id,
-      ids: ["manual-cleanup"],
+      ids: ["retention"],
     })) as { ok: boolean; removedIds: string[]; snapshot: { items: unknown[] } };
     expect(dismissRes.ok).toBe(true);
-    expect(dismissRes.removedIds).toEqual(["manual-cleanup"]);
+    expect(dismissRes.removedIds).toEqual(["retention"]);
     expect(dismissRes.snapshot.items).toHaveLength(0);
 
+    await vi.waitFor(() => {
+      expect(watchedSummaries.at(-1)?.workspaces[wsId]).toBeUndefined();
+    });
+
     // 7. 归档该对话后，agent.archive.after 自动触发侧边栏汇总清零
-    await helperService.upsertDecision(agent.id, {
-      id: "archive-cleanup",
-      title: "归档清理校验",
-      summary: "验证归档后侧边栏汇总归零",
-      options: [{ value: "ok", label: "确认" }],
+    expect((await upsert(release)).isError).toBeFalsy();
+    await vi.waitFor(() => {
+      expect(watchedSummaries.at(-1)?.workspaces[wsId]?.pendingCount).toBe(1);
     });
     await client.archiveAgent(agent.id);
     await vi.waitFor(() => {

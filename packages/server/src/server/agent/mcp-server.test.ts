@@ -10338,6 +10338,8 @@ describe("Antigravity MCP tools/list budget compaction", () => {
       const instructions = clientWithCards.getInstructions();
       expect(instructions).toContain("view_show");
       expect(instructions).toContain("paseo-cards");
+      expect(instructions).toContain("plain text for a single decision");
+      expect(instructions).not.toContain("decision_upsert");
       expect(clientWithoutCards.getInstructions()).toBeUndefined();
     } finally {
       await clientWithCards.close();
@@ -10355,7 +10357,7 @@ describe("Antigravity MCP tools/list budget compaction", () => {
         pluginId: "decision-board",
         pluginInstanceId: "inst-decision",
         name: "decision_upsert",
-        description: "Upsert a choice/approval item on Paseo's bottom Decision Card.",
+        description: "Upsert one item on the Decision Card.",
         inputSchema: { type: "object", properties: {} },
       },
     ];
@@ -10396,12 +10398,14 @@ describe("Antigravity MCP tools/list budget compaction", () => {
     try {
       const decisionOnly = clientDecisionOnly.getInstructions();
       expect(decisionOnly).toContain("decision_upsert");
-      expect(decisionOnly).toContain("decision_remove");
+      expect(decisionOnly).toContain("independent decisions on one card");
+      expect(decisionOnly).toContain("plain text for a single decision");
       expect(decisionOnly).not.toContain("view_show");
 
       const combined = clientBoth.getInstructions();
       expect(combined).toContain("view_show");
       expect(combined).toContain("decision_upsert");
+      expect(combined?.match(/plain text for a single decision/g)).toHaveLength(1);
     } finally {
       await clientDecisionOnly.close();
       await serverDecisionOnly.close();

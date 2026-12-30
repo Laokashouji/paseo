@@ -20,7 +20,7 @@ export function createDecisionBoardTools(service: DecisionBoardService): AgentTo
     name: "decision_upsert",
     title: "Decision Board: Add or update pending decision",
     description:
-      "Upsert a choice/approval item on Paseo's bottom Decision Card. Prefer this over ask_question or plain-text options whenever the user needs to choose a plan, approve an action, or decide across pending items. Pass a stable semantic `id` (e.g. `pr-795`, `release-foundation`, `ops-disk`) so later updates mutate in place; fill a crisp `summary`, substantive Markdown `detail` (context, trade-offs, impact, evidence), optional `links`, and clear `options` (mark one `recommended: true` when appropriate; omit 'Other' because custom input is built in).",
+      "Upsert one item on the Decision Card. Call once per independent decision with a distinct stable `id`. Reuse the same `id` to update it.",
     input: z.object({
       id: z
         .string()
@@ -133,8 +133,6 @@ export function attachDecisionBoardHooks(
 ): () => void {
   const tools = createDecisionBoardTools(service);
 
-  // 默认对所有前台对话挂载工具并注入极简决策卡路由提示（避免懒加载 MCP 场景被原生 ask_question 截胡）；
-  // 后台子 Agent 不挂载，避免污染或干扰主对话。
   const removeOpen = server.addHook("agent.open.before", async ({ request }) => {
     if (request.background) return;
     if (request.reason === "resume" || request.reason === "import") {

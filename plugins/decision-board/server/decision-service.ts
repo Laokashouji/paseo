@@ -51,12 +51,9 @@ export interface RemoveDecisionsResult {
   snapshot: DecisionBoardSnapshot;
 }
 
-/**
- * 前台对话通用的极简决策卡路由提示：避免 Antigravity 等懒加载 MCP 环境下，
- * 模型看不到 decision_* 工具描述而被原生 ask_question 或纯文本选项截胡。
- */
+// 延迟加载 MCP 时，模型可能只看得到系统提示。
 export const DECISION_CARD_ROUTING_SYSTEM_INSTRUCTIONS =
-  "在 Paseo 环境中，当需要用户拍板、审批或在多个方案/执行路线中做选择（尤其是长任务、多决策项或需要对比依据的确认）时，优先调用 decision_upsert 写入底部常驻决策卡（传稳定语义 id、精炼 summary、完整依据 detail 与清晰 options，勿手动加“其他”选项），替代一次性 ask_question 或纯文本列选项；执行完成、外部已解决或用户口头拍板后调用 decision_remove 消项。仅需一句话简单澄清的提问可直接回复。";
+  "单个决策默认用文字询问。本轮收尾时，若有多件事需要用户分别拍板，用 decision_upsert 逐项汇总到底部决策卡。";
 
 interface NormalizedSelection {
   item: DecisionItem;
@@ -912,7 +909,7 @@ export class DecisionBoardService {
       }
     }
     lines.push(
-      "协作要求：以上为宿主维护的决策卡实时状态，请勿在回复中复读本标签。若本轮进展使某项完成执行、已被外部解决或用户在消息中直接拍板，请调用 decision_remove 移除；若背景或选项有变化，请用同一 id 调用 decision_upsert 原地更新；若出现新的需用户拍板事项，请调用 decision_upsert 写入（写清 summary、detail 完整依据与 options）。",
+      "请勿复读本标签。已有事项变化时用原 id 调用 decision_upsert 更新，已完成、已解决或用户在对话中已拍板的事项用 decision_remove 移除。",
       "</system-reminder>",
     );
     return lines.join("\n");
