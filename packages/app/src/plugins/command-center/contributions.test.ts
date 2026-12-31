@@ -14,6 +14,7 @@ import type { InstalledPlugin } from "../types";
 import { buildPluginCommandCenterContributions } from "./contributions";
 
 import { entityRefs } from "../client-state/refs";
+import { emptyPluginContributions } from "../empty-contributions";
 const workspace: PluginWorkspaceSnapshot = {
   ref: entityRefs.workspace("host-1", "workspace-1"),
   hostId: "host-1",
@@ -68,6 +69,9 @@ const agent: PluginAgentSnapshot = {
   parentAgentId: null,
   labels: {},
   metadata: {},
+  lastUsage: null,
+  sessionMetrics: [],
+  pendingPermissions: [],
 };
 
 const inspect = defineRpc({
@@ -80,6 +84,7 @@ type AgentCommandItem = Extract<PluginCommandCenterItemContribution, { context: 
 
 function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "review",
     serverId: "host-1",
     clientBundle: "bundle",
@@ -102,18 +107,9 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
     },
     queryClient: new QueryClient(),
     cleanup: () => {},
-    settingsScreens: [],
     surfaces: [{ id: "main", title: "Main", Component: () => null }],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
     composerStatusItems: [],
     composerActionItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
     workspacePanels: [
       {
         id: "details",
@@ -125,7 +121,6 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
       },
     ],
     actions: [{ id: "open", title: "Open review", icon: "Scan", context: "workspace" }],
-    keybindings: [],
     commandCenterItems: [
       { id: "open-review", action: "open", keywords: ["inspect"] },
       {
@@ -150,13 +145,6 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
         onSelect: onAgentSelect,
       },
     ],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-    chatFooterItems: [],
     chatDockedItems: [],
   };
 }
@@ -288,8 +276,7 @@ describe("plugin Command Center contributions", () => {
       },
       reportError() {},
       pluginName: (pluginId: string) => pluginId,
-      shortcutKeys: (actionId) =>
-        actionId === "plugin-review/open" ? [["mod", "shift", "r"]] : null,
+      shortcutKeys: (actionId) => (actionId === "review.open" ? [["mod", "shift", "r"]] : null),
       dispatch(actionId) {
         dispatched.push(actionId);
       },
@@ -303,7 +290,7 @@ describe("plugin Command Center contributions", () => {
     });
     expect(row?.keywords).toEqual(["inspect"]);
     void row?.run?.();
-    expect(dispatched).toEqual(["plugin-review/open"]);
+    expect(dispatched).toEqual(["review.open"]);
   });
 
   it("titles a plugin's group with its display name, not its install id", () => {
@@ -346,7 +333,7 @@ describe("plugin Command Center contributions", () => {
       reportError() {},
       shortcutKeys: () => null,
       pluginName: (pluginId: string) => pluginId,
-      canDispatch: (actionId) => actionId !== "plugin-review/open",
+      canDispatch: (actionId) => actionId !== "review.open",
       dispatch() {},
     });
 

@@ -12,9 +12,14 @@ import { interceptDatabase, queryPlan, type RecordedQuery } from "../test-utils/
 import {
   agentStorageSchema,
   parseStoredAgentRecord,
+  type AgentQueryPosition,
   type StoredAgentRecord,
 } from "./agent-storage.js";
-import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import {
+  TestAgentStorage as AgentStorage,
+  readAllDatabaseAgentRecords,
+  readAllTestAgentRecords,
+} from "../test-utils/agent-storage.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
 import { buildDefaultCapabilities, createManagedAgent } from "./test-utils/managed-agent.js";
 
@@ -191,7 +196,7 @@ describe("AgentStorage", () => {
       );
     }
     await storage.initialize();
-    expect(await storage.listAll()).toHaveLength(2048);
+    expect(await storage.countAll()).toBe(2048);
     const expected = await storage.get(record.id);
     expect(expected).toMatchObject(record);
 
@@ -246,7 +251,7 @@ describe("AgentStorage", () => {
       }),
     );
 
-    const records = await storage.listAll();
+    const records = await readAllTestAgentRecords(storage);
     expect(records).toHaveLength(1);
     const [record] = records;
     expect(record.provider).toBe("claude");
@@ -264,7 +269,7 @@ describe("AgentStorage", () => {
     expect(record.lastStatus).toBe("idle");
 
     const reloaded = openStorage();
-    const [persisted] = await reloaded.listAll();
+    const [persisted] = await readAllTestAgentRecords(reloaded);
     expect(persisted.cwd).toBe("/tmp/project");
     expect(persisted.config?.providerOptions).toEqual({ allowedTools: ["Read"] });
   });
@@ -613,11 +618,11 @@ describe("AgentStorage", () => {
     await expect(controlled.get("agent-after-remove")).resolves.toMatchObject({
       id: "agent-after-remove",
     });
-    const stored = await openStorage(database).listAll();
+    const stored = await readAllTestAgentRecords(openStorage(database));
     expect(stored.map((item) => item.id)).toEqual(["agent-after-remove"]);
   });
 
-  test("list returns all agents including internal ones", async () => {
+  test("listActive returns all unarchived agents including internal ones", async () => {
     // Create a normal agent
     await storage.applySnapshot(
       createManagedAgent({
@@ -636,8 +641,8 @@ describe("AgentStorage", () => {
       { internal: true },
     );
 
-    // Registry should return all agents - filtering is done at the manager level
-    const records = await storage.listAll();
+    // Registry should return all active agents - filtering is done at the manager level
+    const records = await storage.listActive();
     expect(records).toHaveLength(2);
   });
 
@@ -712,8 +717,8 @@ describe("AgentStorage", () => {
     const record = await reloaded.get("internal-agent");
     expect(record?.internal).toBe(true);
 
-    // Registry returns all agents - filtering happens at manager level
-    const records = await reloaded.listAll();
+    // Registry returns all active agents - filtering happens at manager level
+    const records = await reloaded.listActive();
     expect(records).toHaveLength(1);
     expect(records[0]?.internal).toBe(true);
   });
@@ -1011,7 +1016,7 @@ describe("AgentStorage", () => {
     await fs.writeFile(path.join(storagePath, "project", "corrupt.json"), "{not json");
     await fs.mkdir(`${storagePath}.migrated`);
 
-    const imported = await storage.listAll();
+    const imported = await readAllTestAgentRecords(storage);
 
     expect(imported.map((r) => r.id).sort()).toEqual([
       "archived",
@@ -1086,7 +1091,7 @@ describe("AgentStorage", () => {
     expect(existsSync(storagePath)).toBe(false);
     await writeRecordFile("late.json", { id: "late" });
 
-    expect(await openStorage().listAll()).toEqual([]);
+    expect(await readAllTestAgentRecords(openStorage())).toEqual([]);
   });
 
   test("an unchanged record is not written, and later edits to a caller's object are", async () => {
@@ -1222,6 +1227,7 @@ describe("AgentStorage", () => {
       initialize: () => observed.initialize(),
       get: () => observed.get("a"),
       listByWorkspaces: () => observed.listByWorkspaces(["w"], { includeArchived: true }),
+      listHeadsByWorkspaces: () => observed.listHeadsByWorkspaces(["w"]),
       listWithoutWorkspaceId: () => observed.listWithoutWorkspaceId(),
       listArchivedMidTurn: () => observed.listArchivedMidTurn(),
       lastUserMessageAtByWorkspace: () => observed.lastUserMessageAtByWorkspace(["w"]),
@@ -1231,6 +1237,12 @@ describe("AgentStorage", () => {
         observed.findByDaemonExecution({ kind: "daemon", daemonId: "d", executionId: "e" }),
       listIdsByTitle: () => observed.listIdsByTitle("t"),
       listIdsByPrefix: () => observed.listIdsByPrefix("p", { ignoreCase: true }),
+      queryRows: () =>
+        observed.queryRows({
+          filter: { archived: "include" },
+          order: { kind: "sort", specs: [{ key: "updated_at", direction: "desc" }] },
+          limit: 201,
+        }),
     };
 
     const scans: Record<string, string[]> = {};
@@ -1249,5 +1261,90 @@ describe("AgentStorage", () => {
     expect(queries.flatMap((query) => queryPlan(database, query))).toContainEqual(
       expect.stringContaining("COVERING INDEX idx_agents_workspace_prompt"),
     );
+  });
+
+  test("reads a page of history off its index, before and after a cursor", async () => {
+    const database = openDatabase();
+    const queries: RecordedQuery[] = [];
+    const observed = openStorage(
+      interceptDatabase(database, { onQuery: (query) => queries.push(query) }),
+    );
+    for (const [day, id] of ["a", "b", "c"].entries()) {
+      const at = `2026-03-0${day + 1}T00:00:00.000Z`;
+      const record = storedRecord(id);
+      await observed.upsert({ ...record, workspaceId: "w", updatedAt: at, lastActivityAt: at });
+    }
+    async function page(after?: AgentQueryPosition) {
+      queries.length = 0;
+      const batch = await observed.queryRows({
+        filter: { archived: "include" },
+        order: { kind: "sort", specs: [{ key: "updated_at", direction: "desc" }] },
+        after,
+        limit: 1,
+      });
+      return {
+        ids: batch.rows.map((row) => row.id),
+        next: batch.endPosition,
+        plans: queries.map((query) => queryPlan(database, query).join("; ")),
+        sql: queries.map((query) => query.sql).join(),
+      };
+    }
+
+    const first = await page();
+    expect(first.ids).toEqual(["c"]);
+    if (!first.next) throw new Error("expected a second page");
+    const second = await page(first.next);
+    expect(second.ids).toEqual(["b"]);
+
+    for (const { plans, sql } of [first, second]) {
+      expect(plans).not.toEqual([]);
+      for (const plan of plans) {
+        expect(plan).toContain("USING INDEX idx_agents_updated");
+        expect(plan).not.toContain("TEMP B-TREE");
+      }
+      expect(
+        sql.replace(/json_extract\([^)]*\)/gi, "").replace(/json_type\([^)]*\)/gi, ""),
+      ).not.toContain("record_json");
+    }
+  });
+
+  test("upgrades a database an older daemon made and leaves it readable by one", async () => {
+    const file = path.join(tmpDir, "paseo.db");
+    const older = { name: "agents", migrations: agentStorageSchema.migrations.slice(0, 1) };
+    async function idsIn(schema: typeof agentStorageSchema, write?: string) {
+      const database = openDaemonDatabase({ path: file, modules: [schema], logger });
+      const opening = new AgentStorage(storagePath, logger, { database });
+      if (write) await opening.upsert({ ...storedRecord(write), workspaceId: "w" });
+      await opening.flush();
+      const rows = readAllDatabaseAgentRecords(database);
+      database.close();
+      return rows.map((row) => row.id).toSorted();
+    }
+
+    expect(await idsIn(older, "before")).toEqual(["before"]);
+    expect(await idsIn(agentStorageSchema, "after")).toEqual(["after", "before"]);
+    expect(await idsIn(older, "older-again")).toEqual(["after", "before", "older-again"]);
+  });
+
+  test("peekSync returns undefined before initialize or after database close, and reads active and archived records synchronously", async () => {
+    const database = openDatabase();
+    const peekStorage = openStorage(database);
+
+    expect(peekStorage.peekSync("active-1")).toBeUndefined();
+
+    await peekStorage.initialize();
+    await peekStorage.upsert({ ...storedRecord("active-1"), workspaceId: "ws-1" });
+    await peekStorage.upsert({
+      ...storedRecord("archived-1"),
+      workspaceId: "ws-1",
+      archivedAt: "2026-01-02T00:00:00.000Z",
+    });
+
+    expect(peekStorage.peekSync("active-1")?.workspaceId).toBe("ws-1");
+    expect(peekStorage.peekSync("archived-1")?.archivedAt).toBe("2026-01-02T00:00:00.000Z");
+    expect(peekStorage.peekSync("missing-1")).toBeNull();
+
+    database.close();
+    expect(peekStorage.peekSync("archived-1")).toBeUndefined();
   });
 });

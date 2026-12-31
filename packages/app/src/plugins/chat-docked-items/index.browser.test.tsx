@@ -16,6 +16,7 @@ import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useSessionStore } from "@/stores/session-store";
 import { pluginRegistry } from "../registry";
+import { emptyPluginContributions } from "../empty-contributions";
 import type { InstalledPlugin } from "../types";
 import { PluginChatDockedItems } from "./index";
 
@@ -59,6 +60,7 @@ function makePlugin(
   chatDockedItems: InstalledPlugin["chatDockedItems"],
 ): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     lifetime: new AbortController(),
     locale: "en",
     i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
@@ -80,30 +82,8 @@ function makePlugin(
         release: async () => undefined,
       }),
     cleanup: () => undefined,
-    settingsScreens: [],
     surfaces: [{ id: "details", title: "Details", Component: () => null }],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
     chatDockedItems,
-    composerActionItems: [],
-    composerStatusItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
   };
 }
 

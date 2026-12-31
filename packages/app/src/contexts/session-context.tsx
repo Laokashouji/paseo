@@ -7,10 +7,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useClientActivity } from "@/hooks/use-client-activity";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { startPushNotifications } from "@/push-notifications";
-import {
-  createSetAgentInitializing,
-  fetchWithAgentInitialization,
-} from "@/hooks/use-agent-initialization";
+import { i18n } from "@/i18n/i18next";
+import { rejectInitDeferredsForServer } from "@/utils/agent-initialization";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { requestTimelineReplacement } from "@/timeline/timeline-replacement";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -29,11 +27,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useVoiceAudioEngineOptional, useVoiceRuntimeOptional } from "@/contexts/voice-context";
 import type { AudioPlaybackSource } from "@/audio";
-import {
-  selectAgentTimelineState,
-  toDaemonServerInfo,
-  useSessionStore,
-} from "@/stores/session-store";
+import { toDaemonServerInfo, useSessionStore } from "@/stores/session-store";
 import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { sendOsNotification } from "@/utils/os-notifications";
 import { derivePendingPermissionKey } from "@/utils/agent-snapshots";
@@ -233,19 +227,22 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     voiceRuntime?.updateSessionConnection(serverId, isConnected);
   }, [client, isConnected, serverId, voiceRuntime]);
 
-  // If the client drops mid-initialization, clear pending flags
+  // If the client drops mid-initialization, clear pending flags and deferred timers
   useEffect(() => {
     if (!isConnected) {
       flushAgentLastActivity();
       setInitializingAgents(serverId, new Map());
+      rejectInitDeferredsForServer(
+        serverId,
+        new Error(i18n.t("workspace.terminal.hostDisconnected")),
+      );
     }
   }, [flushAgentLastActivity, serverId, isConnected, setInitializingAgents]);
 
   useEffect(() => {
-    const setAgentInitializing = createSetAgentInitializing(serverId, setInitializingAgents);
     const onStream = (message: SessionOutboundMessage) => {
       if (message.type !== "agent_stream") return;
-      const { agentId, event, timestamp, seq, epoch } = message.payload;
+      const { agentId, event, timestamp, seq, seqStart, epoch } = message.payload;
       if (
         event.type === "turn_started" ||
         event.type === "turn_completed" ||
@@ -254,7 +251,13 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       ) {
         voiceRuntime?.onTurnEvent(serverId, agentId, event.type);
       }
-      sync.applyStreamEvent(agentId, { event, seq, epoch, timestamp: new Date(timestamp) });
+      sync.applyStreamEvent(agentId, {
+        event,
+        seq,
+        seqStart,
+        epoch,
+        timestamp: new Date(timestamp),
+      });
 
       // NOTE: We don't update lastActivityAt on every stream event to prevent
       // cascading rerenders. The agent_update handler updates agent.lastActivityAt
@@ -299,31 +302,15 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         });
         return observation;
       },
-      readCursor: (agentId) => {
-        const timeline = selectAgentTimelineState(
-          useSessionStore.getState().sessions[serverId],
-          agentId,
-        );
-        return timeline.status === "synced" && timeline.range
-          ? { epoch: timeline.range.epoch, endSeq: timeline.range.endSeq }
-          : undefined;
-      },
-      fetchPage: (agentId, request, options) =>
-        fetchWithAgentInitialization({
+      fetchPage: async (agentId, request, options) => {
+        const { page, outcome } = await getHostRuntimeStore().fetchAgentTimelinePage(
           serverId,
           agentId,
-          direction: request.direction,
-          setAgentInitializing,
-          fetch: async () => {
-            const { page, outcome } = await getHostRuntimeStore().fetchAgentTimelinePage(
-              serverId,
-              agentId,
-              request,
-              options,
-            );
-            return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
-          },
-        }),
+          request,
+          options,
+        );
+        return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
+      },
       fetchLatestTail: async (agentId) => {
         await getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, planTimelineTailFetch());
       },
@@ -341,14 +328,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       setViewedTimelineSync(serverId, null);
       sync.dispose();
     };
-  }, [
-    client,
-    openedTimelineAgentIds,
-    serverId,
-    setInitializingAgents,
-    setViewedTimelineSync,
-    voiceRuntime,
-  ]);
+  }, [client, openedTimelineAgentIds, serverId, setViewedTimelineSync, voiceRuntime]);
 
   useEffect(() => {
     viewedTimelineSync?.setConnected(isConnected);

@@ -1,7 +1,7 @@
 import { INTERACTIVE_CARD_TOOL_NAMES } from "@getpaseo/protocol/interactive-cards";
-import { McpServer } from "@modelcontextprotocol/server";
 import type {
   CallToolResult,
+  McpServer,
   ServerContext,
   StandardSchemaWithJSON,
   Tool,
@@ -101,11 +101,12 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
 }
 
 /** An MCP server that serves exactly the tools in `catalog`, even when it has none. */
-export function createPaseoMcpServer(
+export async function createPaseoMcpServer(
   catalog: PaseoToolCatalog,
   info: { name: string; version: string },
   options?: { callerProviderAdapter?: string; interceptListTools: boolean },
-): McpServer {
+): Promise<McpServer> {
+  const { McpServer } = await import("@modelcontextprotocol/server");
   const instructionParts: string[] = [];
   const hasCards = catalog.tools.has(INTERACTIVE_CARD_TOOL_NAMES.show);
   const hasDecisionBoard = catalog.tools.has("decision_upsert");

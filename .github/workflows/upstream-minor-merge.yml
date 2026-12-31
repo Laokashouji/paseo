@@ -41,6 +41,7 @@ permissions:
   packages: read
 
 env:
+  GH_REPO: ${{ github.repository }}
   TARGET_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.target_tag || github.event.client_payload.target_tag || '' }}
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || github.event.client_payload.dry_run || 'false' }}
   ALLOW_TAG_FALLBACK: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_tag_fallback || github.event.client_payload.allow_tag_fallback || 'false' }}
@@ -307,44 +308,4 @@ jobs:
           issue_title="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("/tmp/upstream-minor-summary.json","utf8")).issueTitle)')"
           node -e 'require("node:fs").writeFileSync("/tmp/issue-body.md", JSON.parse(require("node:fs").readFileSync("/tmp/upstream-minor-summary.json","utf8")).issueBody)'
 
-          issues_enabled="$(gh repo view --json hasIssuesEnabled --jq '.hasIssuesEnabled' 2>/dev/null || echo false)"
-          if [[ "$issues_enabled" != "true" ]]; then
-            {
-              echo "### Merge Conflicts Detected"
-              echo ""
-              echo "GitHub Issues are disabled on this repository; conflict summary recorded here instead:"
-              echo ""
-              cat /tmp/issue-body.md
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Upstream merge hit conflicts (GitHub Issues disabled; see step summary or handle via forksync)."
-            exit 0
-          fi
-
-          gh label create upstream-sync --color 1d76db --description "Upstream minor release merge tracking" 2>/dev/null || true
-
-          existing_issue="$(
-            gh issue list --state open --label upstream-sync --json number,title \
-              | ISSUE_TITLE="$issue_title" node -e '
-                  const items = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-                  const found = items.find((item) => item.title === process.env.ISSUE_TITLE);
-                  if (found) process.stdout.write(String(found.number));
-                '
-          )"
-
-          if [[ -n "$existing_issue" ]]; then
-            gh issue edit "$existing_issue" --body-file /tmp/issue-body.md
-            issue_url="$(gh issue view "$existing_issue" --json url --jq '.url')"
-            echo "Updated existing conflict tracking issue: ${issue_url}"
-          else
-            issue_url="$(gh issue create --label upstream-sync --title "$issue_title" --body-file /tmp/issue-body.md)"
-            echo "Created conflict tracking issue: ${issue_url}"
-          fi
-
-          {
-            echo "### Merge Conflicts Detected"
-            echo ""
-            echo "Conflict details recorded at: ${issue_url}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          echo "::error::Upstream merge hit conflicts. See tracking issue: ${issue_url}"
-          exit 1
+          bash scripts/fork/report-upstream-conflict.sh "$issue_title" /tmp/issue-body.md

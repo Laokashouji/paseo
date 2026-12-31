@@ -15,6 +15,7 @@ import {
   HEADER_INNER_HEIGHT_MOBILE,
   useIsCompactFormFactor,
 } from "@/constants/layout";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { PressRow } from "@/components/ui/press-row";
@@ -84,6 +85,7 @@ export function SidebarHeaderRow({
 }: SidebarHeaderRowProps) {
   const inMenu = useContext(SidebarHeaderRowInMenuContext);
   const isCompact = useIsCompactFormFactor();
+  const surfaceStyles = useSidebarSurfaceStyles();
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
@@ -110,18 +112,22 @@ export function SidebarHeaderRow({
           accessible={false}
           focusable={false}
           style={styles.trailing}
-          highlightStyle={styles.rowPressed}
+          highlightStyle={surfaceStyles.selected}
         >
           {right}
         </PressHighlight>
       ),
-    [right, onPress],
+    [right, onPress, surfaceStyles.selected],
   );
 
   return (
     <View ref={rowRef} collapsable={false} style={getContainerStyle(variant, inMenu, isCompact)}>
       <PressRow
-        style={getRowStyle(isHighlighted, inMenu, variant)}
+        style={[
+          styles.row,
+          variant === "compact" && styles.rowCompact,
+          isHighlighted && (inMenu ? styles.rowHighlightedInMenu : surfaceStyles.hover),
+        ]}
         {...webExpandedProp}
         {...menuButtonProps}
         onPointerEnter={handlePointerEnter}
@@ -138,7 +144,7 @@ export function SidebarHeaderRow({
         pressTargetStyle={
           inMenu ? [styles.pressTarget, styles.menuPressTarget] : styles.pressTarget
         }
-        highlightStyle={styles.rowPressed}
+        highlightStyle={surfaceStyles.selected}
         contentStyle={[styles.button, variant === "compact" && styles.buttonCompact]}
         actions={actionSlot}
       >
@@ -236,16 +242,9 @@ const styles = StyleSheet.create((theme) => {
       minHeight: SIDEBAR_ONE_LINE_ROW_HEIGHT,
       borderRadius: theme.borderRadius.lg,
     },
-    rowHighlighted: {
-      backgroundColor: theme.colors.surfaceSidebarHover,
-    },
     // Popover surfaces sit on `surface1`, where `surfaceSidebarHover` can match the background.
     rowHighlightedInMenu: {
       backgroundColor: theme.colors.surface2,
-    },
-    // The workspace rows' pressed fill.
-    rowPressed: {
-      backgroundColor: theme.colors.surfaceSidebarSelected,
     },
     // The press target follows the row's corners, so the fill and the Android ripple do too.
     pressTarget: {
@@ -303,14 +302,6 @@ function isRowHighlighted(input: {
   isFocused: boolean;
 }): boolean {
   return input.isHovered || input.isActive || (input.inMenu && input.isFocused);
-}
-
-function getRowStyle(isHighlighted: boolean, inMenu: boolean, variant: SidebarHeaderRowVariant) {
-  return [
-    styles.row,
-    variant === "compact" && styles.rowCompact,
-    isHighlighted && (inMenu ? styles.rowHighlightedInMenu : styles.rowHighlighted),
-  ];
 }
 
 function resolveMenuButtonProps(inMenu: boolean, onFocus: () => void, onBlur: () => void) {

@@ -855,6 +855,7 @@ describe("createAgentIdleRecap", () => {
       readTimelineItemsForSummary: vi.fn().mockResolvedValue([]),
       readTimelineForSummary: vi.fn().mockResolvedValue({
         status: "ready" as const,
+        userTurnCount: 1,
         items: [
           { type: "user_message" as const, text: "测试实时事件" },
           { type: "assistant_message" as const, text: "收到，准备验证定时器切换。" },

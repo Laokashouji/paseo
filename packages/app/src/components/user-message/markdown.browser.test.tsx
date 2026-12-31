@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { within } from "@testing-library/dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
+import { findRenderedMatches } from "@/agent-stream/chat-find/ranges.web";
 import { UserMessage } from "@/components/message";
 import { ToastProvider } from "@/contexts/toast-context";
 import { createUserMessageExpansion } from "./expansion";
@@ -65,6 +66,18 @@ describe("UserMessage Markdown rendering", () => {
     expect(textRoot?.querySelector("strong")?.textContent).toBe("bold");
     expect(textRoot?.querySelector("code")?.textContent).toBe("code");
     expect(textRoot?.querySelectorAll("li").length).toBe(2);
+  });
+
+  it("renders a file pill inside Markdown and finds its full source path", async () => {
+    renderUserMessage('Inspect **this file** @"src/deep/index.ts" or copy `@"literal.ts"`.');
+    await waitForMarkdownReady();
+    const row = container.querySelector<HTMLElement>('[data-testid="user-message"]')!;
+    expect(row.querySelector("strong")?.textContent).toBe("this file");
+    expect(row.querySelector("[data-token-source]")?.getAttribute("data-token-source")).toBe(
+      '@"src/deep/index.ts"',
+    );
+    expect(row.querySelector("code")?.textContent).toBe('@"literal.ts"');
+    expect(findRenderedMatches(row, "src/deep/index")).toHaveLength(1);
   });
 
   it("keeps short user bubbles fitted to their text width instead of stretching full width", async () => {

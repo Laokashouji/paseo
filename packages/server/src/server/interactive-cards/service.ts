@@ -1,3 +1,4 @@
+import type { ProjectedTimelineRow } from "../agent/timeline-projection.js";
 import type { PromptCallerIdentity } from "../agent/agent-messages/index.js";
 import { randomBytes } from "node:crypto";
 import type { Logger } from "pino";
@@ -456,6 +457,17 @@ export class InteractiveCardsService {
       }
     }
     await this.store.deleteAgent(agentId);
+  }
+
+  async scanAssistantTimeline(
+    agentId: string,
+    rows: AsyncIterable<ProjectedTimelineRow>,
+  ): Promise<void> {
+    for await (const { item } of rows) {
+      if (item.type === "assistant_message" && item.text.toLowerCase().includes("paseo-view")) {
+        await this.scanAssistantMessages(agentId, [item.text]);
+      }
+    }
   }
 
   /**

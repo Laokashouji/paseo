@@ -1,3 +1,4 @@
+import { readAllTimelineRows } from "./test-utils/read-timeline.js";
 import { AgentProjector } from "./agent-projections.js";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -306,11 +307,19 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
       messageId: "old-answer",
       text: "Claude answer",
     });
+    for (let index = 0; index < 40; index++) {
+      await manager.appendTimelineItem(source.id, {
+        type: "notification",
+        level: "info",
+        message: `Before switch ${index}`,
+      });
+    }
     const switched = await manager.switchAgentProvider(source.id, {
       toProvider: "codex",
-      prompt: "Continue",
-      messageId: "switch",
     });
+    expect(switched.provider).toBe("codex");
+    const { activeSegmentStartSeq: markerSeq } = await manager.describeTimeline(source.id);
+    expect(markerSeq).toBeGreaterThan(old.seq);
     await manager.appendTimelineItem(source.id, {
       type: "user_message",
       messageId: "u1",
@@ -347,17 +356,15 @@ describe("AgentManager native forkAgent and askSideQuestion", () => {
     );
     const full = await manager.forkAgent({ sourceAgentId: source.id });
     const reopened = createStoredAgentTimeline(openTestTimelineDatabase(dbPath));
-    const sourceRows = await reopened.readRows({ agentId: source.id });
-    expect(sourceRows.find((row) => row.seq === switched.markerSeq)?.item.type).toBe(
-      "provider_switch",
-    );
+    const sourceRows = await readAllTimelineRows(reopened, { agentId: source.id });
+    expect(sourceRows.find((row) => row.seq === markerSeq)?.item.type).toBe("provider_switch");
     for (const [child, expected] of [
       [partial, sourceRows.filter((row) => row.seq <= first.seq)],
       [full, sourceRows],
     ] as const) {
-      expect(await reopened.readRows({ agentId: child.id })).toEqual(expected);
+      expect(await readAllTimelineRows(reopened, { agentId: child.id })).toEqual(expected);
       expect(await reopened.describe({ agentId: child.id })).toMatchObject({
-        activeSegmentStartSeq: switched.markerSeq,
+        activeSegmentStartSeq: markerSeq,
       });
     }
   });

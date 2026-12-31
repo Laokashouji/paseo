@@ -14,13 +14,15 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 
-const MATCH_STATUS_LIMIT = 10_000;
+import type { FindPlacement } from "./overlay";
+
 const HIDDEN_FIND_PANEL_THEME = EditorView.theme({
   ".cm-panel.paseo-file-find": { display: "none" },
 });
 
-/** Which corner of the editor the floating Find widget occupies. */
-export type FindPlacement = "top" | "bottom";
+export type { FindPlacement };
+
+const MATCH_STATUS_LIMIT = 10_000;
 
 /** CodeMirror owns query, matching, selection, replacement, and panel lifetime. */
 export class FileFindModel {

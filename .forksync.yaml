@@ -71,5 +71,6 @@ ai:
     - "严禁停止或重启 6767 端口线上生产 paseo daemon。"
     - "严禁运行全量测试（npm run test）；仅运行改动与冲突相关模块的定向 npx vitest run <file> --bail=1 以及 node --test scripts/fork/*.test.mjs。"
     - "检查上游图标资源、Node 版本下限与已被上游原生吸收的 Fork 补丁，必要时同步适配 scripts/fork/* 与 fork.yaml。"
-    - "调用 forksync publish 前必须按 docs/release.md#changelog-wording 与 docs/website-i18n.md#chinese-style 在 FORK_CHANGELOG.md 顶部补充对应 X.Y.50x 更新公告。"
+    - "若上游已实现同一能力，逐项核对实际调用方、旧主机能力声明、协议字段、错误与边界行为。确认等价后优先复用上游实现，允许将过时的 Fork 专属断言迁移到新接口，保留独有行为的回归测试。不得删除或放宽上游断言，不得跳过验证。不能证明兼容时停止发布并报告差异。"
+    - "调用 forksync publish 前必须按 docs/release.md#changelog-contract-and-policy 与 docs/i18n.md#chinese-style 在 FORK_CHANGELOG.md 顶部补充对应 X.Y.50x 更新公告。"
     - "严禁直接执行 git push 或推送任何上游 v* 标签，所有推送与打标统一通过 forksync publish 完成。"

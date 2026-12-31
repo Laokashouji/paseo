@@ -374,3 +374,66 @@ test("restores existing sync branch SHA on --reset-branch --abort-on-conflict an
   assert.equal(git(forkDir, ["symbolic-ref", "--short", "HEAD"]), "fork");
   assert.equal(git(forkDir, ["rev-parse", "refs/heads/chore/sync-upstream-v0.19.0"]), preservedSha);
 });
+
+test("conflict tracking stays on the fork and survives disabled Issues or denied labels", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fork-conflict-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const report = fileURLToPath(new URL("./report-upstream-conflict.sh", import.meta.url));
+  const body = path.join(dir, "body");
+  fs.writeFileSync(body, "Conflicts in shared.txt");
+  fs.writeFileSync(
+    path.join(dir, "gh"),
+    `#!/bin/bash
+set -eu
+[[ "$GH_REPO" == owner/fork ]] || exit 50
+echo "$*" >> calls
+case "$1 $2" in
+  "api repos/owner/fork") echo "$ISSUES";;
+  "issue list") echo "$EXISTING";;
+  "issue create"|"issue view") echo "https://example.com/issue/7";;
+  "issue edit") [[ "$4" == "--body-file" ]];;
+  *) exit 1;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  for (const [enabled, existing] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ]) {
+    fs.writeFileSync(path.join(dir, "calls"), "");
+    fs.writeFileSync(path.join(dir, "summary"), "");
+    const run = spawnSync("bash", [report, "Sync", body], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: dir + path.delimiter + process.env.PATH,
+        GITHUB_REPOSITORY: "owner/fork",
+        GH_REPO: "upstream/main",
+        GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
+        ISSUES: String(enabled),
+        EXISTING: JSON.stringify(existing ? [{ title: "Sync", number: 7 }] : []),
+      },
+    });
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stdout, /::error::Upstream merge hit conflicts/);
+    const summary = fs.readFileSync(path.join(dir, "summary"), "utf8");
+    const calls = fs.readFileSync(path.join(dir, "calls"), "utf8");
+    assert.match(summary, /shared.txt/);
+    assert.match(calls, /api repos\/owner\/fork /);
+    if (!enabled) {
+      assert.doesNotMatch(calls, /issue |label /);
+      continue;
+    }
+    assert.match(summary, /example.com\/issue\/7/);
+    assert.match(run.stdout, /::warning::Could not label/);
+    if (existing) {
+      assert.match(calls, /issue edit 7 --body-file/);
+      assert.doesNotMatch(calls, /issue create/);
+    } else {
+      assert.equal(calls.match(/issue create/g)?.length, 1);
+      assert.doesNotMatch(calls, /issue create .*--label/);
+    }
+  }
+});

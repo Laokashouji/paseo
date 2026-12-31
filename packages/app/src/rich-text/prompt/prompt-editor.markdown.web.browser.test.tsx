@@ -2,8 +2,7 @@ import { act } from "react";
 import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { composerMarkdownTheme } from "@/composer/input/markdown-theme";
-import { createPromptTokenizer } from "@/composer/prompt-tokens";
-import { renderPromptToken } from "@/composer/token-pill";
+import { createPromptLanguage } from "../internal/grammar";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import { createAssistantMarkdownParser } from "@/utils/assistant-markdown-parser";
 import {
@@ -964,7 +963,7 @@ describe("PromptEditor Markdown Live Preview (web)", () => {
   });
 
   it("keeps skill, command, and file pills unclipped inside Markdown bullet, ordered, task, and quoted lists", async () => {
-    const tokenize = createPromptTokenizer({
+    const prompt = createPromptLanguage({
       atStart: [{ name: "ui-designer", kind: "skill" }],
       inline: [{ name: "ui-designer", kind: "skill" }],
     });
@@ -977,17 +976,16 @@ describe("PromptEditor Markdown Live Preview (web)", () => {
     ].join("\n");
     const mounted = mountMarkdownEditor({
       initialText: draft,
-      tokenize,
-      renderToken: renderPromptToken,
+      prompt,
     });
     const editor = mounted.editor();
     await expect
-      .poll(() => editor.querySelectorAll('[data-testid="composer-token-pill"]').length)
+      .poll(() => editor.querySelectorAll('[data-testid="prompt-token-pill"]').length)
       .toBe(6);
     await waitForFrames(2);
 
     const pills = Array.from(
-      editor.querySelectorAll<HTMLElement>('[data-testid="composer-token-pill"]'),
+      editor.querySelectorAll<HTMLElement>('[data-testid="prompt-token-pill"]'),
     );
     for (const pill of pills) {
       const label = pill.lastElementChild as HTMLElement;

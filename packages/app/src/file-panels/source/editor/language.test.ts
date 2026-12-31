@@ -2,7 +2,7 @@ import { highlightTree, tagHighlighter, tags } from "@lezer/highlight";
 import { EditorState, type Transaction } from "@codemirror/state";
 import { toggleComment } from "@codemirror/commands";
 import { isLanguageSupported } from "@getpaseo/highlight";
-import { getEditorExtensions, getLanguageForFile } from "./language";
+import { getEditorExtensions, getLanguageForFile } from "./language/index.web";
 import { expect, test } from "vitest";
 
 // Names that are more than a lowercase extension.

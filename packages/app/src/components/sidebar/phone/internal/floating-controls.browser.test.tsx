@@ -216,7 +216,13 @@ describe("PhoneFloatingControls", () => {
     const menuItems = Array.from(sheet.querySelectorAll('[role="menuitem"]')).map((node) =>
       node.textContent?.trim(),
     );
-    expect(menuItems).toEqual(["Archived", "Schedules", "Add project", "Help and support"]);
+    expect(menuItems).toEqual([
+      "Archived",
+      "Schedules",
+      "Plugins",
+      "Add project",
+      "Help and support",
+    ]);
   });
 
   it("keeps the plain Usage item in MoreSheet when Usage in sidebar is disabled and opens Usage", async () => {
@@ -243,6 +249,7 @@ describe("PhoneFloatingControls", () => {
       "Usage",
       "Archived",
       "Schedules",
+      "Plugins",
       "Add project",
       "Help and support",
     ]);

@@ -7,6 +7,7 @@ import {
   useState,
   type ComponentProps,
   type CSSProperties,
+  type KeyboardEvent,
   type MouseEvent,
 } from "react";
 import {
@@ -15,7 +16,7 @@ import {
   type LinkRendererProps,
   type MarkdownRenderers,
 } from "react-native-enriched-markdown";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { isExternalHref, parseFileProtocolUrl } from "@/assistant-file-links/parse";
@@ -27,43 +28,20 @@ import {
 import { getIsElectron } from "@/constants/platform";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
-import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
-import type { Theme } from "@/styles/theme";
-import { INTERACTIVE_CARD_FENCE_LANGUAGE } from "@getpaseo/protocol/interactive-cards";
-import { useInteractiveCardHost } from "@/interactive-cards/context";
-import { InteractiveInlineCardFence } from "@/interactive-cards/inline-fence";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenLinkMenu } from "./link-menu";
 import { resolveWebLinkUnderlineColor } from "./link-color";
-import { MermaidFence } from "./fence/mermaid";
-import { isRecognizedLink, markdownLinkSource } from "./source";
-import { PENDING_MARKDOWN_LINK } from "./streaming";
-import { MarkdownStreamingContext } from "./streaming-context";
-import { WebBlockquote } from "./quote-block.web";
 import { WebTable } from "./table-block.web";
 import { MarkdownInTableContext } from "./table-context";
+import { PENDING_MARKDOWN_LINK } from "./streaming";
+import { LinkModeContext, PromptPillLinksContext } from "./link-mode";
+import { FencedCodeBlock, useRenderedCodeFence } from "./fence";
+import { isRecognizedLink, markdownLinkSource } from "./source";
+import { WebBlockquote } from "./quote-block.web";
 
-const ThemedCodeBlock = withUnistyles(HighlightedCodeBlock);
-const codeStyle = (theme: Theme) => ({
-  inheritedStyles: {
-    color: theme.colors.foreground,
-    fontFamily: theme.fontFamily.mono,
-    fontSize: theme.fontSize.code,
-  },
-  textStyle: { backgroundColor: theme.colors.surface2, padding: 12, borderRadius: 8 },
-});
-function WebCodeBlock({ code, language }: CodeBlockRendererProps) {
-  const interactiveCardHost = useInteractiveCardHost();
-  const normalizedLang = language?.toLowerCase();
-  if (normalizedLang === "mermaid") return <MermaidFence code={code} />;
-  if (
-    normalizedLang === INTERACTIVE_CARD_FENCE_LANGUAGE &&
-    interactiveCardHost &&
-    !interactiveCardHost.insideCard
-  ) {
-    return <InteractiveInlineCardFence code={code} />;
-  }
-  return <ThemedCodeBlock code={code} language={language} uniProps={codeStyle} />;
+function WebCodeBlock(block: CodeBlockRendererProps) {
+  const rendered = useRenderedCodeFence(block);
+  return rendered ?? <FencedCodeBlock code={block.code} language={block.language} />;
 }
 
 // The library styles links inline, so we replace its `textDecoration` shorthand with
@@ -120,31 +98,99 @@ function resolveWebLinkStyle({
   };
 }
 
-function PendingWebLink({
+/** What every link that can be pressed shares: it wraps, and underlines under the pointer. */
+function usePressableLinkProps(base: CSSProperties | undefined, inlineCode = false) {
+  const inTable = useContext(MarkdownInTableContext);
+  const [hovered, setHovered] = useState(false);
+  const onMouseEnter = useCallback(() => setHovered(true), []);
+  const onMouseLeave = useCallback(() => setHovered(false), []);
+  const style = useMemo(
+    () => ({
+      ...resolveWebLinkStyle({ baseStyle: base, interactive: true, inTable, inlineCode, hovered }),
+      cursor: "pointer",
+    }),
+    [base, hovered, inTable, inlineCode],
+  );
+  return { style, onMouseEnter, onMouseLeave };
+}
+
+type WebLinkAppearanceProps = Pick<LinkRendererProps, "anchorProps" | "children">;
+
+/** Link-styled text that does nothing: its address is still arriving, or will never be opened. */
+function InertWebLink({
   anchorProps,
   children,
-}: Pick<LinkRendererProps, "anchorProps" | "children">) {
+  pending = false,
+}: WebLinkAppearanceProps & { pending?: boolean }) {
   const inTable = useContext(MarkdownInTableContext);
   const style = useMemo(
     () =>
       resolveWebLinkStyle({
         baseStyle: anchorProps.style,
         inTable,
-        interactive: true,
+        interactive: pending,
         hovered: false,
         inlineCode: false,
       }),
-    [anchorProps.style, inTable],
+    [anchorProps.style, inTable, pending],
   );
   return <span style={style}>{children}</span>;
 }
 
+/**
+ * An anchor without `href`, so neither a middle-click nor the browser's link menu can follow the
+ * pressed text as a relative URL. The browser then gives it no focus, cursor or keyboard press.
+ */
+function PressOnlyWebLink({ anchorProps, children }: WebLinkAppearanceProps) {
+  const pressableProps = usePressableLinkProps(anchorProps.style);
+  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLAnchorElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.currentTarget.click();
+  }, []);
+  // Everything the library forwards except what navigates, or names where it would.
+  const {
+    href: _href,
+    target: _target,
+    rel: _rel,
+    title: _title,
+    onContextMenu: _onContextMenu,
+    ...pressProps
+  } = anchorProps;
+  // Selection copy pastes it as the text the reply showed, like any link Paseo recognized.
+  const copyProps = { [MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE]: "true" };
+  return (
+    <a
+      {...pressProps}
+      {...copyProps}
+      {...pressableProps}
+      role="link"
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+    >
+      {children}
+    </a>
+  );
+}
+
 function WebLink(props: LinkRendererProps) {
-  const streaming = useContext(MarkdownStreamingContext);
-  if (streaming && props.link.url === PENDING_MARKDOWN_LINK) {
-    return <PendingWebLink anchorProps={props.anchorProps}>{props.children}</PendingWebLink>;
+  const mode = useContext(LinkModeContext)(props.link);
+  const pill = useContext(PromptPillLinksContext)?.get(props.link.url);
+  if (pill) return pill;
+  if (mode === "inert") {
+    return (
+      <InertWebLink
+        anchorProps={props.anchorProps}
+        pending={props.link.url === PENDING_MARKDOWN_LINK}
+      >
+        {props.children}
+      </InertWebLink>
+    );
   }
-  return <InteractiveWebLink {...props} />;
+  if (mode === "press") {
+    return <PressOnlyWebLink anchorProps={props.anchorProps}>{props.children}</PressOnlyWebLink>;
+  }
+  return <NavigableWebLink {...props} />;
 }
 
 function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
@@ -252,7 +298,7 @@ function WebLinkTooltipBody({
   );
 }
 
-function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRendererProps) {
+function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRendererProps) {
   const forgeShorthand = useForgeShorthand();
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
   const forgeUrl = link.sourceType === "text" ? forgeShorthand?.resolve(link.url) : null;
@@ -275,21 +321,9 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
   );
   const hasTooltipContent =
     !tooltipState.skipTooltip && (tooltipState.title !== null || tooltipState.destination !== null);
-  const [hovered, setHovered] = useState(false);
-  const handleMouseEnter = useCallback(() => setHovered(true), []);
-  const handleMouseLeave = useCallback(() => setHovered(false), []);
-  const inTable = useContext(MarkdownInTableContext);
-  const isInlineCodeLink = link.sourceType === "inline-code";
-  const anchorStyle = useMemo(
-    () =>
-      resolveWebLinkStyle({
-        baseStyle: anchorProps.style,
-        inTable,
-        interactive: resolvedHref !== undefined,
-        hovered,
-        inlineCode: isInlineCodeLink,
-      }),
-    [anchorProps.style, hovered, inTable, isInlineCodeLink, resolvedHref],
+  const pressableProps = usePressableLinkProps(
+    anchorProps.style,
+    link.sourceType === "inline-code",
   );
   // Selection copy pastes a link Paseo recognized as the text the reply showed.
   const recognized = isRecognizedLink(link);
@@ -312,15 +346,13 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
     event.stopPropagation();
   });
   if (resolvedHref === undefined) {
-    return <span style={anchorStyle}>{children}</span>;
+    return <InertWebLink anchorProps={anchorProps}>{children}</InertWebLink>;
   }
   const anchor = (
     <a
       {...copyAnchorProps}
+      {...pressableProps}
       href={resolvedHref}
-      style={anchorStyle}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
       onContextMenu={handleContextMenu}
     >
       {children}

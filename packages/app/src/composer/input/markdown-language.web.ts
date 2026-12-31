@@ -4,7 +4,7 @@ import { Decoration, type DecorationSet, type EditorView, WidgetType } from "@co
 import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
 import type { HighlightStyle } from "@getpaseo/highlight/themes";
 import { createCodeMirrorHighlightStyle } from "@/file-panels/source/editor/highlight-style";
-import { getLanguageForFile } from "@/file-panels/source/editor/language";
+import { getLanguageForFile } from "@/file-panels/source/editor/language/index.web";
 import { resolveWebLinkUnderlineColor } from "@/components/markdown/link-color";
 
 export interface ComposerMarkdownTheme {

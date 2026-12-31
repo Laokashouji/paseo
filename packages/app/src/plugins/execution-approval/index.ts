@@ -7,12 +7,16 @@ import {
   type PluginExecutionApprovalQueueState,
   type PluginExecutionApprovalRequest,
   type PluginExecutionApprovalsOptions,
+  type PluginExecutionCode,
+  type PluginExecutionCodeVerdict,
 } from "./store";
 
 export type {
   PluginExecutionApprovalQueueState,
   PluginExecutionApprovalRequest,
   PluginExecutionApprovalsOptions,
+  PluginExecutionCode,
+  PluginExecutionCodeVerdict,
   PluginExecutionDecision,
 };
 export { DEFAULT_TRUSTED_PLUGIN_IDS, PluginExecutionApprovals };

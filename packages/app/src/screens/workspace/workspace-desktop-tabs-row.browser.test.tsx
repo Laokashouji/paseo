@@ -1,3 +1,4 @@
+import { DragProvider } from "@/dnd";
 import { workspaceRef } from "@/workspace/ref";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -74,7 +75,6 @@ const testLauncher: NewTabLauncher = {
   showChanges: false,
   showPullRequest: false,
   showBrowser: false,
-  terminalDisabled: false,
   launch: noop,
 };
 
@@ -84,7 +84,9 @@ function TestProviders({ client, children }: { client: QueryClient; children: Re
       <PortalProvider>
         <ToastProvider>
           <CoreRegistriesProvider>
-            <NewTabLauncherProvider value={testLauncher}>{children}</NewTabLauncherProvider>
+            <NewTabLauncherProvider value={testLauncher}>
+              <DragProvider>{children}</DragProvider>
+            </NewTabLauncherProvider>
           </CoreRegistriesProvider>
         </ToastProvider>
       </PortalProvider>

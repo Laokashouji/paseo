@@ -1,10 +1,10 @@
 import { router } from "expo-router";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import type { PluginListItem } from "@getpaseo/protocol/messages";
 import { SettingsCard, SettingsSection } from "@/components/settings";
 import { useInstalledPlugins } from "@/plugins/registry";
 import type { InstalledPlugin } from "@/plugins/types";
+import { readyHosts, type PluginAcrossHosts, type PluginHost } from "./plugin-hosts";
 import { PluginRow } from "./plugin-row";
 import { buildPluginPageRoute } from "./routes";
 
@@ -31,33 +31,48 @@ function BuiltinPluginRow({ serverId, plugin }: { serverId: string; plugin: Inst
   );
 }
 
+/** Each settings page spans all hosts, so link to it once using the first host that offers it. */
+export function builtinSettingsPlugins(
+  hosts: readonly PluginHost[],
+  configuredPlugins: readonly PluginAcrossHosts[],
+  runtimePlugins: readonly InstalledPlugin[],
+  query: string,
+): InstalledPlugin[] {
+  const shownIds = new Set(configuredPlugins.map((plugin) => plugin.id));
+  const normalized = query.trim().toLowerCase();
+  const builtins: InstalledPlugin[] = [];
+  for (const { serverId } of readyHosts(hosts)) {
+    for (const plugin of runtimePlugins) {
+      if (plugin.serverId !== serverId || plugin.settingsScreens.length === 0) continue;
+      if (shownIds.has(plugin.id)) continue;
+      if (
+        normalized &&
+        !`${plugin.id}\n${resolveBuiltinTitle(plugin)}`.toLowerCase().includes(normalized)
+      )
+        continue;
+      shownIds.add(plugin.id);
+      builtins.push(plugin);
+    }
+  }
+  return builtins;
+}
+
 /** Built-in plugins that contribute settings screens, surfaced in Settings → Plugins. */
 export function BuiltinPluginSettingsSection({
-  serverId,
+  hosts,
   configuredPlugins,
   query,
 }: {
-  serverId: string;
-  configuredPlugins: readonly PluginListItem[];
+  hosts: readonly PluginHost[];
+  configuredPlugins: readonly PluginAcrossHosts[];
   query: string;
 }) {
   const { t } = useTranslation();
   const runtimePlugins = useInstalledPlugins();
-  const configuredIds = useMemo(
-    () => new Set(configuredPlugins.map((plugin) => plugin.id)),
-    [configuredPlugins],
+  const builtins = useMemo(
+    () => builtinSettingsPlugins(hosts, configuredPlugins, runtimePlugins, query),
+    [hosts, configuredPlugins, runtimePlugins, query],
   );
-  const builtins = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    return runtimePlugins.filter((plugin) => {
-      if (plugin.serverId !== serverId) return false;
-      if (configuredIds.has(plugin.id)) return false;
-      if (plugin.settingsScreens.length === 0) return false;
-      if (!normalized) return true;
-      const title = resolveBuiltinTitle(plugin);
-      return `${plugin.id}\n${title}`.toLowerCase().includes(normalized);
-    });
-  }, [configuredIds, query, runtimePlugins, serverId]);
 
   if (builtins.length === 0) return null;
 
@@ -65,7 +80,7 @@ export function BuiltinPluginSettingsSection({
     <SettingsSection title={t("settings.plugins.gallery.sections.builtin")}>
       <SettingsCard testID="plugin-builtin-list">
         {builtins.map((plugin) => (
-          <BuiltinPluginRow key={plugin.id} serverId={serverId} plugin={plugin} />
+          <BuiltinPluginRow key={plugin.id} serverId={plugin.serverId} plugin={plugin} />
         ))}
       </SettingsCard>
     </SettingsSection>

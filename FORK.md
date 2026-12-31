@@ -115,6 +115,10 @@ git push -u origin chore/sync-upstream-vX.Y.Z
 gh pr create --base fork --head chore/sync-upstream-vX.Y.Z
 ```
 
+### ForkSync 自动处理上游已实现的能力
+
+先对照调用方、主机能力、请求和响应字段、错误与边界行为。确认兼容后沿用上游实现，把 Fork 独有行为迁移到回归测试，完整保留上游断言和发布检查。无法证明兼容时停止发布并报告差异。自 0.23.2 起，插件通过上游 `agent.buildForkContext` 读取历史附件，SDK 校验主机能力，原生分叉和 `/btw` 仍由 Fork 提供。
+
 ### GitHub Actions 每日巡检与手动/事件触发常规合并
 
 `.github/workflows/upstream-minor-merge.yml` 支持三种触发方式：
@@ -127,11 +131,13 @@ gh pr create --base fork --head chore/sync-upstream-vX.Y.Z
 
 - 检测到更高 minor 版本后，先检查远端是否已存在同名同步分支 `origin/chore/sync-upstream-vX.Y.Z`：若已包含目标上游提交则直接跳过，绝不强推覆盖人工修补提交；
 - **无冲突**：在 `chore/sync-upstream-vX.Y.Z` 上执行 `git merge --no-ff`，运行 `npm ci`、`npm run build:server`、`npm run typecheck`、`npm run lint`，推送同步分支并自动创建或更新指向 `fork` 的 PR（若文本无冲突但编译/检查未过，则自动建为或转回 Draft PR 并附上失败清单）；
-- **存在冲突**：安全中止合并，不改动 `fork` 分支，自动创建或更新带 `upstream-sync` 标签的冲突追踪 Issue（列出完整冲突文件清单与本地复现命令）。
+- **存在冲突**：安全中止合并，不改动 `fork` 分支，始终在 Actions 摘要记录冲突文件与复现命令，并将任务标记为失败。仅在当前 Fork 开启 Issues 时按标题创建或更新追踪 Issue，缺少 `upstream-sync` 标签或标签权限不影响记录。
 
 > 首次在 GitHub 启用该工作流前，请在仓库 `Settings -> Actions -> General -> Workflow permissions` 确认已勾选 **Allow GitHub Actions to create and approve pull requests**。
 
 > 原 `scripts/fork/sync.sh`（`jj` + `mergiraf` rebase 脚本）保留供本地实验使用；自动化上游版本同步（`bumpPolicy: patch`，覆盖 minor 与 patch 稳定版）、AI 解冲突交接与全自动发版由仓库根目录 `.forksync.yaml` 接入通用框架 [`Laokashouji/forksync`](https://github.com/Laokashouji/forksync) 驱动，手动单步同步仍可使用 `merge-upstream-minor.sh`。
+
+自上游 0.23.1 起，Antigravity 额度查询由上游探测 CLI 版本并选择命令，旧版回退路径会识别意外启动的模型回合并停止重复尝试。Fork 保留 15 分钟额度缓存和自动刷新。
 
 自上游 0.22.3 起，休眠对话的能力、模式和命令由上游保存。Fork 继续兼容仅记录原生分叉和侧问能力的旧存档。恢复前会按当前 Provider 能力和会话句柄判断这两个入口是否可用。已归档对话仍可分叉。
 
@@ -154,7 +160,7 @@ gh run watch --repo Laokashouji/paseo
 
 - **首次切换安装（仅需一次）**：因为你的 Apple Developer Team ID 与官方不同，官方签名包无法直接热更新到你的 fork。首次请从 `https://github.com/Laokashouji/paseo/releases/latest` 下载 `Paseo-<version>-arm64.dmg`，直接覆盖安装为 `/Applications/Paseo.app`（`~/.paseo/` 与 `~/Library/Application Support/Paseo/` 下的会话和配置全部保留）。**请勿在 `/Applications/` 下通过改名（如 `Paseo Fork.app`）与官方版双存**：两者共用同一个 `CFBundleIdentifier`（`sh.paseo.desktop`）与单实例锁，并存时 macOS 通知中心会按版本号高者拉起另一份应用并触发 `second-instance` 莫名弹新窗口；如需临时切回官方版，直接下载官方 DMG 覆盖回来即可。
 - **应用图标区分**：构建流水线会在打包前通过 `scripts/fork/apply-icon.sh` 临时将 `packages/desktop/assets/icon.icns`、`icon.png` 以及 macOS 26+ Icon Composer 资源 `packages/desktop/assets/icon.icon/icon.json` 替换为蓝图蓝配色（不改动上游跟踪文件），每次自动更新都会保持蓝色图标，便于与官方黑色图标直观区分。
-- **更新公告与 Release 联动**：仓库根目录的 `FORK_CHANGELOG.md` 独立记录 Fork 变更（不修改上游 `CHANGELOG.md`，零合并冲突），写作规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。桌面端在打包时自动注入 `EXPO_PUBLIC_FORK_CHANGELOG_URL` 与 `EXPO_PUBLIC_CHANGELOG_WEB_URL`，应用内「新功能 / 更新内容」弹窗会并发拉取 `FORK_CHANGELOG.md` 与上游 `CHANGELOG.md` 按发布日期倒序混排展示（同天 Fork 置顶并带 `Fork` 徽章）；`release.sh` 会在发版前校验并预览对应版本条目，CI 也会将同一份内容同步写入 GitHub Release 说明。
+- **更新公告与 Release 联动**：仓库根目录的 `FORK_CHANGELOG.md` 独立记录 Fork 变更（不修改上游 `CHANGELOG.md`，零合并冲突），写作规范遵循 [docs/release.md](docs/release.md#changelog-contract-and-policy) 与 [docs/i18n.md](docs/i18n.md#chinese-style)（跳过 PR 署名规则）。桌面端在打包时自动注入 `EXPO_PUBLIC_FORK_CHANGELOG_URL` 与 `EXPO_PUBLIC_CHANGELOG_WEB_URL`，应用内「新功能 / 更新内容」弹窗会并发拉取 `FORK_CHANGELOG.md` 与上游 `CHANGELOG.md` 按发布日期倒序混排展示（同天 Fork 置顶并带 `Fork` 徽章）；`release.sh` 会在发版前校验并预览对应版本条目，CI 也会将同一份内容同步写入 GitHub Release 说明。
 - 桌面打包时，流水线将同一 GitHub 仓库写入 `app-update.yml` 和应用包元数据。运行时切换更新通道也从该仓库查询版本。
 - **后续所有更新**：`Paseo.app` 内的 `app-update.yml` 已自动指向 `Laokashouji/paseo`，且 `rolloutHours` 为 `0`（即时生效）。每次发版完成后，MacBook / Mac mini 上的 Paseo Desktop 都会直接检测到新版本并在应用内一键自动更新（原地替换 `/Applications/Paseo.app`）。
 
@@ -277,13 +283,13 @@ gh workflow run fork-release.yml \
 | 速览 A0  | [【速览】Paseo Fork 新增与修改能力汇总（实机红框图解）](https://bytedance.larkoffice.com/wiki/RDt9wdTcEiAFuZk6jCfc6VRhnNg)                     | 新人速览（全量 `fork` 能力）                                                           | `RDt9wdTcEiAFuZk6jCfc6VRhnNg` | `U3FidWxwFoIK5Rxim9pcUTaVndd` |
 | 能力 A2  | [【能力】原生无损分叉与分支管理](https://bytedance.larkoffice.com/wiki/BOsFwD4vFiRThrkqDJfcI7WPnib)                                            | `feat/native-fork-and-branches`                                                        | `BOsFwD4vFiRThrkqDJfcI7WPnib` | `Ah7Kdn8tQobNzLxxXXmcMDuFnUc` |
 | 能力 A3  | [【能力】原生 `/btw` 旁路提问](https://bytedance.larkoffice.com/wiki/H2TBwgRevixWU0kN1O4ckgERnpd)                                              | `feat/native-btw-side-question`                                                        | `H2TBwgRevixWU0kN1O4ckgERnpd` | `Symyd2lpDo0Z1Hx2n6xcoC85nAb` |
-| 能力 A4  | [【能力】插件扩展底座增强](https://bytedance.larkoffice.com/wiki/AfVfwyvXbi9YTakQlijcuZ8anbd)                                                  | `addComposerActionItem`、`buildForkContext`                                            | `AfVfwyvXbi9YTakQlijcuZ8anbd` | `MkT8dxyLxoLbuzxiivXcLOSMnIc` |
+| 能力 A4  | [【能力】插件扩展底座增强](https://bytedance.larkoffice.com/wiki/AfVfwyvXbi9YTakQlijcuZ8anbd)                                                  | `addComposerActionItem`、上游 `buildForkContext`                                       | `AfVfwyvXbi9YTakQlijcuZ8anbd` | `MkT8dxyLxoLbuzxiivXcLOSMnIc` |
 | 能力 A5  | [【能力】一键对话归档（Session Archive）](https://bytedance.larkoffice.com/wiki/MGm8wtnd5is5SqkAt7bcci5Jntd)                                   | `feat/session-archive`                                                                 | `MGm8wtnd5is5SqkAt7bcci5Jntd` | `LQd3dhXgvoqdQIxGEVZcc40tnxh` |
 | 能力 A6  | [【能力】输入框 Markdown 实时语法样式与用户消息渲染](https://bytedance.larkoffice.com/wiki/XTqSwA5vXiswJ3kMTwTcsq3qnIe)                        | `feat/composer-markdown`                                                               | `XTqSwA5vXiswJ3kMTwTcsq3qnIe` | `D7NvdEldbolDPCxn3h2cZ15anPf` |
 | 能力 A7  | [【能力】双源更新公告（Fork + 上游混排）与发版联动](https://bytedance.larkoffice.com/wiki/EpHzwpv9EiI29tkVjmOcTYiAn4g)                         | `feat/fork-changelog`、`FORK_CHANGELOG.md`                                             | `EpHzwpv9EiI29tkVjmOcTYiAn4g` | `XAm3dHuHhoDJKZx3HMGcTW29n3b` |
 | 能力 A8  | [【能力】原生主对话（Main Chat）](https://bytedance.larkoffice.com/wiki/CKnOwMZ4Ai9cGOkAFH0cOoIXnnh)                                           | 已摘除并归档于 `origin/archive/fork-with-persona-and-main-chat`                        | `CKnOwMZ4Ai9cGOkAFH0cOoIXnnh` | `OSZTdPGEDo8bLBx1xS3cUjZNnsf` |
 | 能力 A9  | [【能力】侧边栏导航区高度调节与溢出二级菜单](https://bytedance.larkoffice.com/wiki/VD1Nw6iMoiehUUkC316cZzyDnYc)                                | `feat/sidebar-nav-overflow`                                                            | `VD1Nw6iMoiehUUkC316cZzyDnYc` | `XtTRdcdoXoY4JPxw8xIcYlN0nyb` |
-| 能力 A10 | [【能力】对话交互式声明式卡片（正文围栏与 MCP 活卡片）](https://bytedance.larkoffice.com/wiki/Vxs2wdqfiixsw3k8sJdcjn0jncc)                     | `feat/interactive-cards`                                                               | `Vxs2wdqfiixsw3k8sJdcjn0jncc` | `O298dsqI1oYo5jxjKgLcy8ngn9g` |
+| 能力 A10 | [对话交互式声明式卡片（汇总于主文档差异全景表）](https://bytedance.larkoffice.com/wiki/Nq50wJhwkiRz2gkpNbDcwrjunnb)                            | `feat/interactive-cards`                                                               | `Nq50wJhwkiRz2gkpNbDcwrjunnb` | `Y5wsdWF18olzKzxEonVcv1qsnXg` |
 | 能力 A11 | [【能力】侧边栏双行元信息与可配置对话框 StatusLine](https://bytedance.larkoffice.com/wiki/HSnKw3iviiCTj6kF2LCczvq2nsf)                         | `feat/sidebar-two-line-and-statusline`                                                 | `HSnKw3iviiCTj6kF2LCczvq2nsf` | `Rohldzm19omG09x8gIjci4mMnQh` |
 | 能力 A12 | [【能力】Antigravity 深度适配：Swarm 看板、Artifact 审阅、子会话与原生分叉](https://bytedance.larkoffice.com/wiki/Bu3DwUzvoiK0IZkZ6zSclUd6nib) | `feat/antigravity-enhancements`                                                        | `Bu3DwUzvoiK0IZkZ6zSclUd6nib` | `PKR9dcUxtob0sVxkBOMcmr4enNe` |
 | 能力 A13 | [【能力】侧边栏按标签分组](https://bytedance.larkoffice.com/wiki/RfZtwVpDAiqFH8kaFQTc6l2snOg)                                                  | `feat/sidebar-label-groups`                                                            | `RfZtwVpDAiqFH8kaFQTc6l2snOg` | `YNriduTHqoUqJdxeGJ2ch5ConHh` |

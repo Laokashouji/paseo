@@ -3,9 +3,11 @@ import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import type { InstalledPlugin } from "../types";
 import { resolvePluginWorkspacePanel } from "./resolution";
+import { emptyPluginContributions } from "../empty-contributions";
 
 function installed(): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "review",
     serverId: "host-1",
     clientBundle: "bundle",
@@ -19,18 +21,8 @@ function installed(): InstalledPlugin {
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => {},
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
     composerStatusItems: [],
     composerActionItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
     workspacePanels: [
       {
         id: "details",
@@ -41,16 +33,6 @@ function installed(): InstalledPlugin {
         Component: () => null,
       },
     ],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-    chatFooterItems: [],
     chatDockedItems: [],
   };
 }
