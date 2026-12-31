@@ -59,9 +59,12 @@ import {
   writeTasksMarkdown,
 } from "./store.js";
 import {
+  applySummaryResult,
   computeSummaryFingerprint,
   generateWorkspaceSummary,
+  isProviderError,
   listSummaryModelOptions,
+  readSummary,
 } from "./summarizer.js";
 
 type WorkspaceEntry = Awaited<ReturnType<PaseoApi["workspaces"]["list"]>>["entries"][number];
@@ -108,16 +111,6 @@ function inferAutoTaskStatus(agent: { status: string; updatedAt: string }): Task
     return "in_progress";
   }
   return "todo";
-}
-
-function isTransientSystemErrorText(text: string): boolean {
-  const t = text.trim();
-  if (!t) return false;
-  return (
-    /^\[System Error\]/i.test(t) ||
-    /\bACP process\b.*(exited|terminated|closed|crash|restart|died|EOF|disconnect)/i.test(t) ||
-    /^Provider process exited/i.test(t)
-  );
 }
 
 function wsTitle(ws: WorkspaceEntry): string {
@@ -924,7 +917,7 @@ export class WorkspaceHubService {
     const delayMs = options?.delayMs ?? AUTO_SUMMARY_DEBOUNCE_MS;
     const timer = setTimeout(() => {
       this.summaryTimers.delete(rootWorkspaceId);
-      void this.runAutoSummary(paseo, rootWorkspaceId, { force: false });
+      void this.runAutoSummary(paseo, rootWorkspaceId, { force: false }).catch(() => {});
     }, delayMs);
     this.summaryTimers.set(rootWorkspaceId, timer);
   }
@@ -934,48 +927,44 @@ export class WorkspaceHubService {
     rootWorkspaceId: string,
     options: { force: boolean },
   ): Promise<void> {
-    if (this.disposed || this.summaryInFlight.has(rootWorkspaceId)) return;
     const settings = await this.readSettings();
     if (!options.force && !settings.autoSummaryEnabled) return;
 
-    let snap: HubSnapshot;
-    try {
-      snap = await this.buildSnapshot(paseo, rootWorkspaceId, { readOnly: true });
-    } catch {
-      return;
-    }
-    if (!snap.enabled || snap.tasks.length === 0) return;
+    const snap = await this.buildSnapshot(paseo, rootWorkspaceId, { readOnly: true });
+    if (!snap.enabled || snap.mode === "todo" || snap.tasks.length === 0) return;
+    // 在异步读取后检查，避免定时器和手动刷新同时启动生成。
+    if (this.disposed || this.summaryInFlight.has(rootWorkspaceId)) return;
 
     const fingerprint = computeSummaryFingerprint(snap);
-    const hasGoal = snap.goal.trim().length > 0;
-    if (!options.force && hasGoal) {
-      if (this.lastSummaryFingerprint.get(rootWorkspaceId) === fingerprint) return;
+    if (!options.force) {
+      if (snap.goal && this.lastSummaryFingerprint.get(rootWorkspaceId) === fingerprint) return;
       const lastAt = this.lastSummaryAt.get(rootWorkspaceId) ?? 0;
-      if (Date.now() - lastAt < AUTO_SUMMARY_COOLDOWN_MS) return;
+      const remaining = lastAt + AUTO_SUMMARY_COOLDOWN_MS - Date.now();
+      if (remaining > 0) {
+        if (snap.summaryStale)
+          this.scheduleAutoSummary(paseo, rootWorkspaceId, { delayMs: remaining });
+        return;
+      }
     }
 
     this.summaryInFlight.add(rootWorkspaceId);
     this.notifyChanged(rootWorkspaceId);
     try {
-      const generated = await generateWorkspaceSummary(paseo, snap, settings);
-      if (generated && !this.disposed) {
-        const now = new Date().toISOString();
-        await mutateStoredHub(rootWorkspaceId, (cur) => {
-          const wasEmpty = !cur.goal.trim();
-          return {
-            ...cur,
-            revision: wasEmpty ? cur.revision + 1 : cur.revision,
-            goal: generated,
-            summaryUpdatedAt: now,
-            summarySourceRevision: cur.revision,
-          };
-        });
-        this.invalidateLinkCache();
-        this.lastSummaryAt.set(rootWorkspaceId, Date.now());
+      const generated = await generateWorkspaceSummary(paseo, snap, settings).catch(() => null);
+      if (this.disposed) return;
+      this.lastSummaryAt.set(rootWorkspaceId, Date.now());
+      const saved = await mutateStoredHub(rootWorkspaceId, (cur) =>
+        applySummaryResult(cur, snap.revision, generated),
+      );
+      if (saved.summaryStale && saved.revision !== snap.revision) {
+        this.scheduleAutoSummary(paseo, rootWorkspaceId);
+      } else if (
+        generated &&
+        saved.summarySourceRevision === snap.revision &&
+        !saved.summaryStale
+      ) {
         this.lastSummaryFingerprint.set(rootWorkspaceId, fingerprint);
       }
-    } catch {
-      // 概览生成失败静默降级，不影响主流程
     } finally {
       this.summaryInFlight.delete(rootWorkspaceId);
       this.notifyChanged(rootWorkspaceId);
@@ -1104,7 +1093,7 @@ export class WorkspaceHubService {
     return {
       hubId: hub.id,
       title,
-      goal: hub.goal.trim(),
+      goal: readSummary(hub).goal,
       homeWorkspaceId: hub.homeWorkspaceId,
       summary,
       memberCount: members.size,
@@ -1870,6 +1859,7 @@ export class WorkspaceHubService {
           ...(input.goal !== undefined
             ? {
                 goal: input.goal.trim(),
+                summaryStale: false,
                 summaryUpdatedAt: new Date().toISOString(),
                 summarySourceRevision: cur.revision + (input.enabled ? 1 : 0),
               }
@@ -2244,8 +2234,7 @@ export class WorkspaceHubService {
       projectId: currentWs?.projectId ?? null,
       title,
       prefix: base.prefix,
-      goal: base.goal.trim(),
-      summaryUpdatedAt: base.summaryUpdatedAt,
+      ...readSummary(base),
       summaryGenerating: false,
       integrationBranch: base.integrationBranch,
       pinnedConstraints: base.pinnedConstraints,
@@ -2803,7 +2792,7 @@ export class WorkspaceHubService {
     const unassignedAgents = activeAgents.filter(
       (a) => a.id !== coordinatorId && !assignedAgentIds.has(a.id),
     );
-    const goal = stored.goal.trim();
+    const overview = readSummary(stored);
     const summary = computeSummaryBadge({
       enabled: true,
       hubId,
@@ -2827,7 +2816,7 @@ export class WorkspaceHubService {
         availableHubs,
         hubId,
         hubTitle: meta.hubTitle,
-        goal,
+        goal: overview.goal,
         homeWorkspaceId: stored.homeWorkspaceId,
         summary,
         updatedAt: stored.updatedAt,
@@ -2838,8 +2827,7 @@ export class WorkspaceHubService {
       projectId: meta.projectId,
       title: meta.hubTitle,
       prefix: stored.prefix,
-      goal,
-      summaryUpdatedAt: stored.summaryUpdatedAt,
+      ...overview,
       summaryGenerating: this.summaryInFlight.has(hubId),
       integrationBranch,
       pinnedConstraints: stored.pinnedConstraints,
@@ -2871,6 +2859,8 @@ export class WorkspaceHubService {
     if (
       snapshot.tasks.length > 0 &&
       !snapshot.goal &&
+      (!snapshot.summaryStale ||
+        Date.now() - (this.lastSummaryAt.get(hubId) ?? 0) >= AUTO_SUMMARY_COOLDOWN_MS) &&
       settings.autoSummaryEnabled &&
       !this.summaryInFlight.has(hubId) &&
       !this.summaryTimers.has(hubId)
@@ -3055,6 +3045,7 @@ export class WorkspaceHubService {
         ...(input.goal !== undefined
           ? {
               goal: input.goal.trim(),
+              summaryStale: false,
               summaryUpdatedAt: new Date().toISOString(),
               summarySourceRevision: nextRev,
             }
@@ -4220,7 +4211,7 @@ export class WorkspaceHubService {
         item.type === "assistant_message" &&
         typeof item.text === "string" &&
         item.text.trim() &&
-        !isTransientSystemErrorText(item.text)
+        !isProviderError(item.text)
       ) {
         chunks.push(item.text.trim());
       }

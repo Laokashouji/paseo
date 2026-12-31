@@ -11,6 +11,7 @@ import {
   TODO_ROUTING_SYSTEM_INSTRUCTIONS,
   allocateTaskCode,
   buildWorkspacePromptReminder,
+  formatTasksForTool,
   normalizePrefix,
   shouldInjectReminderForState,
 } from "../server/context-builder.js";
@@ -21,7 +22,8 @@ import {
   getHubTasksMarkdownPath,
   readStoredHub,
 } from "../server/store.js";
-import { resolveSummaryModelConfig } from "../server/summarizer.js";
+import { isProviderError, resolveSummaryModelConfig } from "../server/summarizer.js";
+import { summaryRefreshMessage } from "../client/theme.js";
 import { attachHubHooks } from "../server/tools.js";
 import { DEFAULT_HUB_SETTINGS } from "../shared/settings.js";
 
@@ -87,7 +89,8 @@ function createMockPaseoApi(initial: {
     providers?: Array<{ provider: string; model?: string; thinkingOptionId?: string }>;
     instructions?: string;
   };
-  backgroundSummaryReply?: string;
+  backgroundSummaryReply?: string | string[];
+  onBackgroundFinish?: () => Promise<{ status: string; error?: string }>;
   onForkSend?: (agentId: string, prompt: string) => void;
   onCreateAgent?: (input: Record<string, unknown>) => void;
   onReloadAgent?: (agentId: string) => void;
@@ -95,7 +98,6 @@ function createMockPaseoApi(initial: {
 }): PaseoApi {
   const workspaces = [...initial.workspaces];
   const agents = [...initial.agents];
-  const bgReplies = new Map<string, string>();
   let createdSeq = 1;
 
   return {
@@ -146,12 +148,11 @@ function createMockPaseoApi(initial: {
                 updatedAt: new Date().toISOString(),
                 metadata: (options.metadata as Record<string, unknown> | undefined) ?? {},
               });
-              if (isBackground && initial.backgroundSummaryReply) {
-                bgReplies.set(newId, initial.backgroundSummaryReply);
-              }
               return {
                 id: newId,
                 async waitForFinish() {
+                  if (isBackground && initial.onBackgroundFinish)
+                    return initial.onBackgroundFinish();
                   return { status: "idle" };
                 },
                 async archive() {
@@ -161,9 +162,13 @@ function createMockPaseoApi(initial: {
                 async detach() {},
                 timeline: {
                   async refetch() {
-                    const reply = bgReplies.get(newId);
+                    const reply = isBackground && initial.backgroundSummaryReply;
+                    if (!reply) return { entries: [] };
+                    const messages = Array.isArray(reply) ? reply : [reply];
                     return {
-                      entries: reply ? [{ item: { type: "assistant_message", text: reply } }] : [],
+                      entries: messages.map((text) => ({
+                        item: { type: "assistant_message", text },
+                      })),
                     };
                   },
                 },
@@ -364,6 +369,131 @@ describe("context-builder helpers", () => {
     expect(reminder).toContain("不改服务端线上字段");
     expect(reminder).toContain("[T1] 实现契约层");
     expect(reminder).toContain("</system-reminder>");
+  });
+});
+
+describe("workspace overview failures", () => {
+  const workspaceId = "wks_summary";
+  const quotaError =
+    "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 134h22m39s.\n";
+  const previous = "旧进展，仍待验证";
+  const task = "验证已完成，等待发布";
+
+  async function setup(goal = previous) {
+    const service = createService();
+    const prompts: string[] = [];
+    const config: Parameters<typeof createMockPaseoApi>[0] = {
+      workspaces: [
+        {
+          id: workspaceId,
+          projectId: "proj",
+          projectDisplayName: "Demo",
+          workspaceDirectory: tempDirs[0]!,
+          title: "Demo",
+          branch: null,
+        },
+      ],
+      agents: [],
+      backgroundSummaryReply: ["正在归纳", quotaError],
+      onCreateAgent: (options) => prompts.push(String(options.prompt)),
+    };
+    const paseo = createMockPaseoApi(config);
+    await service.setHubEnabled(paseo, { workspaceId, enabled: true, goal });
+    await service.createTask(paseo, { workspaceId, title: task });
+    return { service, paseo, config, prompts };
+  }
+
+  test("hides stale text on all reads, then injects the recovered overview once", async () => {
+    const { service, paseo, config, prompts } = await setup();
+    const failed = await service.refreshSummary(paseo, workspaceId);
+    expect(failed).toMatchObject({ goal: "", summaryStale: true, summaryUpdatedAt: null });
+    expect(summaryRefreshMessage(failed)).toContain("概览未更新");
+    expect(failed.tasks.map((t) => t.title)).toEqual([task]);
+    expect(formatTasksForTool(failed, "agent")).not.toContain("目标：");
+    expect(failed.availableHubs[0]?.goal).toBe("");
+    const restarted = createService();
+    expect((await restarted.listHubs())[0]?.goal).toBe("");
+    const reminder = () =>
+      restarted.buildIncrementalPromptReminder(paseo, { workspaceId, agentId: "agent" });
+    const text = await reminder();
+    expect(text).toContain(task);
+    expect(text).not.toMatch(/概览：|Individual quota|旧进展|正在归纳/);
+    expect(await reminder()).toBeNull();
+
+    config.backgroundSummaryReply = "• 验证完成，等待发布。";
+    const recovered = await restarted.refreshSummary(paseo, workspaceId);
+    expect(prompts[1]).not.toMatch(/上一版概览|Individual quota|旧进展/);
+    expect(recovered.summaryStale).toBe(false);
+    expect(summaryRefreshMessage(recovered)).toBe("已更新工作项概览");
+    expect(await reminder()).toContain("概览：• 验证完成");
+    expect(await reminder()).toBeNull();
+  });
+
+  test("suppresses a quota message already saved before the fix, including in the next prompt", async () => {
+    const { service, paseo, prompts } = await setup(quotaError);
+    expect((await service.listHubs())[0]?.goal).toBe("");
+    const state = await readStoredHub(workspaceId);
+    expect(buildWorkspacePromptReminder({ state: state!, agentId: "agent" })).not.toContain(
+      "概览：",
+    );
+    await service.refreshSummary(paseo, workspaceId);
+    expect(prompts[0]).not.toContain("Individual quota");
+    const edited = await service.updateBrief(paseo, { workspaceId, goal: "手动更新" });
+    expect(edited).toMatchObject({ goal: "手动更新", summaryStale: false });
+  });
+
+  test.each(["timeout", "permission", "error", "throw", "empty"])(
+    "rejects incomplete turns: %s",
+    async (status) => {
+      const { service, paseo, config } = await setup();
+      config.backgroundSummaryReply = status === "empty" ? "" : "只生成了开头";
+      config.onBackgroundFinish = async () => {
+        if (status === "throw") throw new Error("provider unavailable");
+        return { status: status === "empty" ? "idle" : status };
+      };
+      expect(await service.refreshSummary(paseo, workspaceId)).toMatchObject({
+        goal: "",
+        summaryStale: true,
+        summaryGenerating: false,
+      });
+    },
+  );
+
+  test("a late failure does not hide a concurrent manual edit", async () => {
+    const { service, paseo, config } = await setup();
+    config.onBackgroundFinish = async () => {
+      await service.updateBrief(paseo, { workspaceId, goal: "用户已更新" });
+      return { status: "error" };
+    };
+    expect(await service.refreshSummary(paseo, workspaceId)).toMatchObject({
+      goal: "用户已更新",
+      summaryStale: false,
+    });
+  });
+
+  test("does not publish a result for a task list that changed during generation", async () => {
+    const { service, paseo, config } = await setup();
+    config.backgroundSummaryReply = "当前只有一项任务";
+    config.onBackgroundFinish = async () => {
+      await service.createTask(paseo, { workspaceId, title: "新任务" });
+      return { status: "idle" };
+    };
+    const result = await service.refreshSummary(paseo, workspaceId);
+    expect(result.tasks).toHaveLength(2);
+    expect(result).toMatchObject({ goal: "", summaryStale: true });
+  });
+
+  test("rejects provider diagnostics without hiding task summaries about quotas", () => {
+    for (const text of [
+      "⚠️ Rate limit exceeded",
+      "HTTP 429 Too Many Requests",
+      "[System Error] timeout",
+      "You've hit your usage limit.",
+    ]) {
+      expect(isProviderError(text)).toBe(true);
+    }
+    expect(isProviderError("• 已修复 Individual quota reached 提示被当成概览的问题。")).toBe(false);
+    expect(isProviderError("429 条用例已通过，待确认其余用例。")).toBe(false);
   });
 });
 

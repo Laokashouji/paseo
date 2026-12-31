@@ -20,7 +20,7 @@ import {
   type LinkedAgentInfo,
   type TaskStatus,
 } from "../shared/schema.js";
-import { statusColor, withAlpha } from "./theme.js";
+import { statusColor, SUMMARY_STALE_MESSAGE, summaryRefreshMessage, withAlpha } from "./theme.js";
 
 const INITIAL_CREATE_STATUSES: readonly TaskStatus[] = [
   "todo",
@@ -971,7 +971,7 @@ export function WorkspaceSettingsBody({
         });
         onUpdated(next);
         setGoal(next.goal);
-        toast.show(next.goal ? "已更新工作项概览" : "当前暂无可总结的任务", { variant: "info" });
+        toast.show(summaryRefreshMessage(next), { variant: "info" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -997,7 +997,7 @@ export function WorkspaceSettingsBody({
           workspaceId: snapshot.hubId || snapshot.rootWorkspaceId,
           title: title.trim() || undefined,
           prefix: prefix.trim() || undefined,
-          goal: goal.trim(),
+          goal: goal.trim() === snapshot.goal ? undefined : goal.trim(),
           integrationBranch: integrationBranch.trim() || null,
         });
         onUpdated(next);
@@ -1016,6 +1016,7 @@ export function WorkspaceSettingsBody({
     onDone,
     onUpdated,
     prefix,
+    snapshot.goal,
     snapshot.hubId,
     snapshot.rootWorkspaceId,
     title,
@@ -1108,7 +1109,9 @@ export function WorkspaceSettingsBody({
           style={themed.styles.textarea}
         />
         <Text style={themed.styles.toggleHint}>
-          任务变化时自动用 Paseo 元数据模型更新（可在插件设置调整模型或关闭）。
+          {snapshot.summaryStale && !goal && !summaryBusy
+            ? SUMMARY_STALE_MESSAGE
+            : "任务变化时自动更新，可在插件设置中调整模型或关闭。"}
         </Text>
       </View>
 

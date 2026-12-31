@@ -1,5 +1,10 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { TASK_STATUS_LABEL, type HubSnapshot, type SummaryModelOption } from "../shared/schema.js";
+import {
+  TASK_STATUS_LABEL,
+  type HubSnapshot,
+  type StoredHubState,
+  type SummaryModelOption,
+} from "../shared/schema.js";
 import { SUMMARY_MODEL_METADATA, type WorkspaceHubSettings } from "../shared/settings.js";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -15,14 +20,49 @@ const SUMMARY_TIMEOUT_MS = 45_000;
 const MAX_SUMMARY_CHARS = 320;
 const MAX_ACTIVE_TASK_REPLIES = 6;
 
-function isTransientError(text: string): boolean {
-  const t = text.trim();
+// 部分 Provider 正常结束会话，却把额度或限流提示作为普通助手消息返回。
+export function isProviderError(text: string): boolean {
+  const t = text.trim().replace(/^\s*⚠\uFE0F?\s*/gm, "");
   if (!t) return false;
   return (
-    /^\[System Error\]/i.test(t) ||
+    /^\[System Error\]/im.test(t) ||
     /\bACP process\b.*(exited|terminated|closed|crash|restart|died|EOF|disconnect)/i.test(t) ||
-    /^Provider process exited/i.test(t)
+    /^Provider process exited/im.test(t) ||
+    /^(?:(?:API Error:\s*|HTTP\s+)429\b|(?:429\s+)?Too many requests\b)/im.test(t) ||
+    /^(?:Individual quota reached|Quota exceeded|Rate limit (?:reached|exceeded)|You(?:'ve| have) (?:hit|reached) your usage limit)\b/im.test(
+      t,
+    )
   );
+}
+
+// 旧版可能已把报错写入 goal。快照、列表和直接读账本的对话提醒统一过滤。
+export function readSummary(state: StoredHubState) {
+  const summaryStale = state.summaryStale === true || isProviderError(state.goal);
+  return {
+    goal: summaryStale ? "" : state.goal.trim(),
+    summaryUpdatedAt: summaryStale ? null : state.summaryUpdatedAt,
+    summaryStale,
+  };
+}
+
+export function applySummaryResult(
+  state: StoredHubState,
+  sourceRevision: number,
+  generated: string | null,
+): StoredHubState {
+  // 后台生成期间手动更新的概览优先，迟到的结果也不能把它标为过期。
+  if (!state.enabled || state.summarySourceRevision > sourceRevision) return state;
+  if (!generated || state.revision !== sourceRevision) {
+    return { ...state, summaryStale: true };
+  }
+  return {
+    ...state,
+    revision: readSummary(state).goal ? state.revision : state.revision + 1,
+    goal: generated,
+    summaryStale: false,
+    summaryUpdatedAt: new Date().toISOString(),
+    summarySourceRevision: sourceRevision,
+  };
 }
 
 function cleanGeneratedSummary(raw: string): string {
@@ -208,7 +248,7 @@ async function fetchBriefLatestReply(paseo: PaseoApi, agentId: string): Promise<
         item?.type === "assistant_message" &&
         typeof item.text === "string" &&
         item.text.trim() &&
-        !isTransientError(item.text)
+        !isProviderError(item.text)
       ) {
         return item.text.replace(/\s+/g, " ").trim().slice(0, 240);
       }
@@ -319,19 +359,16 @@ export async function generateWorkspaceSummary(
   });
 
   try {
-    await handle.waitForFinish(SUMMARY_TIMEOUT_MS);
+    const result = await handle.waitForFinish(SUMMARY_TIMEOUT_MS);
+    if (result.status !== "idle" || result.error) return null;
     const page = await handle.timeline.refetch({ direction: "tail", limit: 6 });
     for (let i = page.entries.length - 1; i >= 0; i -= 1) {
       const item = page.entries[i]?.item as { type?: string; text?: string } | undefined;
-      if (
-        item?.type === "assistant_message" &&
-        typeof item.text === "string" &&
-        item.text.trim() &&
-        !isTransientError(item.text)
-      ) {
-        const cleaned = cleanGeneratedSummary(item.text);
-        return cleaned || null;
-      }
+      if (item?.type !== "assistant_message") continue;
+      // 末条消息出错时不能向前回退到中间进度。
+      if (typeof item.text !== "string" || isProviderError(item.text)) return null;
+      const cleaned = cleanGeneratedSummary(item.text);
+      return cleaned && !isProviderError(cleaned) ? cleaned : null;
     }
     return null;
   } finally {

@@ -40,6 +40,7 @@ import {
   resolveCoordinatorWorkspaceId,
   statusColor,
   statusIconName,
+  SUMMARY_STALE_MESSAGE,
   withAlpha,
 } from "./theme.js";
 
@@ -1333,8 +1334,10 @@ function PopoverListView({
           </Text>
         </Pressable>
       ) : null}
-      {!isTodoMode && !snapshot.goal && snapshot.summaryGenerating ? (
-        <Text style={themed.overviewText}>正在自动生成工作项概览…</Text>
+      {!isTodoMode && !snapshot.goal && (snapshot.summaryGenerating || snapshot.summaryStale) ? (
+        <Text style={themed.overviewText}>
+          {snapshot.summaryGenerating ? "正在自动生成工作项概览…" : SUMMARY_STALE_MESSAGE}
+        </Text>
       ) : null}
 
       {!isTodoMode ? (

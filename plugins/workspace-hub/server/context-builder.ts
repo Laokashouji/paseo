@@ -5,6 +5,7 @@ import {
   type StoredHubState,
   type StoredTask,
 } from "../shared/schema.js";
+import { readSummary } from "./summarizer.js";
 
 function truncate(text: string, maxLen: number): string {
   const clean = text.replace(/\s+/g, " ").trim();
@@ -181,7 +182,7 @@ export function buildWorkspacePromptReminder(input: {
   }
 
   const title = state.title?.trim() || input.workspaceTitle?.trim() || state.rootWorkspaceId;
-  const goal = state.goal.trim();
+  const { goal } = readSummary(state);
   const isCoordinator = input.isCoordinator ?? state.coordinatorAgentId === agentId;
   const headerTag = input.isExternalAgent ? `${title}（跨区关联）` : title;
 
@@ -287,7 +288,7 @@ export function formatTasksForTool(snapshot: HubSnapshot, callerAgentId: string)
 
   const lines: string[] = [
     `工作空间：${snapshot.title}（rev ${snapshot.revision}）`,
-    `目标：${snapshot.goal || "（尚未填写）"}`,
+    ...(snapshot.summaryStale ? [] : [`目标：${snapshot.goal || "（尚未填写）"}`]),
     `汇合分支：${snapshot.integrationBranch ?? "（未指定）"}`,
   ];
 

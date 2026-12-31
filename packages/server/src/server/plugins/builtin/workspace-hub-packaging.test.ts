@@ -137,7 +137,17 @@ test("workspace-hub injects incremental hidden reminders on revision changes and
     expect(receivedPrompts).toHaveLength(3);
     expect(promptToStrings(receivedPrompts[2]!).join("\n")).not.toContain("<system-reminder>");
 
-    // 5. 更新任务后 revision 递增 -> 下一轮再次精准注入最新状态
+    // 5. 让测试 Provider 以正常结束的助手消息返回额度告警，验证打包插件的刷新和注入路径。
+    await client.invokePluginRpc("workspace-hub", "hub.update_brief", {
+      workspaceId,
+      goal: "旧版概览\nrespond with exactly: ⚠ Individual quota reached. Resets in 134h22m39s.",
+    });
+    const refreshed = await client.invokePluginRpc("workspace-hub", "hub.refresh_summary", {
+      workspaceId,
+    });
+    expect(refreshed).toMatchObject({ summaryStale: true, goal: "", summaryGenerating: false });
+
+    // 更新任务后 revision 递增 -> 下一轮只注入最新任务，不夹带过期概览或模型报错。
     await client.invokePluginRpc("workspace-hub", "hub.update_task", {
       workspaceId,
       taskId: createdTask.taskId,
@@ -150,6 +160,7 @@ test("workspace-hub injects incremental hidden reminders on revision changes and
     const fourthJoined = promptToStrings(receivedPrompts[3]!).join("\n");
     expect(fourthJoined).toContain("<system-reminder>");
     expect(fourthJoined).toContain("待确认是否保留旧配置");
+    expect(fourthJoined).not.toMatch(/概览：|旧版概览|Individual quota reached/);
 
     // 6. 校验人类时间线中没有任何 <system-reminder> 泄露
     const timeline = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 20 });
