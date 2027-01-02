@@ -25,9 +25,10 @@ import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
 import { estimateStreamItemHeight } from "./web-virtualization";
 import { createReadingAnchor } from "./reading-anchor";
+import { useStreamTopClearance } from "./top-overlay";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
-import { createStreamStrategy } from "./strategy";
+import { createStreamStrategy, findRowCollapseTarget } from "./strategy";
 import {
   canManuallyLoadOlderHistory,
   type HistoryStartPaginationInput,
@@ -39,7 +40,8 @@ import {
   type HistoryStartSettleScheduler,
 } from "./history-start-settle-scheduler";
 import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
-import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "@/chat-rail/gutters";
+import { useChatColumnRailCssPadding } from "@/chat-rail";
+import { CHAT_COLUMN_BASE_GUTTER } from "@/chat-rail/gutters";
 import { STREAM_CONTENT_PADDING_BOTTOM } from "./bottom-overlay-inset";
 import { useScrollToMessage } from "./use-scroll-to-message.web";
 
@@ -469,7 +471,6 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     olderHistoryProgressKey,
     scrollEnabled,
     contentMaxWidth,
-    outlineInset = 0,
     bottomOverlayInset = 0,
     isMobileBreakpoint,
   } = props;
@@ -530,7 +531,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const syncLayoutPassesRef = useRef(0);
   const syncLayoutResetScheduledRef = useRef(false);
   const historyStartReadyRef = useRef(false);
-  const readingAnchor = useMemo(createReadingAnchor, []);
+  const topClearance = useStreamTopClearance();
+  const topClearanceRef = useRef(topClearance);
+  topClearanceRef.current = topClearance;
+  const readingAnchor = useMemo(() => createReadingAnchor(() => topClearanceRef.current), []);
   const measuredRowHeights = useRef(new Map<string, { width: number; height: number }>());
   const mountedRowSnapshotRef = useRef<MountedRowSnapshot>({
     firstRowId: null,
@@ -657,6 +661,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       unsubscribe?.();
     };
   }, []);
+  const railPadding = useChatColumnRailCssPadding();
   // The scroll viewport keeps its width when the reading column changes.
   // Track the effective column width for cached measurements and estimates.
   const contentWidth = readContentWidth();
@@ -688,7 +693,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   useLayoutEffect(() => {
     // Discard offscreen sizes measured with the previous text wrapping.
     rowVirtualizer.measure();
-  }, [contentMaxWidth, outlineInset, rowVirtualizer]);
+  }, [contentMaxWidth, railPadding, rowVirtualizer]);
   // Scroll correction belongs to the viewport's committed layout. The virtualizer
   // otherwise writes scrollTop before React applies its new row positions.
   rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
@@ -951,6 +956,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }
     onReadingPositionChange(readingAnchor.getReadingRowId(scrollContainer.scrollTop));
   });
+  // A bar floating over the content comes and goes without a scroll to report the new reading line.
+  useEffect(() => {
+    reportReadingPosition();
+  }, [topClearance, reportReadingPosition]);
 
   const updateScrollMetrics = useCallback(() => {
     if (!isActiveRef.current) {
@@ -1615,6 +1624,24 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         disclosurePendingRef.current = true;
         apply();
       },
+      collapseRow: (rowId, apply) => {
+        const container = scrollContainerRef.current;
+        const row = container?.querySelector<HTMLElement>(
+          `[data-history-row-id="${CSS.escape(rowId)}"]`,
+        );
+        const messageId = row?.dataset.messageId;
+        if (container && row && messageId) {
+          const line = container.getBoundingClientRect().top + topClearanceRef.current;
+          const { top, bottom } = row.getBoundingClientRect();
+          const target = findRowCollapseTarget({
+            rowId,
+            following: followOutputRef.current,
+            row: { top: top - line, bottom: bottom - line },
+          });
+          if (target) scrollToMessage(messageId, { region: () => target });
+        }
+        apply();
+      },
       scrollToMessage,
     };
     viewportRef.current = handle;
@@ -1636,22 +1663,18 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
   const contentContainerStyle = useMemo((): CSSProperties => {
     const gutter = isMobileBreakpoint ? 8 : CHAT_COLUMN_BASE_GUTTER;
-    const { paddingLeft, paddingRight } = resolveChatColumnGutters({
-      gutter,
-      outlineInset,
-      contentMaxWidth,
-    });
     return {
       display: "flex",
       flexDirection: "column",
       minHeight: "100%",
       paddingTop: CONTENT_PADDING_TOP_PX,
       paddingBottom: CONTENT_PADDING_BOTTOM_PX,
-      paddingLeft,
-      paddingRight,
+      paddingLeft: gutter,
+      paddingRight: gutter,
+      ...railPadding,
       boxSizing: "border-box",
     };
-  }, [contentMaxWidth, isMobileBreakpoint, outlineInset]);
+  }, [isMobileBreakpoint, railPadding]);
   const scrollContainerStyle = useMemo((): CSSProperties => {
     const overlayScrollbarEnabled = scrollEnabled && !isMobileBreakpoint;
     return {

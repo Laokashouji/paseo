@@ -83,6 +83,12 @@ export interface PromptEditorHandle {
   reset(): void;
 }
 
+/**
+ * Keys the caller wants captured before the editor handles them (for example on a UI thread where
+ * `onKeyPress` arrives asynchronously). `Shift+Enter` is never captured by `"Enter"`.
+ */
+export type PromptReservedKey = "Enter" | "Mod+Enter" | "ArrowUp" | "ArrowDown" | "Tab" | "Escape";
+
 export interface PromptEditorProps {
   markdownTheme?: import("@/composer/input/markdown-language.web").ComposerMarkdownTheme;
   ref?: Ref<PromptEditorHandle>;
@@ -114,6 +120,11 @@ export interface PromptEditorProps {
    * inserts one. Where key presses cannot be cancelled, this is the only way to keep Enter.
    */
   reserveEnter: boolean;
+  /**
+   * Keys captured synchronously before the editor handles them, offered to `onKeyPress`.
+   * Complements `reserveEnter` for keys beyond plain Enter.
+   */
+  reservedKeys?: readonly PromptReservedKey[];
   onChangeText(text: string): void;
   onSelectionChange(selection: PromptSelection): void;
   /** Called before the editor handles a key. Never called during an IME composition. */

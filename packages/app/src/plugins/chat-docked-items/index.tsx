@@ -6,7 +6,7 @@ import type {
 import { useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useChatColumnRailPadding } from "@/chat-rail";
 import { pluginThemeMapping, usePluginItemHost } from "../item-host";
 import { usePluginOpenScreen } from "../navigation";
 import { PluginEnvironmentProvider } from "../popover";
@@ -30,6 +30,7 @@ export function PluginChatDockedItems({
   serverId: string;
   agentId: string;
 }) {
+  const railPadding = useChatColumnRailPadding();
   const installed = useInstalledPlugins();
   const targets = useMemo<ChatDockedItemTarget[]>(
     () =>
@@ -40,7 +41,7 @@ export function PluginChatDockedItems({
   );
   if (targets.length === 0) return null;
   return (
-    <View style={styles.rail} dataSet={CHAT_COLUMN_RAIL_DATASET} testID="plugin-chat-docked-items">
+    <View style={[styles.rail, railPadding]} testID="plugin-chat-docked-items">
       <View style={styles.container}>
         {targets.map(({ plugin, item }) => (
           <ThemedChatDockedItemHost

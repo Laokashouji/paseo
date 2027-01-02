@@ -2,6 +2,11 @@
 
 记录个人 Fork（`Laokashouji/paseo`）相对上游 `getpaseo/paseo` 的独立更新内容。应用内「新功能」弹窗会按发布日期将本文件与上游 `CHANGELOG.md` 混排展示，GitHub Release 也会自动同步对应版本说明。写作风格与精简规范遵循 [docs/release.md](docs/release.md#changelog-wording) 与 [docs/website-i18n.md](docs/website-i18n.md#chinese-style)（跳过 PR 署名规则）。
 
+## 0.23.503 - 2027-01-02
+
+- 同步上游 0.23.3，折叠对话时保留主要回复，实时交互卡片仍显示在最后一条回复之后
+- 聊天搜索支持跨行匹配，也能按完整路径找到用户消息中的文件标签
+
 ## 0.23.502 - 2026-12-31
 
 ### 修复

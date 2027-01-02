@@ -2,6 +2,7 @@ import type { ComposerAttachment } from "@/attachments/types";
 import { appendTranscript } from "@/utils/append-transcript";
 import type { SendShortcut } from "@/hooks/use-settings";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import type { PromptReservedKey } from "@/rich-text";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 
 export interface SendableComposerContentInput {
@@ -218,6 +219,46 @@ export interface MessageInputEnterContext {
   ctrlKey: boolean;
   isAgentRunning: boolean;
   onQueue: ComposerQueueHandler | undefined;
+}
+
+export interface ComposerReservedKeysContext {
+  callerReservedKeys?: readonly PromptReservedKey[];
+  submitOnEnter: boolean;
+  sendShortcut: SendShortcut;
+  isAgentRunning: boolean;
+  onQueue: ((payload: MessagePayload) => void) | undefined;
+}
+
+const EMPTY_RESERVED_KEYS: readonly PromptReservedKey[] = [];
+
+/**
+ * Resolves the full set of keys the editor should reserve synchronously before handling them,
+ * combining caller-owned keys (autocomplete / recall) with `Mod+Enter` when it sends or queues.
+ */
+export function resolveComposerReservedKeys(
+  ctx: ComposerReservedKeysContext,
+): readonly PromptReservedKey[] {
+  const modEnterAction = resolveMessageInputEnterAction({
+    submitOnEnter: ctx.submitOnEnter,
+    sendShortcut: ctx.sendShortcut,
+    shiftKey: false,
+    metaKey: true,
+    ctrlKey: false,
+    isAgentRunning: ctx.isAgentRunning,
+    onQueue: ctx.onQueue,
+  });
+  const base = ctx.callerReservedKeys;
+  const hasBase = base !== undefined && base.length > 0;
+  if (modEnterAction === null) {
+    return hasBase ? base : EMPTY_RESERVED_KEYS;
+  }
+  if (!hasBase) {
+    return ["Mod+Enter"];
+  }
+  if (base.includes("Mod+Enter")) {
+    return base;
+  }
+  return [...base, "Mod+Enter"];
 }
 
 export function resolveMessageInputEnterAction(

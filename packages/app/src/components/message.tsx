@@ -1,8 +1,8 @@
 import { ActiveSegmentStartSeqContext } from "@/agent-stream/turn-boundary";
 import { isPromptInActiveSegment } from "@/components/rewind/use-rewind-capabilities";
-import { usePromptLanguage } from "@/agent-commands";
 import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
+import { PromptBody } from "@/components/user-message/prompt-body";
 import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
@@ -19,6 +19,7 @@ import { TaskListRow } from "@/components/task-list-row";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { FindableText } from "@/agent-stream/chat-find/surface";
 import { MESSAGE_TEXT_DATASET } from "@/constants/message-text";
 import { isNative, isWeb } from "@/constants/platform";
 import {
@@ -30,8 +31,6 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
-import { preparePromptMarkdown } from "@/rich-text";
-import { PromptPillLinksContext } from "@/components/markdown/link-mode";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
 import type { QualifierPaint, RenderQualifier } from "@/components/row-qualifier";
@@ -84,7 +83,6 @@ import {
   memo,
   useCallback,
   useContext,
-  useId,
   useEffect,
   useMemo,
   useRef,
@@ -136,6 +134,8 @@ interface UserMessageProps {
   isPending?: boolean;
   disableOuterSpacing?: boolean;
   onQuote?: (input: { text: string; itemId: string; timestamp: number }) => void;
+  /** Draws the whole prompt, past its preview height, without changing what the reader chose. */
+  renderFullContent?: boolean;
 }
 
 const MessageOuterSpacingContext = createContext(false);
@@ -434,20 +434,6 @@ function useMessageActionVisibility(pending: boolean, hasContent: boolean) {
   };
 }
 
-function PromptBody({
-  text,
-  ...context
-}: Pick<UserMessageProps, "client" | "serverId" | "workspaceRoot"> & { text: string }) {
-  const language = usePromptLanguage();
-  const id = useId();
-  const prepared = useMemo(() => preparePromptMarkdown(text, language, id), [text, language, id]);
-  return (
-    <PromptPillLinksContext.Provider value={prepared?.pills ?? null}>
-      <MarkdownRenderer text={prepared?.markdown ?? text} {...context} />
-    </PromptPillLinksContext.Provider>
-  );
-}
-
 const EMPTY_USER_IMAGES: UserMessageImageAttachment[] = [];
 const EMPTY_USER_ATTACHMENTS: AgentAttachment[] = [];
 
@@ -495,6 +481,7 @@ function UserMessageBody({
   isPending,
   disableOuterSpacing,
   onQuote,
+  renderFullContent,
   attachmentRoom,
   attachmentRulerRef,
 }: Omit<
@@ -571,7 +558,12 @@ function UserMessageBody({
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
         <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubble}>
-          <MessagePreview itemId={itemId} text={message} hasAttachments={hasAttachments}>
+          <MessagePreview
+            itemId={itemId}
+            text={message}
+            hasAttachments={hasAttachments}
+            showAll={renderFullContent}
+          >
             {attachmentRoom ? (
               <UserMessageAttachments
                 images={images}
@@ -582,27 +574,32 @@ function UserMessageBody({
                 room={attachmentRoom}
               />
             ) : null}
-            {hasParsedQuotes ? (
-              <MessageQuoteStack quotes={parsedMessage.quotes} hasBodyBelow={hasBodyText} />
-            ) : null}
-            {hasBodyText ? (
-              <View
-                dataSet={userMessageTextDataSet}
-                style={userMessageStylesheet.markdownContainer}
-              >
-                {sender ? (
-                  <AppearanceText selectable style={userMessageStylesheet.text}>
-                    {parsedMessage.body}
-                  </AppearanceText>
-                ) : (
-                  <PromptBody
-                    text={parsedMessage.body}
-                    client={client}
-                    workspaceRoot={workspaceRoot}
-                    serverId={serverId}
-                  />
-                )}
-              </View>
+            {hasText ? (
+              <FindableText text={message} style={userMessageStylesheet.text}>
+                {hasParsedQuotes ? (
+                  <MessageQuoteStack quotes={parsedMessage.quotes} hasBodyBelow={hasBodyText} />
+                ) : null}
+                {hasBodyText ? (
+                  <View
+                    dataSet={userMessageTextDataSet}
+                    style={userMessageStylesheet.markdownContainer}
+                  >
+                    {sender ? (
+                      <AppearanceText selectable style={userMessageStylesheet.text}>
+                        {parsedMessage.body}
+                      </AppearanceText>
+                    ) : (
+                      <PromptBody
+                        text={parsedMessage.body}
+                        style={userMessageStylesheet.text}
+                        client={client}
+                        workspaceRoot={workspaceRoot}
+                        serverId={serverId}
+                      />
+                    )}
+                  </View>
+                ) : null}
+              </FindableText>
             ) : null}
           </MessagePreview>
         </View>

@@ -23,7 +23,7 @@ import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { formatQuoteClock, stripMarkdownForQuotePreview } from "@/chat-quotes";
-import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useChatColumnRailPadding } from "@/chat-rail";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
@@ -347,14 +347,14 @@ export const SideQuestionCard = memo(function SideQuestionCard({
     [agentId, client, serverId, t],
   );
 
+  const railPadding = useChatColumnRailPadding();
   if (!thread || !isOpen) {
     return null;
   }
 
   return (
     <View
-      style={styles.overlay}
-      dataSet={CHAT_COLUMN_RAIL_DATASET}
+      style={[styles.overlay, railPadding]}
       pointerEvents="box-none"
       testID="side-question-card"
     >

@@ -1,4 +1,3 @@
-import { Text, View } from "react-native";
 import {
   forwardRef,
   useCallback,
@@ -16,10 +15,9 @@ import {
   type LinkRendererProps,
   type MarkdownRenderers,
 } from "react-native-enriched-markdown";
-import { StyleSheet } from "react-native-unistyles";
 import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
-import { isExternalHref, parseFileProtocolUrl } from "@/assistant-file-links/parse";
+import { parseFileProtocolUrl } from "@/assistant-file-links/parse";
 import { useFileLink } from "@/assistant-file-links";
 import {
   MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE,
@@ -35,6 +33,7 @@ import { WebTable } from "./table-block.web";
 import { MarkdownInTableContext } from "./table-context";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
 import { LinkModeContext, PromptPillLinksContext } from "./link-mode";
+import { hasLinkTooltipContent, LinkTooltipBody, resolveLinkTooltip } from "./link-tooltip";
 import { FencedCodeBlock, useRenderedCodeFence } from "./fence";
 import { isRecognizedLink, markdownLinkSource } from "./source";
 import { WebBlockquote } from "./quote-block.web";
@@ -213,91 +212,6 @@ function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
   return rawHref;
 }
 
-function matchesLinkDestination(
-  text: string | null,
-  rawDestination: string | undefined,
-  destination: string,
-  isWebUrl: boolean,
-): boolean {
-  const trimmed = text?.trim();
-  if (!trimmed) return false;
-  if (trimmed === rawDestination || trimmed === destination) return true;
-  if (!isWebUrl) return false;
-  const classified = classifyLink(trimmed);
-  return classified.kind === "web" && classified.url === destination;
-}
-
-interface WebLinkTooltipState {
-  skipTooltip: boolean;
-  title: string | null;
-  destination: string | null;
-}
-
-function resolveWebLinkTooltip(input: {
-  forgeUrl: string | null | undefined;
-  tooltipPath: string | null;
-  rawDestination: string | undefined;
-  rawTitle: string | undefined;
-  visibleText: string | null;
-}): WebLinkTooltipState {
-  const { forgeUrl, tooltipPath, rawDestination, rawTitle, visibleText } = input;
-  const knownDestination = forgeUrl ?? tooltipPath ?? null;
-  // File tokens like `README.md:10` or `C:\Users\Me\App.ts` parse as valid schemes in `new URL`;
-  // require `isExternalHref` so unresolved file links do not show a lowercased pseudo-URL.
-  const classified =
-    !knownDestination && rawDestination && isExternalHref(rawDestination)
-      ? classifyLink(rawDestination)
-      : null;
-  const destination =
-    knownDestination ?? (classified && classified.kind !== "block" ? classified.url : null);
-  const title = rawTitle?.trim() || null;
-  const isWebUrl = classified?.kind === "web";
-
-  if (
-    !knownDestination &&
-    !title &&
-    destination !== null &&
-    matchesLinkDestination(visibleText, rawDestination, destination, isWebUrl)
-  ) {
-    return { skipTooltip: true, title: null, destination: null };
-  }
-
-  const showDestination =
-    destination !== null && !matchesLinkDestination(title, rawDestination, destination, isWebUrl);
-
-  return {
-    skipTooltip: false,
-    title,
-    destination: showDestination ? destination : null,
-  };
-}
-
-function WebLinkTooltipBody({
-  title,
-  destination,
-}: {
-  title: string | null;
-  destination: string | null;
-}) {
-  if (title && destination) {
-    return (
-      <View style={styles.tooltipBody}>
-        <Text selectable={false} style={styles.tooltipTitle}>
-          {title}
-        </Text>
-        <Text selectable={false} style={styles.tooltipDestination}>
-          {destination}
-        </Text>
-      </View>
-    );
-  }
-  return (
-    <Text selectable={false} style={styles.tooltipPath}>
-      {title ?? destination}
-    </Text>
-  );
-}
-
 function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRendererProps) {
   const forgeShorthand = useForgeShorthand();
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
@@ -310,7 +224,7 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
   const visibleText = plainText ?? null;
   const tooltipState = useMemo(
     () =>
-      resolveWebLinkTooltip({
+      resolveLinkTooltip({
         forgeUrl,
         tooltipPath,
         rawDestination,
@@ -319,8 +233,7 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
       }),
     [anchorProps.title, forgeUrl, rawDestination, tooltipPath, visibleText],
   );
-  const hasTooltipContent =
-    !tooltipState.skipTooltip && (tooltipState.title !== null || tooltipState.destination !== null);
+  const hasTooltipContent = hasLinkTooltipContent(tooltipState);
   const pressableProps = usePressableLinkProps(
     anchorProps.style,
     link.sourceType === "inline-code",
@@ -368,7 +281,7 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
       </TooltipTrigger>
       {hasTooltipContent ? (
         <TooltipContent side="top" align="start" maxWidth={520}>
-          <WebLinkTooltipBody title={tooltipState.title} destination={tooltipState.destination} />
+          <LinkTooltipBody title={tooltipState.title} destination={tooltipState.destination} />
         </TooltipContent>
       ) : null}
     </Tooltip>
@@ -396,26 +309,6 @@ const InlineLinkTrigger = forwardRef<HTMLSpanElement, ComponentProps<"span">>(
     );
   },
 );
-const styles = StyleSheet.create((theme) => ({
-  tooltipBody: {
-    gap: theme.spacing[0.5],
-  },
-  tooltipPath: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.normal,
-  },
-  tooltipTitle: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
-  },
-  tooltipDestination: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.normal,
-  },
-}));
 
 const NESTED_ORDERED_LIST_STYLE_ID = "paseo-markdown-nested-ol-css";
 const NESTED_ORDERED_LIST_CSS = [

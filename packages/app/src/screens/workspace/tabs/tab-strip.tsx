@@ -43,7 +43,8 @@ import {
   type SortableExternalDrop,
   type SortableListRenderItemInfo,
 } from "@/dnd";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
+import { useMiddleClickClose } from "./middle-click-close";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { withContentDrag } from "@/components/ui/content-drag";
@@ -359,39 +360,6 @@ export interface TabStripProps {
   availableWidth: number;
 }
 
-function useMiddleClickClose(onClose: () => void) {
-  const ref = useRef<View>(null);
-
-  useEffect(() => {
-    if (isNative) return;
-    const node = ref.current as unknown as HTMLElement | null;
-    if (!node) return;
-
-    function handleMouseUp(event: MouseEvent) {
-      // Chromium can paste the Linux primary selection after auxclick moves focus.
-      if (event.button === 1) {
-        event.preventDefault();
-      }
-    }
-
-    function handleAuxClick(event: MouseEvent) {
-      if (event.button === 1) {
-        event.preventDefault();
-        onClose();
-      }
-    }
-
-    node.addEventListener("mouseup", handleMouseUp);
-    node.addEventListener("auxclick", handleAuxClick);
-    return () => {
-      node.removeEventListener("mouseup", handleMouseUp);
-      node.removeEventListener("auxclick", handleAuxClick);
-    };
-  }, [onClose]);
-
-  return ref;
-}
-
 function TabHandleContent({
   presentation,
   isHighlighted,
@@ -482,7 +450,7 @@ function TabChip({
   renderTooltip: TabStripProps["renderTooltip"];
 }) {
   const { t } = useTranslation();
-  const middleClickRef = useMiddleClickClose(
+  const middleClick = useMiddleClickClose(
     useCallback(() => void onClose(tab.tabId), [onClose, tab.tabId]),
   );
   const revealsWithoutHover = useRevealsWithoutHover();
@@ -492,10 +460,10 @@ function TabChip({
   // pointerenter. Check the actual hit target so a covering menu wins too.
   useLayoutEffect(() => {
     const point = rowHover?.pointer.current;
-    const node = middleClickRef.current as unknown as HTMLElement | null;
+    const node = middleClick.ref.current as unknown as HTMLElement | null;
     if (!point || !node) return;
     setHovered(node.contains(node.ownerDocument.elementFromPoint(point.x, point.y)));
-  }, [middleClickRef, rowHover]);
+  }, [middleClick.ref, rowHover]);
 
   // An active tab in a pane that does not have focus stays legible but quiet: it keeps the fill of
   // a hovered chip and the muted label, so only one chip in the window reads as the live one.
@@ -562,10 +530,11 @@ function TabChip({
 
   return (
     <View
-      ref={middleClickRef}
+      ref={middleClick.ref}
       style={styles.tabHoverFrame}
       onPointerEnter={handleTabPointerEnter}
       onPointerLeave={handleTabPointerLeave}
+      {...middleClick.handlers}
     >
       <ContextMenu key={tab.key}>
         <Tooltip delayDuration={400} enabledOnDesktop enabledOnMobile={false}>
